@@ -118,6 +118,19 @@ test "given a column from another table, when the model is validated, then the c
     assert message.contains("reg_users")
 }
 
+test "given an empty list, when the model is validated, then startup refuses it" {
+    // Given
+    let m = matron.model<RegUser>(.{ list: [] })
+    // When
+    let err = validate_models([m])
+    // Then
+    let message: str = match err {
+        .Some(text) => move text,
+        .None => { assert false; "" },
+    }
+    assert message.contains("list")
+}
+
 test "given a column from another table, when app routes compile, then startup fails naming the column" {
     // Given
     // When

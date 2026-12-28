@@ -148,6 +148,32 @@ priv layer ScreenSecretSite: Site {
     fn login_url() -> str { "/login" }
 }
 
+priv layer ScreenNameOnlySite: Site {
+    fn models() -> Vec<Model> {
+        let s = ScreenSecret.c()
+        [
+            matron.model<ScreenSecret>(.{
+                list: [matron.col(s.name)],
+                search: [matron.col(s.name)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer ScreenCustomPkSite: Site {
+    fn models() -> Vec<Model> {
+        let p = ScreenProduct.c()
+        [
+            matron.model<ScreenProduct>(.{
+                list: [matron.cell(p.id, { id => html"<a href=\"/x\">$id</a>" }), matron.col(p.name)],
+                search: [matron.col(p.name)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
 priv fn screen_get(path: str) -> http.TestRes needs { App } {
     http.call_req(http.TestReq.get(path))
 }
@@ -491,20 +517,27 @@ test "given an encoded table path, when the list is requested, then the table ma
     }
 }
 
-test "given a text key with a slash and percent, when linked and opened, then it decodes once" {
+test "given text keys the path route cannot carry, when linked and opened, then the query route decodes once" {
     // Given
     provide { ScreenCodeSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
-        sql.exec_script("CREATE TABLE screen_codes (code TEXT PRIMARY KEY, label TEXT); INSERT INTO screen_codes VALUES ('a/b%c', 'Slash code')")?
+        sql.exec_script("CREATE TABLE screen_codes (code TEXT PRIMARY KEY, label TEXT); INSERT INTO screen_codes VALUES ('a/b%c', 'Slash code'), ('a/', 'End slash'), ('v1.', 'Dot')")?
         // When
         let list_res = screen_get("/screen_codes")
         let link = screen_body(list_res)
-        let detail_res = screen_get("/screen_codes/a%2Fb%25c")
-        let detail = screen_body(detail_res)
+        let d1 = screen_get("/screen_codes/row?id=a%2Fb%25c")
+        let d2 = screen_get("/screen_codes/row?id=a%2F")
+        let d3 = screen_get("/screen_codes/row?id=v1.")
+        let b1 = screen_body(d1)
+        let b2 = screen_body(d2)
+        let b3 = screen_body(d3)
         // Then
         assert list_res.status == 200u16
-        assert link.contains("/screen_codes/a%2Fb%25c")
-        assert detail_res.status == 200u16
-        assert detail.contains("Slash code")
+        assert link.contains("/screen_codes/row?id=a%2Fb%25c")
+        assert link.contains("/screen_codes/row?id=a%2F")
+        assert link.contains("/screen_codes/row?id=v1.")
+        assert d1.status == 200u16 && b1.contains("Slash code")
+        assert d2.status == 200u16 && b2.contains("End slash")
+        assert d3.status == 200u16 && b3.contains("Dot")
     }
 }
 
@@ -557,5 +590,64 @@ test "given a text driver value, when the list renders, then it is shown as text
         // Then
         assert res.status == 200u16
         assert body.contains("hello")
+    }
+}
+
+test "given a list without the key column, when it renders, then an Open link reaches detail" {
+    // Given
+    provide { ScreenNameOnlySite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_secrets (id INTEGER PRIMARY KEY, name TEXT NOT NULL, secret TEXT NOT NULL); INSERT INTO screen_secrets VALUES (1, 'Visible', 'hidden')")?
+        // When
+        let res = screen_get("/screen_secrets")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Open")
+        assert body.contains("/screen_secrets/1")
+        assert !body.contains("hidden")
+    }
+}
+
+test "given a custom cell on the key, when the list renders, then links are not nested" {
+    // Given
+    provide { ScreenCustomPkSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'One', 'n', 1.0)")?
+        // When
+        let res = screen_get("/screen_products")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("/x")
+        assert body.contains("/screen_products/1")
+        assert !body.contains("<a href=\"/screen_products/1\"><a")
+    }
+}
+
+test "given a non key column, when the list renders, then only the key cell links to detail" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'One', 'n', 1.0)")?
+        // When
+        let res = screen_get("/screen_products")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("<a href=\"/screen_products/1\">1</a>")
+        assert !body.contains("<a href=\"/screen_products/1\"><b>One</b></a>")
+    }
+}
+
+test "given rows whose hidden column order differs from the key, when the list renders, then the key order is used" {
+    // Given
+    provide { ScreenSecretSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_secrets (id INTEGER PRIMARY KEY, name TEXT NOT NULL, secret TEXT NOT NULL); INSERT INTO screen_secrets VALUES (1, 'Zed', 'z'), (2, 'Alpha', 'a')")?
+        // When
+        let res = screen_get("/screen_secrets")
+        let body = screen_body(res)
+        let first = std.text.find(body, "Zed")?
+        let second = std.text.find(body, "Alpha")?
+        // Then
+        assert res.status == 200u16
+        assert first < second
     }
 }

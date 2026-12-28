@@ -130,6 +130,30 @@ test "given no identity, when the login url itself is requested, then it is 401 
     }
 }
 
+test "given a login url with a query, when that url arrives without identity, then it is 401" {
+    // Given
+    // When
+    provide { GateSite("/login?next=%2Fproducts"), GateNoIdentity, GatePolicy(.Allow), GateViewsSpy, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/login?next=%2Fproducts")
+        // Then
+        assert res.status == 401u16
+        assert res.header("location") is .None
+        assert GatePolicyCtrl.calls() == 0u64
+    }
+}
+
+test "given an absolute login url, when its path arrives without identity, then it is 401" {
+    // Given
+    // When
+    provide { GateSite("https://auth.example.test/login"), GateNoIdentity, GatePolicy(.Allow), GateViewsSpy, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/login")
+        // Then
+        assert res.status == 401u16
+        assert res.header("location") is .None
+        assert GatePolicyCtrl.calls() == 0u64
+    }
+}
+
 test "given identity fails to decide, when a list is requested, then the response is 503 before policy and db" {
     // Given
     // When

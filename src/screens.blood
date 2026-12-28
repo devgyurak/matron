@@ -23,11 +23,32 @@ priv fn list_url(table: str, term: Option<str>, page: u64) -> str {
     out
 }
 
+priv fn path_safe_id(id: str) -> bool {
+    if id.len() == 0u64 {
+        return false
+    }
+    let bs: [u8] = id
+    for i in 0u64..bs.len() {
+        let b = bs[i]
+        let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        let digit = b >= '0' && b <= '9'
+        if !(alpha || digit || b == '_' || b == '-' || b == '.') {
+            return false
+        }
+    }
+    bs[bs.len() - 1u64] != '.'
+}
+
 priv fn detail_url(table: str, id: str) -> str {
     let out = "/"
     std.url.encode_component(mut out, table)
-    out.push("/")
-    std.url.encode_component(mut out, id)
+    if path_safe_id(id) {
+        out.push("/")
+        std.url.encode_component(mut out, id)
+    } else {
+        out.push("/row?id=")
+        std.url.encode_component(mut out, id)
+    }
     out
 }
 
@@ -218,30 +239,17 @@ priv fn is_pk_column(m: Model, name: str) -> bool {
 }
 
 priv fn list_cell(m: Model, ci: u64, row: DbRow) -> html.Html {
-    if m.list.len() == 0u64 {
-        let name: str = m.meta.columns[ci].name.clone()
-        let v = row.vals[ci].clone()
-        let inner = render_default(v)
-        if is_pk_column(m, name) {
-            return pk_link_wrap(m, row, inner)
-        }
-        return inner
-    }
     let c = m.list[ci]
     let .Some(mi) = model_column_index(m, c.name) else { return html"" }
     let v = row.vals[mi].clone()
     let inner = render_column_value(c, v)
-    if is_pk_column(m, c.name) {
+    if is_pk_column(m, c.name) && c.renderer is .None {
         return pk_link_wrap(m, row, inner)
     }
     inner
 }
 
 priv fn list_header(m: Model, ci: u64) -> html.Html {
-    if m.list.len() == 0u64 {
-        let name = m.meta.columns[ci].name.clone()
-        return html"<th>$name</th>"
-    }
     let c = m.list[ci]
     let label = list_label(m, ci)
     let cls: str = align_class(c.align)
@@ -253,11 +261,31 @@ priv fn list_header(m: Model, ci: u64) -> html.Html {
 }
 
 priv fn list_align_class(m: Model, ci: u64) -> str {
-    if m.list.len() == 0u64 {
-        ""
-    } else {
-        align_class(m.list[ci].align)
+    align_class(m.list[ci].align)
+}
+
+priv fn has_pk_link_cell(m: Model) -> bool {
+    let .Some(pk_name) = m.meta.pk else { return false }
+    for i in 0u64..m.list.len() {
+        let c = m.list[i]
+        if c.name == pk_name {
+            return c.renderer is .None
+        }
     }
+    false
+}
+
+priv fn needs_open_column(m: Model) -> bool {
+    m.meta.pk is .Some && !has_pk_link_cell(m)
+}
+
+priv fn open_link(m: Model, row: DbRow) -> html.Html {
+    let .Some(pk_name) = m.meta.pk else { return html"" }
+    let .Some(pk_idx) = model_column_index(m, pk_name) else { return html"" }
+    let pk_val = row.vals[pk_idx].clone()
+    let .Some(id) = db_value_text(pk_val) else { return html"" }
+    let href: str = detail_url(m.meta.table, id)
+    html"<a href=\"$href\">Open</a>"
 }
 
 priv fn search_form(m: Model, term: Option<str>) -> html.Html {
@@ -273,10 +301,14 @@ priv fn search_form(m: Model, term: Option<str>) -> html.Html {
 }
 
 priv fn render_list_table(m: Model, rows: Vec<DbRow>) -> html.Html {
-    let count: u64 = if m.list.len() > 0u64 { m.list.len() } else { m.meta.columns.len() }
+    let count: u64 = m.list.len()
+    let open_col: bool = needs_open_column(m)
     let heads: Vec<html.Html> = []
     for ci in 0u64..count {
         heads.push(list_header(m, ci))
+    }
+    if open_col {
+        heads.push(html"<th>Open</th>")
     }
     let body_rows: Vec<html.Html> = []
     for ri in 0u64..rows.len() {
@@ -290,6 +322,10 @@ priv fn render_list_table(m: Model, rows: Vec<DbRow>) -> html.Html {
             } else {
                 cells.push(html"<td>$content</td>")
             }
+        }
+        if open_col {
+            let link = open_link(m, row)
+            cells.push(html"<td>$link</td>")
         }
         body_rows.push(html"<tr>$cells</tr>")
     }
@@ -320,12 +356,16 @@ priv fn screen_list(m: Model, req: http.Request) -> http.Response needs { sql.Db
     }
     let offset: u64 = if page == 0u64 { 0u64 } else { (page - 1u64) * size }
     let cols = model_columns_csv(m)
+    let order: Vec<str> = match m.meta.pk {
+        .Some(pk) => [pk.clone()],
+        .None => [],
+    }
     let rows: Vec<DbRow> = match sql_list_rows(
         m.meta.table,
         cols.view_of(),
         search_names.view_of(),
         query.term,
-        cols.view_of(),
+        order.view_of(),
         size,
         offset,
     ) {
@@ -401,8 +441,16 @@ priv fn screen_detail(m: Model, req: http.Request) -> http.Response needs { sql.
     let .Some(pk_name) = m.meta.pk else {
         return gate_error_page(404u16, "Not found", "This table has no primary key.")
     }
-    let .Some(raw_id) = http_decoded_param(req, 1u64) else {
-        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    let raw_id: str = if http_route_id(req) == 3u32 {
+        match http_query_value(req, "id") {
+            .Some(id) => move id,
+            .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+        }
+    } else {
+        match http_decoded_param(req, 1u64) {
+            .Some(id) => move id,
+            .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+        }
     }
     let .Some(pk_idx) = model_column_index(m, pk_name) else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")

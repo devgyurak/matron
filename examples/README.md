@@ -41,7 +41,7 @@ MATRON_PG_URL='postgres://postgres:postgres@127.0.0.1:55432/matron_test?sslmode=
 ```
 
 Use the same `curl` commands as above. `MATRON_PG_URL` is parsed by `pg.Config.from_url`.
-Search is case-insensitive on both databases. An app can serve its real login page outside
+Search ignores ASCII case on both databases. An app can serve its real login page outside
 Matron or wrap `http.App` the way `ShopLoginApp` does in `examples/shop/src/shop.blood`.
 
 The live PostgreSQL test uses the same connection string:

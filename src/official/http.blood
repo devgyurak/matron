@@ -61,6 +61,20 @@ priv fn http_decoded_param(req: http.Request, idx: u64) -> Option<str> {
     .Some(out)
 }
 
+/// First decoded query value for `name`, if present.
+priv fn http_query_value(req: http.Request, name: str) -> Option<str> {
+    let pairs: Vec<(str, str)> = match http_query_pairs(req) {
+        .Some(p) => move p,
+        .None => return .None,
+    }
+    for i in 0u64..pairs.len() {
+        if pairs[i].0 == name {
+            return .Some(pairs[i].1.clone())
+        }
+    }
+    .None
+}
+
 /// The request path as text for comparing with the app's login URL.
 priv fn http_path_text(req: http.Request) -> str {
     let raw: [u8] = req.path()

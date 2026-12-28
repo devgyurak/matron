@@ -104,7 +104,12 @@ priv fn first_column_error(meta: TableMeta, cols: Vec<Column>, start: Option<str
 /// A column belonging to another table is recorded and stops the app at start.
 pub fn model<T: sql.Table>(move options: ModelOptions) -> Model {
     let meta: TableMeta = sql_table_meta<T>()
-    let invalid: Option<str> = first_column_error(meta, options.list, .None)
+    let base_invalid: Option<str> = if options.list.len() == 0u64 {
+        .Some("model `${meta.table}` must register at least one list column")
+    } else {
+        .None
+    }
+    let invalid: Option<str> = first_column_error(meta, options.list, base_invalid)
     let invalid2: Option<str> = first_column_error(meta, options.search, invalid)
     Model {
         meta,

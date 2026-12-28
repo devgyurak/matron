@@ -49,6 +49,46 @@ priv fn gate_not_allowed_status(who: Principal, table: str) -> Option<http.Respo
     }
 }
 
+priv fn login_path(login: str) -> str {
+    let bs: [u8] = login
+    let n: u64 = bs.len()
+    let cut: u64 = n
+    for i in 0u64..n {
+        if cut == n && (bs[i] == '?' || bs[i] == '#') {
+            cut = i
+        }
+    }
+    let before: str = login[0..cut].clone()
+    let b2: [u8] = before
+    let start: u64 = 0u64
+    let found_scheme: bool = false
+    if b2.len() >= 3u64 {
+        for i in 0u64..b2.len() {
+            if !found_scheme && i + 2u64 < b2.len() && b2[i] == ':' && b2[i + 1u64] == '/' && b2[i + 2u64] == '/' {
+                start = i + 3u64
+                found_scheme = true
+            }
+        }
+    }
+    if found_scheme {
+        let slash: u64 = b2.len()
+        for i in start..b2.len() {
+            if slash == b2.len() && b2[i] == '/' {
+                slash = i
+            }
+        }
+        if slash == b2.len() {
+            return "/"
+        }
+        return before[slash..].clone()
+    }
+    if before.len() == 0u64 {
+        "/"
+    } else {
+        before
+    }
+}
+
 priv fn gate_model_index(models: Vec<Model>, table: str) -> Option<u64> {
     for i in 0u64..models.len() {
         if models[i].meta.table == table {
@@ -116,6 +156,7 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views } {
         http_add_get(mut b, "/", 0u32)?
         http_add_get(mut b, "/{table}", 1u32)?
         http_add_get_encoded(mut b, "/{table}/{id}", 2u32)?
+        http_add_get(mut b, "/{table}/row", 3u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -128,7 +169,7 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views } {
             .Some(w) => move w,
             .None => {
                 let login: str = Site.login_url()
-                if http_path_text(req) == login {
+                if http_path_text(req) == login_path(login) {
                     return gate_error_page(401u16, "Sign in required", "The login page is not part of Matron.")
                 }
                 return http_redirect_response(login)
@@ -138,7 +179,7 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views } {
         if rid == 0u32 {
             return gate_index(who)
         }
-        if rid == 1u32 || rid == 2u32 {
+        if rid == 1u32 || rid == 2u32 || rid == 3u32 {
             return gate_model(who, rid, req)
         }
         let table: str = http_decoded_param(req, 0u64) ?? ""
