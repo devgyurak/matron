@@ -1,0 +1,485 @@
+/// Server-rendered HTML screens: index, list with search and pagination, and detail.
+namespace matron
+
+priv fn css_encode(s: str) -> str {
+    let out: str = ""
+    std.url.encode_component(mut out, s)
+    out
+}
+
+priv fn list_url(table: str, term: Option<str>, page: u64) -> str {
+    let out = "/"
+    std.url.encode_component(mut out, table)
+    out.push("?")
+    if term is .Some(q) {
+        if q.len() > 0u64 {
+            out.push("q=")
+            std.url.encode_component(mut out, q)
+            out.push("&")
+        }
+    }
+    out.push("page=")
+    std.text.push_u64(mut out, page)
+    out
+}
+
+priv fn detail_url(table: str, id: str) -> str {
+    let out = "/"
+    std.url.encode_component(mut out, table)
+    out.push("/")
+    std.url.encode_component(mut out, id)
+    out
+}
+
+priv fn theme_css(theme: Theme) -> html.Css {
+    let parts: Vec<html.Css> = []
+    let accent: html.Css = match (try {
+        html.Css.vars(":root", [("--matron-accent", html.Css.Value.hex(theme.accent)?)])?
+    }) {
+        .Ok(c) => move c,
+        .Err(_) => html.Css.empty(),
+    }
+    if !accent.is_empty() {
+        parts.push(move accent)
+    }
+    if theme.extra_css is .Some(extra) {
+        parts.push(extra.clone())
+    }
+    html.Css.join(parts.view_of())
+}
+
+priv fn theme_logo(theme: Theme) -> html.Html {
+    match theme.logo {
+        .Some(src) => match (try html.Url.parse_local(src)) {
+            .Ok(u) => html"<img class=\"matron-logo\" src=\"$u\" alt=\"\">",
+            .Err(_) => html"",
+        },
+        .None => html"",
+    }
+}
+
+priv fn page_shell(theme: Theme, title: str, content: html.Html) -> html.Html {
+    let theme_css_value: html.Css = theme_css(theme)
+    let logo: html.Html = theme_logo(theme)
+    let site_name: str = theme.name.clone()
+    html"""
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title · $site_name</title>
+<style>
+:root {
+  --matron-accent: #2563eb;
+  --matron-bg: #f8fafc;
+  --matron-surface: #ffffff;
+  --matron-fg: #0f172a;
+  --matron-muted: #64748b;
+  --matron-border: #cbd5e1;
+  --matron-radius: 8px;
+  --matron-font: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --matron-content-max: 72rem;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: var(--matron-font); background: var(--matron-bg); color: var(--matron-fg); }
+a { color: var(--matron-accent); }
+.matron-top { background: var(--matron-surface); border-bottom: 1px solid var(--matron-border); padding: 0.75rem 1.25rem; }
+.matron-brand { display: inline-flex; align-items: center; gap: 0.5rem; text-decoration: none; color: var(--matron-fg); font-weight: 700; }
+.matron-logo { max-height: 2rem; width: auto; }
+.matron-main { max-width: var(--matron-content-max); margin: 0 auto; padding: 1.25rem; }
+.matron-banner { max-width: var(--matron-content-max); margin: 1rem auto 0; padding: 0 1.25rem; }
+.matron-search { display: flex; gap: 0.5rem; align-items: center; margin: 1rem 0; flex-wrap: wrap; }
+.matron-search input[type="search"] { padding: 0.4rem 0.5rem; border: 1px solid var(--matron-border); border-radius: var(--matron-radius); min-width: 16rem; }
+.matron-search button { padding: 0.4rem 0.75rem; border: 1px solid var(--matron-accent); background: var(--matron-accent); color: #fff; border-radius: var(--matron-radius); }
+table { width: 100%; border-collapse: collapse; background: var(--matron-surface); border: 1px solid var(--matron-border); }
+th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--matron-border); text-align: left; vertical-align: top; }
+th { font-size: 0.875rem; color: var(--matron-muted); }
+.matron-align-right { text-align: right; }
+.matron-align-center { text-align: center; }
+.matron-null, .matron-blob, .matron-muted { color: var(--matron-muted); }
+.matron-pager { display: flex; gap: 1rem; align-items: center; margin: 1rem 0; }
+.matron-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
+@media (min-width: 60rem) { .matron-detail { grid-template-columns: minmax(0, 1fr) 20rem; } }
+.matron-detail dl { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: 0.5rem 1rem; background: var(--matron-surface); border: 1px solid var(--matron-border); padding: 1rem; }
+.matron-detail dt { color: var(--matron-muted); }
+.matron-detail dd { margin: 0; overflow-wrap: anywhere; }
+.matron-error { max-width: var(--matron-content-max); margin: 0 auto; padding: 1.25rem; }
+</style>
+<style>$theme_css_value</style>
+</head>
+<body>
+<header class="matron-top">
+<a class="matron-brand" href="/">$logo<span>$site_name</span></a>
+</header>
+$content
+</body>
+</html>
+"""
+}
+
+priv fn db_value_text(move v: DbValue) -> Option<str> {
+    match move v {
+        DbValue.Int(i) => .Some("$i"),
+        DbValue.Real(f) => .Some("$f"),
+        DbValue.Bool(b) => .Some("$b"),
+        DbValue.Text(s) => .Some(s),
+        DbValue.Null | DbValue.Bytes(_) => .None,
+    }
+}
+
+priv fn parse_positive_page(text: str) -> Option<u64> {
+    if text.len() == 0u64 || text.len() > 19u64 {
+        return .None
+    }
+    let bs: [u8] = text
+    for i in 0u64..bs.len() {
+        let b = bs[i]
+        if b < 48u8 || b > 57u8 {
+            return .None
+        }
+    }
+    let n: u64 = try {
+        std.num.parse_u64(text)?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if n == 0u64 { .None } else { .Some(n) }
+}
+
+priv struct ListQuery {
+    priv term: Option<str>,
+    priv page: u64,
+}
+
+priv fn parse_list_query(req: http.Request) -> Option<ListQuery> {
+    let pairs: Vec<(str, str)> = http_query_pairs(req) ?? return .None
+    let term: Option<str> = .None
+    let page_text: Option<str> = .None
+    for i in 0u64..pairs.len() {
+        if pairs[i].0 == "q" {
+            term = .Some(pairs[i].1.clone())
+        } else if pairs[i].0 == "page" {
+            page_text = .Some(pairs[i].1.clone())
+        }
+    }
+    let page: u64 = match page_text {
+        .None => 1u64,
+        .Some(text) => match parse_positive_page(text) {
+            .Some(n) => n,
+            .None => return .None,
+        },
+    }
+    let clean_term: Option<str> = match term {
+        .Some(q) => if q.len() == 0u64 { .None } else { .Some(move q) },
+        .None => .None,
+    }
+    .Some(ListQuery { term: clean_term, page })
+}
+
+priv fn align_class(a: Align) -> str {
+    match a {
+        .Left => "",
+        .Center => "matron-align-center",
+        .Right => "matron-align-right",
+    }
+}
+
+priv fn list_label(m: Model, ci: u64) -> str {
+    let c = m.list[ci]
+    match c.label {
+        .Some(label) => label.clone(),
+        .None => c.name.clone(),
+    }
+}
+
+priv fn render_column_value(col: Column, v: DbValue) -> html.Html {
+    match col.renderer {
+        .Some(r) => render_cell(r, v),
+        .None => render_default(v),
+    }
+}
+
+priv fn pk_link_wrap(m: Model, row: DbRow, move inner: html.Html) -> html.Html {
+    let .Some(pk_name) = m.meta.pk else { return inner }
+    let .Some(pk_idx) = model_column_index(m, pk_name) else { return inner }
+    let pk_val = row.vals[pk_idx].clone()
+    let .Some(id) = db_value_text(pk_val) else { return inner }
+    let href: str = detail_url(m.meta.table, id)
+    html"<a href=\"$href\">$inner</a>"
+}
+
+priv fn list_cell(m: Model, ci: u64, row: DbRow) -> html.Html {
+    if m.list.len() == 0u64 {
+        let v = row.vals[ci].clone()
+        return pk_link_wrap(m, row, render_default(v))
+    }
+    let c = m.list[ci]
+    let .Some(mi) = model_column_index(m, c.name) else { return html"" }
+    let v = row.vals[mi].clone()
+    let inner = render_column_value(c, v)
+    pk_link_wrap(m, row, inner)
+}
+
+priv fn list_header(m: Model, ci: u64) -> html.Html {
+    if m.list.len() == 0u64 {
+        let name = m.meta.columns[ci].name.clone()
+        return html"<th>$name</th>"
+    }
+    let c = m.list[ci]
+    let label = list_label(m, ci)
+    let cls: str = align_class(c.align)
+    if cls.len() > 0u64 {
+        html"<th class=\"$cls\">$label</th>"
+    } else {
+        html"<th>$label</th>"
+    }
+}
+
+priv fn list_align_class(m: Model, ci: u64) -> str {
+    if m.list.len() == 0u64 {
+        ""
+    } else {
+        align_class(m.list[ci].align)
+    }
+}
+
+priv fn search_form(m: Model, term: Option<str>) -> html.Html {
+    if m.search.len() == 0u64 {
+        return html""
+    }
+    let value: str = match term {
+        .Some(q) => q.clone(),
+        .None => "",
+    }
+    let path: str = "/${m.meta.table}"
+    html"<form class=\"matron-search\" method=\"get\" action=\"$path\"><label>Search <input type=\"search\" name=\"q\" value=\"$value\"></label><button type=\"submit\">Search</button></form>"
+}
+
+priv fn render_list_table(m: Model, rows: Vec<DbRow>) -> html.Html {
+    let count: u64 = if m.list.len() > 0u64 { m.list.len() } else { m.meta.columns.len() }
+    let heads: Vec<html.Html> = []
+    for ci in 0u64..count {
+        heads.push(list_header(m, ci))
+    }
+    let body_rows: Vec<html.Html> = []
+    for ri in 0u64..rows.len() {
+        let row = rows[ri]
+        let cells: Vec<html.Html> = []
+        for ci in 0u64..count {
+            let content = list_cell(m, ci, row)
+            let cls: str = list_align_class(m, ci)
+            if cls.len() > 0u64 {
+                cells.push(html"<td class=\"$cls\">$content</td>")
+            } else {
+                cells.push(html"<td>$content</td>")
+            }
+        }
+        body_rows.push(html"<tr>$cells</tr>")
+    }
+    html"<table><thead><tr>$heads</tr></thead><tbody>$body_rows</tbody></table>"
+}
+
+priv fn screen_list(m: Model, req: http.Request) -> http.Response needs { sql.Db, Site, Views } {
+    let query = match parse_list_query(req) {
+        .Some(q) => q,
+        .None => return gate_error_page(400u16, "Bad request", "The page number or query is invalid."),
+    }
+    let search_names = model_search_names(m)
+    let term = query.term.clone()
+    let count_i64: i64 = match sql_count_rows(m.meta.table, search_names.view_of(), term) {
+        .Ok(n) => n,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The list could not be read."),
+    }
+    let total: u64 = if count_i64 < 0i64 { 0u64 } else { count_i64.to_u64() }
+    let size: u64 = model_page_size(m)
+    let pages: u64 = if total == 0u64 { 0u64 } else { (total - 1u64) / size + 1u64 }
+    let page: u64 = query.page
+    if total == 0u64 {
+        if page > 1u64 {
+            return gate_error_page(404u16, "Not found", "This page does not exist.")
+        }
+    } else if page > pages {
+        return gate_error_page(404u16, "Not found", "This page does not exist.")
+    }
+    let offset: u64 = if page == 0u64 { 0u64 } else { (page - 1u64) * size }
+    let cols = model_columns_csv(m)
+    let order: Option<str> = match m.meta.pk {
+        .Some(pk) => .Some(pk.clone()),
+        .None => .None,
+    }
+    let rows: Vec<DbRow> = match sql_list_rows(
+        m.meta.table,
+        cols.view_of(),
+        search_names.view_of(),
+        query.term,
+        order,
+        size,
+        offset,
+    ) {
+        .Ok(rows) => rows,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The list could not be read."),
+    }
+    let theme: Theme = Site.theme()
+    let banner: html.Html = Views.top_banner()
+    let above: html.Html = Views.above_list(m.meta.table)
+    let table_html = render_list_table(m, rows)
+    let search = search_form(m, query.term)
+    let title: str = m.meta.table.clone()
+    let pager: html.Html = if total == 0u64 {
+        html"<p class=\"matron-muted\">No rows.</p>"
+    } else {
+        let prev_link: html.Html = if page > 1u64 {
+            let href = list_url(m.meta.table, query.term, page - 1u64)
+            html"<a href=\"$href\">Previous</a>"
+        } else {
+            html""
+        }
+        let next_link: html.Html = if page < pages {
+            let href = list_url(m.meta.table, query.term, page + 1u64)
+            html"<a href=\"$href\">Next</a>"
+        } else {
+            html""
+        }
+        html"<div class=\"matron-pager\">$prev_link<span>Page $page of $pages ($total rows)</span>$next_link</div>"
+    }
+    let content = html"""
+<div class="matron-banner">$banner</div>
+<main class="matron-main">
+<h1>$title</h1>
+$above
+$search
+$table_html
+$pager
+</main>
+"""
+    http_html_response(200u16, page_shell(theme, title, content))
+}
+
+priv fn detail_label(m: Model, col_name: str) -> str {
+    match model_list_index(m, col_name) {
+        .Some(li) => list_label(m, li),
+        .None => col_name.clone(),
+    }
+}
+
+priv fn detail_cell(m: Model, col_name: str, v: DbValue) -> html.Html {
+    match model_list_index(m, col_name) {
+        .Some(li) => render_column_value(m.list[li], v),
+        .None => render_default(v),
+    }
+}
+
+priv fn parse_pk_value(sql_type: str, raw: str) -> Option<DbValue> {
+    if sql_type.contains("BLOB") || sql_type.contains("BYTEA") {
+        return .None
+    }
+    if sql_type.contains("BOOL") {
+        if raw == "true" || raw == "1" { return .Some(DbValue.Bool(true)) }
+        if raw == "false" || raw == "0" { return .Some(DbValue.Bool(false)) }
+        return .None
+    }
+    if sql_type.contains("INT") {
+        let n: i64 = try {
+            std.num.parse_i64(raw)?
+        } catch {
+            std.Malformed { .. } => return .None,
+            std.Overflow { .. } => return .None,
+        }
+        return .Some(DbValue.Int(n))
+    }
+    if sql_type.contains("REAL") || sql_type.contains("DOUBLE") || sql_type.contains("FLOAT") || sql_type.contains("NUMERIC") {
+        let f: f64 = try {
+            std.num.parse_f64(raw)?
+        } catch {
+            std.Malformed { .. } => return .None,
+        }
+        return .Some(DbValue.Real(f))
+    }
+    .Some(DbValue.Text(raw.clone()))
+}
+
+priv fn decode_path_id(raw: str) -> Option<str> {
+    let out = ""
+    try {
+        std.url.decode_component(raw, mut out)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(out)
+}
+
+priv fn screen_detail(m: Model, req: http.Request) -> http.Response needs { sql.Db, Site, Views } {
+    let .Some(pk_name) = m.meta.pk else {
+        return gate_error_page(404u16, "Not found", "This table has no primary key.")
+    }
+    let raw_param: str = http_param(req, 1u64) ?? ""
+    let .Some(raw_id) = decode_path_id(raw_param) else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let .Some(pk_idx) = model_column_index(m, pk_name) else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let sql_type: str = m.meta.columns[pk_idx].sql_type.clone()
+    let .Some(pk_value) = parse_pk_value(sql_type, raw_id) else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let cols = model_columns_csv(m)
+    let row: Option<DbRow> = match sql_detail_row(m.meta.table, cols.view_of(), pk_name, pk_value) {
+        .Ok(r) => r,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
+    }
+    let .Some(found) = row else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let theme: Theme = Site.theme()
+    let banner: html.Html = Views.top_banner()
+    let beside: html.Html = Views.beside_detail(m.meta.table)
+    let items: Vec<html.Html> = []
+    for ci in 0u64..m.meta.columns.len() {
+        let name: str = m.meta.columns[ci].name.clone()
+        let label: str = detail_label(m, name)
+        let v = found.vals[ci].clone()
+        let cell = detail_cell(m, name, v)
+        items.push(html"<dt>$label</dt><dd>$cell</dd>")
+    }
+    let title: str = m.meta.table.clone()
+    let back_href: str = "/${m.meta.table}"
+    let content = html"""
+<div class="matron-banner">$banner</div>
+<main class="matron-main">
+<h1>$title</h1>
+<p><a href="$back_href">Back to list</a></p>
+<div class="matron-detail">
+<article><dl>$items</dl></article>
+<aside>$beside</aside>
+</div>
+</main>
+"""
+    http_html_response(200u16, page_shell(theme, title, content))
+}
+
+priv fn screen_index(tables: Vec<str>) -> http.Response needs { Site, Views } {
+    let theme: Theme = Site.theme()
+    let banner: html.Html = Views.top_banner()
+    let links: Vec<html.Html> = []
+    for i in 0u64..tables.len() {
+        let name: str = tables[i].clone()
+        let href: str = "/${name}"
+        links.push(html"<li><a href=\"$href\">$name</a></li>")
+    }
+    let body: html.Html = if tables.len() == 0u64 {
+        html"<p class=\"matron-muted\">No models are registered.</p>"
+    } else {
+        html"<ul>$links</ul>"
+    }
+    let content = html"""
+<div class="matron-banner">$banner</div>
+<main class="matron-main">
+<h1>Matron</h1>
+$body
+</main>
+"""
+    http_html_response(200u16, page_shell(theme, "Matron", content))
+}

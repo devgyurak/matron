@@ -24,9 +24,11 @@ priv fn sql_table_meta<T: sql.Table>() -> TableMeta {
             primary_key: d.primary_key,
         })
     }
+    let pk_name: str = T.pk_column()
+    let pk: Option<str> = if pk_name.len() == 0u64 { .None } else { .Some(pk_name) }
     TableMeta {
         table: T.table_name(),
-        pk: .Some(T.pk_column()),
+        pk,
         columns,
     }
 }

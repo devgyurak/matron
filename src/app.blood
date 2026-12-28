@@ -67,29 +67,21 @@ priv fn gate_index(who: Principal) -> http.Response needs { Site, Policy, Views 
             GateDecision.Allowed => {},
         }
     }
-    let allowed: u64 = 0u64
+    let allowed: Vec<str> = []
     for i in 0u64..models.len() {
         match gate_policy(who, models[i].meta.table) {
-            GateDecision.Allowed => allowed += 1u64,
+            GateDecision.Allowed => allowed.push(models[i].meta.table.clone()),
             GateDecision.Denied => {},
             GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
         }
     }
-    if models.len() > 0u64 && allowed == 0u64 {
+    if models.len() > 0u64 && allowed.len() == 0u64 {
         return gate_error_page(403u16, "Forbidden", "You may not read this table.")
     }
-    let banner: html.Html = Views.top_banner()
-    let body = html"""
-<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Matron</title></head>
-<body><main>$banner<h1>Matron</h1></main></body>
-</html>
-"""
-    http_html_response(200u16, body)
+    screen_index(allowed)
 }
 
-priv fn gate_model(who: Principal, rid: u32, req: http.Request) -> http.Response needs { Site, Policy, Views } {
+priv fn gate_model(who: Principal, rid: u32, req: http.Request) -> http.Response needs { Site, Policy, Views, sql.Db } {
     let table: str = http_param(req, 0u64) ?? ""
     let models: Vec<Model> = Site.models()
     let idx = match gate_model_index(models, table) {
@@ -105,25 +97,10 @@ priv fn gate_model(who: Principal, rid: u32, req: http.Request) -> http.Response
     if gate_not_allowed_status(who, model.meta.table) is .Some(res) {
         return res
     }
-    let banner: html.Html = Views.top_banner()
     if rid == 1u32 {
-        let body = html"""
-<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>${model.meta.table}</title></head>
-<body><main>$banner<h1>${model.meta.table}</h1></main></body>
-</html>
-"""
-        return http_html_response(200u16, body)
+        return screen_list(model, req)
     }
-    let body = html"""
-<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>${model.meta.table}</title></head>
-<body><main>$banner<h1>${model.meta.table}</h1></main></body>
-</html>
-"""
-    http_html_response(200u16, body)
+    screen_detail(model, req)
 }
 
 priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views } {

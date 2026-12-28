@@ -161,6 +161,8 @@ test "given both strategies allow, when a list is requested, then the page is re
     // Given
     // When
     provide { GateSite("/login"), GateIdentity, GatePolicy(.Allow), GateViewsSpy, sql.Recorder(.Sqlite), App } {
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: ["count"], items: [sql.Record { vals: [sql.Val.Int(0i64)] }] })
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: ["id", "name"], items: [] })
         let res = gate_get("/gate_items")
         // Then
         assert res.status == 200u16
