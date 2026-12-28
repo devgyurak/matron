@@ -66,13 +66,18 @@ test "given PostgreSQL, when list search page and detail run, then rows come bac
         let percent = http.call_req(http.TestReq.get("/live_pg_products?q=%25"))
         let korean = http.call_req(http.TestReq.get("/live_pg_products?q=%EC%82%AC%EA%B3%BC"))
         let detail = http.call_req(http.TestReq.get("/live_pg_products/1"))
+        let mixed = http.call_req(http.TestReq.get("/live_pg_products?q=page"))
         let b_page2 = live_pg_body(page2)
         let b_percent = live_pg_body(percent)
         let b_korean = live_pg_body(korean)
         let b_detail = live_pg_body(detail)
+        let b_mixed = live_pg_body(mixed)
         // Then
         assert page2.status == 200u16
-        assert b_page2.contains("사과 주스") || b_page2.contains("100X cotton")
+        assert b_page2.contains("사과 주스")
+        assert b_page2.contains("오렌지 주스")
+        assert !b_page2.contains("100% cotton")
+        assert !b_page2.contains("Page Two")
         assert percent.status == 200u16
         assert b_percent.contains("100% cotton")
         assert !b_percent.contains("100X cotton")
@@ -81,6 +86,8 @@ test "given PostgreSQL, when list search page and detail run, then rows come bac
         assert !b_korean.contains("오렌지 주스")
         assert detail.status == 200u16
         assert b_detail.contains("100% cotton")
+        assert mixed.status == 200u16
+        assert b_mixed.contains("Page Two")
         sql.exec_script("DROP TABLE IF EXISTS live_pg_products")?
     }
 }

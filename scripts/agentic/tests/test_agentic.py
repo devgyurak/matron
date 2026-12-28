@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -278,8 +279,9 @@ class Compiler(Project):
         for folder in ("src", "refusals"):
             shutil.rmtree(self.root / folder, ignore_errors=True)
         (self.root / "package.blood").write_text('Package {\n    name: "matron"\n    caps: []\n}\n', encoding="utf-8")
+        version = re.search(r'toolchain:\s*"([^"]+)"', (ROOT / "workspace.blood").read_text(encoding="utf-8")).group(1)
         (self.root / "workspace.blood").write_text(
-            'Workspace {\n    members: ["."]\n    toolchain: "0.0.25"\n}\n', encoding="utf-8")
+            f'Workspace {{\n    members: ["."]\n    toolchain: "{version}"\n}}\n', encoding="utf-8")
 
     SERVICE = """namespace matron
 pub service Identity { fn who() -> str }

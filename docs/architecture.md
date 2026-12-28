@@ -25,7 +25,9 @@ A folder does not create a namespace in Blood; each file declares its own.
 principles](spec.md#request-flow-and-security-principles), the [security
 rule](../.agents/rules/security.md) the consequences for code.
 
-- No identity: `302` redirect to `Site.login_url()` (default `/login`).
+- No identity: `302` redirect to `Site.login_url()` (default `/login`). If the request path is
+  already the login URL, Matron returns `401` instead of redirecting to itself; an app serves its
+  login page outside Matron or wraps `http.App`.
 - Identity or Policy fails to decide: `503`.
 - Policy denies: `403`.
 - Registered table screens and custom `Views` areas are reached only after both strategies
@@ -48,9 +50,19 @@ rule](../.agents/rules/security.md) the consequences for code.
   table is `404`; a column from another table stops startup with a `http.RouteConflict` naming the
   column.
 - List values are rendered through `html"..."`; a custom cell is called with the decoded typed
-  value and its returned `html.Html` is inserted. `NULL` is visible as `NULL`.
-- Search uses one bound `LIKE` pattern across the registered search columns, escaping `%`, `_`
-  and `!` with `ESCAPE '!'`; a search term never becomes a wildcard. `NULL` never matches.
+  value and its returned `html.Html` is inserted. `NULL` is visible as `NULL`. Only the primary-key
+  cell links to detail, so custom cells may contain their own links.
+- Detail shows only the columns registered in `list`, in that order, so unreferenced table
+  columns are never exposed. A detail query that matches more than one row is an error (`500`),
+  never a silent first row. `sql.Table` supports one primary key; composite database keys are not
+  representable. Lists order by every column for stable pagination.
+- Path parameters are percent-decoded once in `src/official/http.blood`; the detail route opts
+  into encoded slashes so text keys containing `%` or `/` round-trip through links.
+- Search uses one bound `LIKE` pattern across the registered search columns with
+  `LOWER(...) LIKE LOWER(?)`, escaping `%`, `_` and `!` with `ESCAPE '!'`; ASCII case is ignored
+  on both databases, a search term never becomes a wildcard, and `NULL` never matches.
+- Non-binary driver extension values decode as text when they are valid UTF-8, otherwise as
+  bytes.
 - Pagination defaults to `DEFAULT_PAGE_SIZE = 20` and clamps to `MAX_PAGE_SIZE = 100`, configured
   per model with `page_size`. A malformed or zero page is `400`; a page past the end is `404`.
 - `sql.Table` requires a primary key. A manually implemented `sql.Table` may return an empty

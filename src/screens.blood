@@ -210,16 +210,31 @@ priv fn pk_link_wrap(m: Model, row: DbRow, move inner: html.Html) -> html.Html {
     html"<a href=\"$href\">$inner</a>"
 }
 
+priv fn is_pk_column(m: Model, name: str) -> bool {
+    match m.meta.pk {
+        .Some(pk) => pk == name,
+        .None => false,
+    }
+}
+
 priv fn list_cell(m: Model, ci: u64, row: DbRow) -> html.Html {
     if m.list.len() == 0u64 {
+        let name: str = m.meta.columns[ci].name.clone()
         let v = row.vals[ci].clone()
-        return pk_link_wrap(m, row, render_default(v))
+        let inner = render_default(v)
+        if is_pk_column(m, name) {
+            return pk_link_wrap(m, row, inner)
+        }
+        return inner
     }
     let c = m.list[ci]
     let .Some(mi) = model_column_index(m, c.name) else { return html"" }
     let v = row.vals[mi].clone()
     let inner = render_column_value(c, v)
-    pk_link_wrap(m, row, inner)
+    if is_pk_column(m, c.name) {
+        return pk_link_wrap(m, row, inner)
+    }
+    inner
 }
 
 priv fn list_header(m: Model, ci: u64) -> html.Html {
@@ -305,16 +320,12 @@ priv fn screen_list(m: Model, req: http.Request) -> http.Response needs { sql.Db
     }
     let offset: u64 = if page == 0u64 { 0u64 } else { (page - 1u64) * size }
     let cols = model_columns_csv(m)
-    let order: Option<str> = match m.meta.pk {
-        .Some(pk) => .Some(pk.clone()),
-        .None => .None,
-    }
     let rows: Vec<DbRow> = match sql_list_rows(
         m.meta.table,
         cols.view_of(),
         search_names.view_of(),
         query.term,
-        order,
+        cols.view_of(),
         size,
         offset,
     ) {
@@ -357,20 +368,6 @@ $pager
     http_html_response(200u16, page_shell(theme, title, content))
 }
 
-priv fn detail_label(m: Model, col_name: str) -> str {
-    match model_list_index(m, col_name) {
-        .Some(li) => list_label(m, li),
-        .None => col_name.clone(),
-    }
-}
-
-priv fn detail_cell(m: Model, col_name: str, v: DbValue) -> html.Html {
-    match model_list_index(m, col_name) {
-        .Some(li) => render_column_value(m.list[li], v),
-        .None => render_default(v),
-    }
-}
-
 priv fn parse_pk_value(sql_type: str, raw: str) -> Option<DbValue> {
     if sql_type.contains("BLOB") || sql_type.contains("BYTEA") {
         return .None
@@ -400,22 +397,11 @@ priv fn parse_pk_value(sql_type: str, raw: str) -> Option<DbValue> {
     .Some(DbValue.Text(raw.clone()))
 }
 
-priv fn decode_path_id(raw: str) -> Option<str> {
-    let out = ""
-    try {
-        std.url.decode_component(raw, mut out)?
-    } catch {
-        std.Malformed { .. } => return .None,
-    }
-    .Some(out)
-}
-
 priv fn screen_detail(m: Model, req: http.Request) -> http.Response needs { sql.Db, Site, Views } {
     let .Some(pk_name) = m.meta.pk else {
         return gate_error_page(404u16, "Not found", "This table has no primary key.")
     }
-    let raw_param: str = http_param(req, 1u64) ?? ""
-    let .Some(raw_id) = decode_path_id(raw_param) else {
+    let .Some(raw_id) = http_decoded_param(req, 1u64) else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
     let .Some(pk_idx) = model_column_index(m, pk_name) else {
@@ -437,11 +423,12 @@ priv fn screen_detail(m: Model, req: http.Request) -> http.Response needs { sql.
     let banner: html.Html = Views.top_banner()
     let beside: html.Html = Views.beside_detail(m.meta.table)
     let items: Vec<html.Html> = []
-    for ci in 0u64..m.meta.columns.len() {
-        let name: str = m.meta.columns[ci].name.clone()
-        let label: str = detail_label(m, name)
-        let v = found.vals[ci].clone()
-        let cell = detail_cell(m, name, v)
+    for ci in 0u64..m.list.len() {
+        let col = m.list[ci]
+        let label: str = list_label(m, ci)
+        let .Some(meta_idx) = model_column_index(m, col.name) else { continue }
+        let v = found.vals[meta_idx].clone()
+        let cell = render_column_value(col, v)
         items.push(html"<dt>$label</dt><dd>$cell</dd>")
     }
     let title: str = m.meta.table.clone()

@@ -7,7 +7,8 @@ registers one `products` model with a custom cell, a theme and custom views. The
 uses SQLite by default and PostgreSQL when `MATRON_PG_URL` is set.
 
 The demo identity reads the `X-Admin-User` header. Without it every request redirects to
-`/login`; phase 1 does not include a login screen, so send the header with every request:
+`/login`, where the example's small `http.App` wrapper shows a sign-in instruction page. Send the
+header with every API request:
 
 ```bash
 scripts/blood build shop.main -o /tmp/matron-shop
@@ -40,6 +41,8 @@ MATRON_PG_URL='postgres://postgres:postgres@127.0.0.1:55432/matron_test?sslmode=
 ```
 
 Use the same `curl` commands as above. `MATRON_PG_URL` is parsed by `pg.Config.from_url`.
+Search is case-insensitive on both databases. An app can serve its real login page outside
+Matron or wrap `http.App` the way `ShopLoginApp` does in `examples/shop/src/shop.blood`.
 
 The live PostgreSQL test uses the same connection string:
 

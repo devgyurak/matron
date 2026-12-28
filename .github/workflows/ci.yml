@@ -31,6 +31,22 @@ jobs:
         run: scripts/setup_blood.sh
       - name: Gate
         run: python3 scripts/agentic/checks.py
+      - name: Smoke the example on SQLite
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          scripts/blood build shop.main -o /tmp/matron-shop
+          PORT=38180 MATRON_SQLITE=/tmp/matron-shop.db /tmp/matron-shop &
+          pid=$!
+          trap 'kill $pid 2>/dev/null || true' EXIT
+          for i in $(seq 1 40); do
+            if curl -fsS -o /dev/null -H 'X-Admin-User: admin' http://127.0.0.1:38180/products; then break; fi
+            sleep 0.25
+          done
+          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38180/products | grep -q 'Green Teapot'
+          curl -fsS -H 'X-Admin-User: admin' 'http://127.0.0.1:38180/products?q=Tea&page=1' | grep -q 'Tea Infuser'
+          curl -fsS -H 'X-Admin-User: admin' 'http://127.0.0.1:38180/products?page=2' | grep -q 'Desk Lamp'
+          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38180/products/3 | grep -q 'Warm light'
+          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38180/login | grep -q 'X-Admin-User'
 
   postgres:
     runs-on: ubuntu-latest
@@ -59,3 +75,20 @@ jobs:
         env:
           MATRON_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable
         run: scripts/blood test --tag live_pg
+      - name: Smoke the example on PostgreSQL
+        env:
+          MATRON_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable
+        run: |
+          scripts/blood build shop.main -o /tmp/matron-shop
+          PORT=38181 /tmp/matron-shop &
+          pid=$!
+          trap 'kill $pid 2>/dev/null || true' EXIT
+          for i in $(seq 1 40); do
+            if curl -fsS -o /dev/null -H 'X-Admin-User: admin' http://127.0.0.1:38181/products; then break; fi
+            sleep 0.25
+          done
+          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38181/products | grep -q 'Green Teapot'
+          curl -fsS -H 'X-Admin-User: admin' 'http://127.0.0.1:38181/products?q=Tea&page=1' | grep -q 'Tea Infuser'
+          curl -fsS -H 'X-Admin-User: admin' 'http://127.0.0.1:38181/products?page=2' | grep -q 'Desk Lamp'
+          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38181/products/3 | grep -q 'Warm light'
+          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38181/login | grep -q 'X-Admin-User'

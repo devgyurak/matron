@@ -105,6 +105,49 @@ priv layer ScreenFailPolicy: Policy {
     }
 }
 
+@derive(sql.Table)
+@sql.Table(name: "screen_codes")
+priv struct ScreenCode {
+    @sql.Table(pk: true)
+    priv code: str,
+    priv label: str,
+}
+
+priv layer ScreenCodeSite: Site {
+    fn models() -> Vec<Model> {
+        let c = ScreenCode.c()
+        [
+            matron.model<ScreenCode>(.{
+                list: [matron.col(c.code), matron.col(c.label)],
+                search: [matron.col(c.code), matron.col(c.label)],
+                page_size: 20u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "screen_secrets")
+priv struct ScreenSecret {
+    priv id: i64,
+    priv name: str,
+    priv secret: str,
+}
+
+priv layer ScreenSecretSite: Site {
+    fn models() -> Vec<Model> {
+        let s = ScreenSecret.c()
+        [
+            matron.model<ScreenSecret>(.{
+                list: [matron.col(s.id), matron.col(s.name)],
+                search: [matron.col(s.name)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
 priv fn screen_get(path: str) -> http.TestRes needs { App } {
     http.call_req(http.TestReq.get(path))
 }
@@ -375,6 +418,7 @@ test "given a table with no primary key, when the list renders, then rows appear
         assert res.status == 200u16
         assert body.contains("alpha")
         assert body.contains("a1")
+        assert !body.contains("/screen_no_pk/")
     }
 }
 
@@ -415,5 +459,103 @@ test "given a huge configured page size, when the list renders, then the 100 row
         // Then
         assert res.status == 200u16
         assert body.contains("Page 1 of 2 (105 rows)")
+        assert body.contains("Item 100")
+        assert !body.contains("Item 101")
+    }
+}
+
+test "given a mixed case search term, when the list filters, then ASCII case is ignored" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'Green Teapot', 'n', 1.0), (2, 'Blue Cup', 'n', 2.0)")?
+        // When
+        let res = screen_get("/screen_products?q=green")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Green Teapot")
+        assert !body.contains("Blue Cup")
+    }
+}
+
+test "given an encoded table path, when the list is requested, then the table matches" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'Encoded', 'n', 1.0)")?
+        // When
+        let res = screen_get("/screen%5Fproducts")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Encoded")
+    }
+}
+
+test "given a text key with a slash and percent, when linked and opened, then it decodes once" {
+    // Given
+    provide { ScreenCodeSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_codes (code TEXT PRIMARY KEY, label TEXT); INSERT INTO screen_codes VALUES ('a/b%c', 'Slash code')")?
+        // When
+        let list_res = screen_get("/screen_codes")
+        let link = screen_body(list_res)
+        let detail_res = screen_get("/screen_codes/a%2Fb%25c")
+        let detail = screen_body(detail_res)
+        // Then
+        assert list_res.status == 200u16
+        assert link.contains("/screen_codes/a%2Fb%25c")
+        assert detail_res.status == 200u16
+        assert detail.contains("Slash code")
+    }
+}
+
+test "given an unregistered column, when the detail renders, then the column does not appear" {
+    // Given
+    provide { ScreenSecretSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_secrets (id INTEGER PRIMARY KEY, name TEXT NOT NULL, secret TEXT NOT NULL); INSERT INTO screen_secrets VALUES (1, 'Visible', 'hidden-value')")?
+        // When
+        let res = screen_get("/screen_secrets/1")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Visible")
+        assert !body.contains("hidden-value")
+    }
+}
+
+test "given duplicate rows for one id, when the detail renders, then it is an error" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'First', 'n', 1.0), (1, 'Second', 'n', 2.0)")?
+        // When
+        let res = screen_get("/screen_products/1")
+        // Then
+        assert res.status == 500u16
+    }
+}
+
+test "given a text driver value, when the list renders, then it is shown as text" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, sql.Recorder(.Sqlite), App } {
+        let ext_text: Vec<u8> = b"hello"
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: ["count"], items: [sql.Record { vals: [sql.Val.Int(1i64)] }] })
+        sql.RecorderCtrl.push_rows(sql.Rows {
+            columns: ["id", "name", "note", "price"],
+            items: [
+                sql.Record {
+                    vals: [
+                        sql.Val.Int(1i64),
+                        sql.Val.Ext { dialect: sql.Dialect.Postgres, tag: 25u32, binary: false, bytes: ext_text },
+                        sql.Val.Null,
+                        sql.Val.Real(1.0),
+                    ],
+                },
+            ],
+        })
+        // When
+        let res = screen_get("/screen_products")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("hello")
     }
 }

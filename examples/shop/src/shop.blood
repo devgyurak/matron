@@ -80,6 +80,31 @@ priv layer ShopViews: matron.Views needs { matron.Views } {
     ..
 }
 
+priv layer ShopLoginApp: http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let raw_path: [u8] = req.path()
+        if std.bytes.eq(raw_path, "/login") {
+            let page_html = html"""
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Shop Admin sign in</title></head>
+<body><main><h1>Shop Admin</h1><p>Send the <code>X-Admin-User</code> header with your request.</p></main></body>
+</html>
+"""
+            let page: str = page_html.into_str()
+            let res = http.Response.text(200u16, page)
+            let res = res.with_content_type("text/html; charset=utf-8")
+            res.with_header("Content-Security-Policy", "default-src 'none'; script-src 'none'; style-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        } else {
+            http.App.handle(mut req)
+        }
+    }
+}
+
 priv fn setup_database() needs { sql.Db } fails { sql.Error } {
     sql.exec_script(
         "CREATE TABLE IF NOT EXISTS products (id BIGINT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, price DOUBLE PRECISION NOT NULL, note TEXT)",
@@ -107,6 +132,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
                 matron.Policy.ReadOnly,
                 ShopViews,
                 matron.App,
+                ShopLoginApp,
             } {
                 setup_database()?
                 http.serve(port)?
@@ -120,6 +146,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
                 matron.Policy.ReadOnly,
                 ShopViews,
                 matron.App,
+                ShopLoginApp,
             } {
                 setup_database()?
                 http.serve(port)?

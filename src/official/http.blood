@@ -30,6 +30,10 @@ priv fn http_add_get(mut b: http.RouterBuilder, pattern: str, id: u32) fails { h
     b.add(http.Method.Get, pattern, id)?
 }
 
+priv fn http_add_get_encoded(mut b: http.RouterBuilder, pattern: str, id: u32) fails { http.RouteConflict } {
+    b.add(http.Method.Get, pattern, id, http.RoutePolicy { encoding: http.ParamEncoding.Encoded })?
+}
+
 priv fn http_unmatched(mut req: http.Request) -> Option<http.Response> {
     http.unmatched_response(req)
 }
@@ -40,6 +44,30 @@ priv fn http_route_id(req: http.Request) -> u32 {
 
 priv fn http_param(req: http.Request, idx: u64) -> Option<str> {
     req.param(idx)
+}
+
+/// One percent-decoded path parameter; `None` for a missing parameter or a malformed escape.
+priv fn http_decoded_param(req: http.Request, idx: u64) -> Option<str> {
+    let raw: str = match http_param(req, idx) {
+        .Some(value) => move value,
+        .None => return .None,
+    }
+    let out: str = ""
+    try {
+        std.url.decode_component(raw, mut out)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(out)
+}
+
+/// The request path as text for comparing with the app's login URL.
+priv fn http_path_text(req: http.Request) -> str {
+    let raw: [u8] = req.path()
+    match (try std.bytes.to_str(raw)) {
+        .Ok(s) => move s,
+        .Err(_) => "",
+    }
 }
 
 /// Parsed query pairs, or `None` for a malformed query.

@@ -115,6 +115,21 @@ test "given no identity, when a list is requested, then the response redirects t
     }
 }
 
+test "given no identity, when the login url itself is requested, then it is 401 without a loop" {
+    // Given
+    // When
+    provide { GateSite("/login"), GateNoIdentity, GatePolicy(.Allow), GateViewsSpy, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/login")
+        // Then
+        assert res.status == 401u16
+        assert res.header("location") is .None
+        assert res.has_header("content-security-policy")
+        assert GatePolicyCtrl.calls() == 0u64
+        assert GateViewsCtrl.calls() == 0u64
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
 test "given identity fails to decide, when a list is requested, then the response is 503 before policy and db" {
     // Given
     // When

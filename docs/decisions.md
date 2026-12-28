@@ -36,3 +36,10 @@ What the [spec](spec.md) does not decide. The user can overturn any row.
 | Matron package `caps` include the capabilities its `http` dependency declares | `http` types and layers are part of the public surface; Matron itself calls no host service directly |
 | The example app selects SQLite or PostgreSQL at startup from `MATRON_PG_URL` | One example binary demonstrates both drivers; `pg.Config.from_url` parses the same URL used by tests |
 | Tests for SQLite and PostgreSQL share the same screens; only tagged `live_pg` tests open PostgreSQL | Keeps the local gate socket-free while CI verifies the real PostgreSQL driver |
+| Detail shows only the columns registered in `list`, not every table column | A registration that lists `id` and `email` must not expose `password_hash` in detail; unregistered columns stay hidden |
+| A detail query matching more than one row is a `500` error; lists order by all columns | `sql.Table` has one primary key, so a database table with a non-unique key or composite key must not silently open the first row or skip rows between pages |
+| Search is ASCII case-insensitive through `LOWER(...) LIKE LOWER(?)` on both SQLite and PostgreSQL | The same app gives the same search result on both required databases; SQLite `LIKE` is case-insensitive and PostgreSQL `LIKE` is not |
+| Path parameters are decoded once and the detail route accepts encoded slashes | A text key containing `%` or `/` and an encoded table path must round-trip through the generated link; decoding twice broke `%` |
+| A request already at `Site.login_url()` gets `401`, not another redirect | Prevents a redirect loop when Matron receives its own login path; apps can serve the page outside Matron or wrap `http.App` |
+| Only the primary-key cell in a list wraps its value in a detail link | A custom cell may return its own anchor; wrapping every cell creates nested links |
+| Non-binary driver extension values decode as text when valid UTF-8 | Avoids showing PostgreSQL textual extension values as a byte count; binary values still render as bytes |

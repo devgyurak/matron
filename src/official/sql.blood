@@ -41,7 +41,17 @@ priv fn sql_value_of(v: sql.Val) -> DbValue {
         sql.Val.Real(f) => DbValue.Real(f),
         sql.Val.Text(s) => DbValue.Text(s.clone()),
         sql.Val.Bytes(b) => DbValue.Bytes(b.clone()),
-        sql.Val.Ext { bytes, .. } => DbValue.Bytes(bytes.clone()),
+        sql.Val.Ext { binary, bytes, .. } => {
+            let data: Vec<u8> = bytes.clone()
+            if binary {
+                DbValue.Bytes(data)
+            } else {
+                match (try std.bytes.to_str(data.view_of())) {
+                    .Ok(s) => DbValue.Text(s),
+                    .Err(_) => DbValue.Bytes(data),
+                }
+            }
+        },
     }
 }
 
@@ -82,11 +92,11 @@ priv fn push_search_filter(mut b: sql.QueryBuilder, search_cols: [str], term: st
         if i > 0u64 {
             b.lit(" OR ")
         }
-        b.lit("CAST(")
+        b.lit("LOWER(CAST(")
         b.push_ident(search_cols[i])
-        b.lit(" AS TEXT) LIKE ")
+        b.lit(" AS TEXT)) LIKE LOWER(")
         b.push_val(sql.Val.Text(pattern.clone()))
-        b.lit(" ESCAPE '!'")
+        b.lit(") ESCAPE '!'")
     }
     b.lit(")")
 }
@@ -124,7 +134,7 @@ priv fn sql_list_rows(
     cols: [str],
     search_cols: [str],
     term: Option<str>,
-    order_col: Option<str>,
+    order_cols: [str],
     limit: u64,
     offset: u64,
 ) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
@@ -141,10 +151,15 @@ priv fn sql_list_rows(
     if term is .Some(t) {
         push_search_filter(mut b, search_cols, t)
     }
-    if order_col is .Some(c) {
+    if order_cols.len() > 0u64 {
         b.lit(" ORDER BY ")
-        b.push_ident(c)
-        b.lit(" ASC")
+        for i in 0u64..order_cols.len() {
+            if i > 0u64 {
+                b.lit(", ")
+            }
+            b.push_ident(order_cols[i])
+            b.lit(" ASC")
+        }
     }
     b.lit(" LIMIT ")
     b.push_val(sql.Val.Int(limit.to_i64()))
@@ -200,6 +215,8 @@ priv fn sql_detail_row(
     let rows = run_rows(b.finish())?
     if rows.len() == 0u64 {
         .Ok(.None)
+    } else if rows.len() > 1u64 {
+        .Err(DbFailure {})
     } else {
         .Ok(.Some(rows[0].clone()))
     }
