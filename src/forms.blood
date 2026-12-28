@@ -7,6 +7,7 @@ pub struct FormField {
     priv name: str,
     priv label: Option<str>,
     priv input: InputType,
+    priv renderer: Option<WidgetRenderer>,
 }
 
 /// Set a readable label for a form field.
@@ -21,6 +22,19 @@ pub fn input<T: FormInput>(c: sql.Col<T>) -> FormField {
         name: sql_col_name(c),
         label: .None,
         input: T.input_type(),
+        renderer: .None,
+    }
+}
+
+/// Register a form column with a custom widget. The function receives the field name and the
+/// typed value, and returns the input markup; a wrong value type is a compile error.
+pub fn widget<T: WidgetValue>(c: sql.Col<T>, f: fn(str, T) -> html.Html) -> FormField {
+    FormField {
+        table: sql_col_table(c),
+        name: sql_col_name(c),
+        label: .None,
+        input: T.input_type(),
+        renderer: .Some(T.make_widget(f)),
     }
 }
 
@@ -84,6 +98,135 @@ impl FormInput for Option<f32> { fn input_type() -> InputType { InputType.OptF32
 impl FormInput for Option<f64> { fn input_type() -> InputType { InputType.OptF64 } }
 impl FormInput for Option<str> { fn input_type() -> InputType { InputType.OptStr } }
 
+@derive(Copy)
+priv enum WidgetRenderer {
+    Bool(fn(str, bool) -> html.Html),
+    I8(fn(str, i8) -> html.Html),
+    I16(fn(str, i16) -> html.Html),
+    I32(fn(str, i32) -> html.Html),
+    I64(fn(str, i64) -> html.Html),
+    U8(fn(str, u8) -> html.Html),
+    U16(fn(str, u16) -> html.Html),
+    U32(fn(str, u32) -> html.Html),
+    U64(fn(str, u64) -> html.Html),
+    F32(fn(str, f32) -> html.Html),
+    F64(fn(str, f64) -> html.Html),
+    Str(fn(str, str) -> html.Html),
+    OptBool(fn(str, Option<bool>) -> html.Html),
+    OptI8(fn(str, Option<i8>) -> html.Html),
+    OptI16(fn(str, Option<i16>) -> html.Html),
+    OptI32(fn(str, Option<i32>) -> html.Html),
+    OptI64(fn(str, Option<i64>) -> html.Html),
+    OptU8(fn(str, Option<u8>) -> html.Html),
+    OptU16(fn(str, Option<u16>) -> html.Html),
+    OptU32(fn(str, Option<u32>) -> html.Html),
+    OptU64(fn(str, Option<u64>) -> html.Html),
+    OptF32(fn(str, Option<f32>) -> html.Html),
+    OptF64(fn(str, Option<f64>) -> html.Html),
+    OptStr(fn(str, Option<str>) -> html.Html),
+}
+
+priv trait WidgetValue {
+    fn make_widget(f: fn(str, Self) -> html.Html) -> WidgetRenderer;
+    fn input_type() -> InputType;
+}
+
+impl WidgetValue for bool {
+    fn make_widget(f: fn(str, bool) -> html.Html) -> WidgetRenderer { WidgetRenderer.Bool(f) }
+    fn input_type() -> InputType { InputType.Bool }
+}
+impl WidgetValue for i8 {
+    fn make_widget(f: fn(str, i8) -> html.Html) -> WidgetRenderer { WidgetRenderer.I8(f) }
+    fn input_type() -> InputType { InputType.I8 }
+}
+impl WidgetValue for i16 {
+    fn make_widget(f: fn(str, i16) -> html.Html) -> WidgetRenderer { WidgetRenderer.I16(f) }
+    fn input_type() -> InputType { InputType.I16 }
+}
+impl WidgetValue for i32 {
+    fn make_widget(f: fn(str, i32) -> html.Html) -> WidgetRenderer { WidgetRenderer.I32(f) }
+    fn input_type() -> InputType { InputType.I32 }
+}
+impl WidgetValue for i64 {
+    fn make_widget(f: fn(str, i64) -> html.Html) -> WidgetRenderer { WidgetRenderer.I64(f) }
+    fn input_type() -> InputType { InputType.I64 }
+}
+impl WidgetValue for u8 {
+    fn make_widget(f: fn(str, u8) -> html.Html) -> WidgetRenderer { WidgetRenderer.U8(f) }
+    fn input_type() -> InputType { InputType.U8 }
+}
+impl WidgetValue for u16 {
+    fn make_widget(f: fn(str, u16) -> html.Html) -> WidgetRenderer { WidgetRenderer.U16(f) }
+    fn input_type() -> InputType { InputType.U16 }
+}
+impl WidgetValue for u32 {
+    fn make_widget(f: fn(str, u32) -> html.Html) -> WidgetRenderer { WidgetRenderer.U32(f) }
+    fn input_type() -> InputType { InputType.U32 }
+}
+impl WidgetValue for u64 {
+    fn make_widget(f: fn(str, u64) -> html.Html) -> WidgetRenderer { WidgetRenderer.U64(f) }
+    fn input_type() -> InputType { InputType.U64 }
+}
+impl WidgetValue for f32 {
+    fn make_widget(f: fn(str, f32) -> html.Html) -> WidgetRenderer { WidgetRenderer.F32(f) }
+    fn input_type() -> InputType { InputType.F32 }
+}
+impl WidgetValue for f64 {
+    fn make_widget(f: fn(str, f64) -> html.Html) -> WidgetRenderer { WidgetRenderer.F64(f) }
+    fn input_type() -> InputType { InputType.F64 }
+}
+impl WidgetValue for str {
+    fn make_widget(f: fn(str, str) -> html.Html) -> WidgetRenderer { WidgetRenderer.Str(f) }
+    fn input_type() -> InputType { InputType.Str }
+}
+impl WidgetValue for Option<bool> {
+    fn make_widget(f: fn(str, Option<bool>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptBool(f) }
+    fn input_type() -> InputType { InputType.OptBool }
+}
+impl WidgetValue for Option<i8> {
+    fn make_widget(f: fn(str, Option<i8>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptI8(f) }
+    fn input_type() -> InputType { InputType.OptI8 }
+}
+impl WidgetValue for Option<i16> {
+    fn make_widget(f: fn(str, Option<i16>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptI16(f) }
+    fn input_type() -> InputType { InputType.OptI16 }
+}
+impl WidgetValue for Option<i32> {
+    fn make_widget(f: fn(str, Option<i32>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptI32(f) }
+    fn input_type() -> InputType { InputType.OptI32 }
+}
+impl WidgetValue for Option<i64> {
+    fn make_widget(f: fn(str, Option<i64>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptI64(f) }
+    fn input_type() -> InputType { InputType.OptI64 }
+}
+impl WidgetValue for Option<u8> {
+    fn make_widget(f: fn(str, Option<u8>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptU8(f) }
+    fn input_type() -> InputType { InputType.OptU8 }
+}
+impl WidgetValue for Option<u16> {
+    fn make_widget(f: fn(str, Option<u16>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptU16(f) }
+    fn input_type() -> InputType { InputType.OptU16 }
+}
+impl WidgetValue for Option<u32> {
+    fn make_widget(f: fn(str, Option<u32>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptU32(f) }
+    fn input_type() -> InputType { InputType.OptU32 }
+}
+impl WidgetValue for Option<u64> {
+    fn make_widget(f: fn(str, Option<u64>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptU64(f) }
+    fn input_type() -> InputType { InputType.OptU64 }
+}
+impl WidgetValue for Option<f32> {
+    fn make_widget(f: fn(str, Option<f32>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptF32(f) }
+    fn input_type() -> InputType { InputType.OptF32 }
+}
+impl WidgetValue for Option<f64> {
+    fn make_widget(f: fn(str, Option<f64>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptF64(f) }
+    fn input_type() -> InputType { InputType.OptF64 }
+}
+impl WidgetValue for Option<str> {
+    fn make_widget(f: fn(str, Option<str>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptStr(f) }
+    fn input_type() -> InputType { InputType.OptStr }
+}
 priv fn parse_bool_text(raw: str) -> Option<bool> {
     if raw == "1" || raw == "true" || raw == "TRUE" {
         .Some(true)
@@ -260,7 +403,111 @@ priv fn render_text_widget(kind: InputType, name: str, text: str) -> html.Html {
     }
 }
 
+priv fn render_widget_custom(move renderer: WidgetRenderer, name: str, v: DbValue) -> html.Html {
+    match move renderer {
+        WidgetRenderer.Bool(f) => match FromDb.from_db<bool>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.I8(f) => match FromDb.from_db<i8>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.I16(f) => match FromDb.from_db<i16>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.I32(f) => match FromDb.from_db<i32>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.I64(f) => match FromDb.from_db<i64>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.U8(f) => match FromDb.from_db<u8>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.U16(f) => match FromDb.from_db<u16>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.U32(f) => match FromDb.from_db<u32>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.U64(f) => match FromDb.from_db<u64>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.F32(f) => match FromDb.from_db<f32>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.F64(f) => match FromDb.from_db<f64>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.Str(f) => match FromDb.from_db<str>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.OptBool(f) => match FromDb.from_db<Option<bool>>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.OptI8(f) => match FromDb.from_db<Option<i8>>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.OptI16(f) => match FromDb.from_db<Option<i16>>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.OptI32(f) => match FromDb.from_db<Option<i32>>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.OptI64(f) => match FromDb.from_db<Option<i64>>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.OptU8(f) => match FromDb.from_db<Option<u8>>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.OptU16(f) => match FromDb.from_db<Option<u16>>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.OptU32(f) => match FromDb.from_db<Option<u32>>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.OptU64(f) => match FromDb.from_db<Option<u64>>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.OptF32(f) => match FromDb.from_db<Option<f32>>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.OptF64(f) => match FromDb.from_db<Option<f64>>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+        WidgetRenderer.OptStr(f) => match FromDb.from_db<Option<str>>(v) {
+            .Some(x) => f(name, x).clone(),
+            .None => html"",
+        },
+    }
+}
+
 priv fn render_widget_value(field: FormField, v: DbValue) -> html.Html {
+    if field.renderer is .Some(r) {
+        return render_widget_custom(r, field.name, v)
+    }
     match field.input {
         .Bool => match v {
             DbValue.Bool(b) => render_bool_widget(field.name, b),
@@ -281,6 +528,12 @@ priv fn render_widget_value(field: FormField, v: DbValue) -> html.Html {
 }
 
 priv fn render_widget_raw(field: FormField, present: bool, raw: str) -> html.Html {
+    if field.renderer is .Some(r) {
+        match parse_field(field, present, raw) {
+            .Ok(v) => return render_widget_custom(r, field.name, v),
+            .Err(_) => {},
+        }
+    }
     match field.input {
         .Bool => render_bool_widget(field.name, present && (raw == "1" || raw == "true" || raw == "TRUE")),
         .OptBool => {

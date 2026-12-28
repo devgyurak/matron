@@ -1,0 +1,16 @@
+/// A widget function that returns text instead of HTML: type_mismatch.
+/// expect: html.Html
+/// expect: str
+namespace matron.refusals
+
+@derive(sql.Table)
+@sql.Table(name: "refusal_widgets_return")
+priv struct RefusalWidgetReturn {
+    priv id: i64,
+    priv role: str,
+}
+
+priv fn bad_return() -> matron.FormField {
+    let u = RefusalWidgetReturn.c()
+    matron.widget(u.role, { name, value => value })
+}
