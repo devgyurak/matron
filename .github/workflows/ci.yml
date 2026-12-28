@@ -29,6 +29,8 @@ jobs:
           node-version: 24
       - name: Install the pinned Blood compiler
         run: scripts/setup_blood.sh
+      - name: Fetch locked packages
+        run: scripts/blood pkg fetch
       - name: Gate
         run: python3 scripts/agentic/checks.py
       - name: Smoke the example on SQLite
@@ -71,6 +73,8 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Blood compiler
         run: scripts/setup_blood.sh
+      - name: Fetch locked packages
+        run: scripts/blood pkg fetch
       - name: Live PostgreSQL tests
         env:
           MATRON_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable

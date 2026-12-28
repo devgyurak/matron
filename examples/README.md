@@ -11,6 +11,7 @@ The demo identity reads the `X-Admin-User` header. Without it every request redi
 header with every API request:
 
 ```bash
+scripts/blood pkg fetch
 scripts/blood build shop.main -o /tmp/matron-shop
 ```
 

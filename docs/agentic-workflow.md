@@ -18,8 +18,9 @@ Only the subagent files are generated, because each tool wants its own format. `
 ## First use
 
 1. `scripts/setup_blood.sh`. Needs Python 3.11 or later, git, curl, clang, and Node for the tests of the opencode plugin.
-2. `pre-commit install`
-3. Claude Code: accept the trust question for the folder. Codex: trust the project, then review and trust the hooks with `/hooks`; Codex asks again whenever `.codex/hooks.json` changes. opencode: nothing; it loads the plugin by itself.
+2. `scripts/blood pkg fetch` to download the packages pinned in `package.lock`.
+3. `pre-commit install`
+4. Claude Code: accept the trust question for the folder. Codex: trust the project, then review and trust the hooks with `/hooks`; Codex asks again whenever `.codex/hooks.json` changes. opencode: nothing; it loads the plugin by itself.
 
 Without the trust in Codex no hook runs there. The commit hooks and CI still apply.
 
