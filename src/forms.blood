@@ -1,0 +1,300 @@
+/// Form registration, input types, validation and default input widgets.
+namespace matron
+
+/// A writable column registered in a model's `form` list.
+pub struct FormField {
+    priv table: str,
+    priv name: str,
+    priv label: Option<str>,
+    priv input: InputType,
+}
+
+/// Set a readable label for a form field.
+pub fn FormField.label(move f: FormField, text: str) -> FormField {
+    FormField { label: .Some(text.clone()), ..f }
+}
+
+/// Register a form column with the default widget for its type.
+pub fn input<T: FormInput>(c: sql.Col<T>) -> FormField {
+    FormField {
+        table: sql_col_table(c),
+        name: sql_col_name(c),
+        label: .None,
+        input: T.input_type(),
+    }
+}
+
+@derive(Copy, Eq)
+priv struct FieldInvalid {}
+
+@derive(Copy, Eq)
+priv enum InputType {
+    Bool,
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+    F32,
+    F64,
+    Str,
+    OptBool,
+    OptI8,
+    OptI16,
+    OptI32,
+    OptI64,
+    OptU8,
+    OptU16,
+    OptU32,
+    OptU64,
+    OptF32,
+    OptF64,
+    OptStr,
+}
+
+priv trait FormInput {
+    fn input_type() -> InputType;
+}
+
+impl FormInput for bool { fn input_type() -> InputType { InputType.Bool } }
+impl FormInput for i8 { fn input_type() -> InputType { InputType.I8 } }
+impl FormInput for i16 { fn input_type() -> InputType { InputType.I16 } }
+impl FormInput for i32 { fn input_type() -> InputType { InputType.I32 } }
+impl FormInput for i64 { fn input_type() -> InputType { InputType.I64 } }
+impl FormInput for u8 { fn input_type() -> InputType { InputType.U8 } }
+impl FormInput for u16 { fn input_type() -> InputType { InputType.U16 } }
+impl FormInput for u32 { fn input_type() -> InputType { InputType.U32 } }
+impl FormInput for u64 { fn input_type() -> InputType { InputType.U64 } }
+impl FormInput for f32 { fn input_type() -> InputType { InputType.F32 } }
+impl FormInput for f64 { fn input_type() -> InputType { InputType.F64 } }
+impl FormInput for str { fn input_type() -> InputType { InputType.Str } }
+impl FormInput for Option<bool> { fn input_type() -> InputType { InputType.OptBool } }
+impl FormInput for Option<i8> { fn input_type() -> InputType { InputType.OptI8 } }
+impl FormInput for Option<i16> { fn input_type() -> InputType { InputType.OptI16 } }
+impl FormInput for Option<i32> { fn input_type() -> InputType { InputType.OptI32 } }
+impl FormInput for Option<i64> { fn input_type() -> InputType { InputType.OptI64 } }
+impl FormInput for Option<u8> { fn input_type() -> InputType { InputType.OptU8 } }
+impl FormInput for Option<u16> { fn input_type() -> InputType { InputType.OptU16 } }
+impl FormInput for Option<u32> { fn input_type() -> InputType { InputType.OptU32 } }
+impl FormInput for Option<u64> { fn input_type() -> InputType { InputType.OptU64 } }
+impl FormInput for Option<f32> { fn input_type() -> InputType { InputType.OptF32 } }
+impl FormInput for Option<f64> { fn input_type() -> InputType { InputType.OptF64 } }
+impl FormInput for Option<str> { fn input_type() -> InputType { InputType.OptStr } }
+
+priv fn parse_bool_text(raw: str) -> Option<bool> {
+    if raw == "1" || raw == "true" || raw == "TRUE" {
+        .Some(true)
+    } else if raw == "0" || raw == "false" || raw == "FALSE" {
+        .Some(false)
+    } else {
+        .None
+    }
+}
+
+priv fn parse_i8_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<i8>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v.to_i64())),
+        .None => .None,
+    }
+}
+
+priv fn parse_i16_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<i16>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v.to_i64())),
+        .None => .None,
+    }
+}
+
+priv fn parse_i32_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<i32>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v.to_i64())),
+        .None => .None,
+    }
+}
+
+priv fn parse_i64_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<i64>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v)),
+        .None => .None,
+    }
+}
+
+priv fn parse_u8_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<u8>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v.to_i64())),
+        .None => .None,
+    }
+}
+
+priv fn parse_u16_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<u16>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v.to_i64())),
+        .None => .None,
+    }
+}
+
+priv fn parse_u32_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<u32>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v.to_i64())),
+        .None => .None,
+    }
+}
+
+priv fn parse_u64_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<u64>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v.to_i64())),
+        .None => .None,
+    }
+}
+
+priv fn parse_f32_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<f32>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Real(v.to_f64())),
+        .None => .None,
+    }
+}
+
+priv fn parse_f64_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<f64>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Real(v)),
+        .None => .None,
+    }
+}
+
+priv fn parse_str_db(raw: str) -> Option<DbValue> {
+    .Some(DbValue.Text(raw.clone()))
+}
+
+priv fn parse_typed(kind: InputType, present: bool, raw: str) -> Result<DbValue, FieldInvalid> {
+    match kind {
+        .Bool => if !present {
+            .Ok(DbValue.Bool(false))
+        } else {
+            match parse_bool_text(raw) {
+                .Some(b) => .Ok(DbValue.Bool(b)),
+                .None => .Err(FieldInvalid {}),
+            }
+        },
+        .I8 => if !present { .Err(FieldInvalid {}) } else { match parse_i8_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .I16 => if !present { .Err(FieldInvalid {}) } else { match parse_i16_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .I32 => if !present { .Err(FieldInvalid {}) } else { match parse_i32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .I64 => if !present { .Err(FieldInvalid {}) } else { match parse_i64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .U8 => if !present { .Err(FieldInvalid {}) } else { match parse_u8_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .U16 => if !present { .Err(FieldInvalid {}) } else { match parse_u16_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .U32 => if !present { .Err(FieldInvalid {}) } else { match parse_u32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .U64 => if !present { .Err(FieldInvalid {}) } else { match parse_u64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .F32 => if !present { .Err(FieldInvalid {}) } else { match parse_f32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .F64 => if !present { .Err(FieldInvalid {}) } else { match parse_f64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .Str => if !present { .Err(FieldInvalid {}) } else { match parse_str_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptBool => if !present || raw.len() == 0u64 {
+            .Ok(DbValue.Null)
+        } else {
+            match parse_bool_text(raw) {
+                .Some(b) => .Ok(DbValue.Bool(b)),
+                .None => .Err(FieldInvalid {}),
+            }
+        },
+        .OptI8 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i8_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptI16 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i16_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptI32 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptI64 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptU8 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u8_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptU16 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u16_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptU32 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptU64 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptF32 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_f32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptF64 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_f64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptStr => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_str_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+    }
+}
+
+priv fn parse_field(field: FormField, present: bool, raw: str) -> Result<DbValue, FieldInvalid> {
+    parse_typed(field.input, present, raw)
+}
+
+priv fn input_is_optional(kind: InputType) -> bool {
+    match kind {
+        .OptBool | .OptI8 | .OptI16 | .OptI32 | .OptI64 | .OptU8 | .OptU16 | .OptU32 | .OptU64
+        | .OptF32 | .OptF64 | .OptStr => true,
+        _ => false,
+    }
+}
+
+priv fn default_db_value(kind: InputType) -> DbValue {
+    if input_is_optional(kind) {
+        return DbValue.Null
+    }
+    match kind {
+        .Bool => DbValue.Bool(false),
+        .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 => DbValue.Int(0i64),
+        .F32 | .F64 => DbValue.Real(0.0),
+        .Str => DbValue.Text(""),
+        _ => DbValue.Null,
+    }
+}
+
+priv fn render_bool_widget(name: str, checked: bool) -> html.Html {
+    if checked {
+        html"<input type=\"checkbox\" name=\"$name\" value=\"1\" checked>"
+    } else {
+        html"<input type=\"checkbox\" name=\"$name\" value=\"1\">"
+    }
+}
+
+priv fn render_opt_bool_widget(name: str, state: Option<bool>) -> html.Html {
+    let none_sel: html.Html = match state { .None => html" selected", _ => html"" }
+    let true_sel: html.Html = match state { .Some(true) => html" selected", _ => html"" }
+    let false_sel: html.Html = match state { .Some(false) => html" selected", _ => html"" }
+    html"<select name=\"$name\"><option value=\"\"$none_sel>NULL</option><option value=\"true\"$true_sel>true</option><option value=\"false\"$false_sel>false</option></select>"
+}
+
+priv fn render_text_widget(kind: InputType, name: str, text: str) -> html.Html {
+    match kind {
+        .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 | .OptI8 | .OptI16 | .OptI32 | .OptI64
+        | .OptU8 | .OptU16 | .OptU32 | .OptU64 => html"<input type=\"number\" step=\"1\" name=\"$name\" value=\"$text\">",
+        .F32 | .F64 | .OptF32 | .OptF64 => html"<input type=\"number\" step=\"any\" name=\"$name\" value=\"$text\">",
+        _ => html"<input type=\"text\" name=\"$name\" value=\"$text\">",
+    }
+}
+
+priv fn render_widget_value(field: FormField, v: DbValue) -> html.Html {
+    match field.input {
+        .Bool => match v {
+            DbValue.Bool(b) => render_bool_widget(field.name, b),
+            DbValue.Int(i) => render_bool_widget(field.name, i != 0i64),
+            _ => render_bool_widget(field.name, false),
+        },
+        .OptBool => match v {
+            DbValue.Null => render_opt_bool_widget(field.name, Option<bool>.None),
+            DbValue.Bool(b) => render_opt_bool_widget(field.name, .Some(b)),
+            DbValue.Int(i) => render_opt_bool_widget(field.name, .Some(i != 0i64)),
+            _ => render_opt_bool_widget(field.name, Option<bool>.None),
+        },
+        _ => {
+            let text: str = db_value_text(v.clone()) ?? ""
+            render_text_widget(field.input, field.name, text)
+        },
+    }
+}
+
+priv fn render_widget_raw(field: FormField, present: bool, raw: str) -> html.Html {
+    match field.input {
+        .Bool => render_bool_widget(field.name, present && (raw == "1" || raw == "true" || raw == "TRUE")),
+        .OptBool => {
+            let state: Option<bool> = if !present || raw.len() == 0u64 {
+                Option<bool>.None
+            } else if raw == "true" || raw == "1" || raw == "TRUE" {
+                .Some(true)
+            } else if raw == "false" || raw == "0" || raw == "FALSE" {
+                .Some(false)
+            } else {
+                Option<bool>.None
+            }
+            render_opt_bool_widget(field.name, state)
+        },
+        _ => render_text_widget(field.input, field.name, raw),
+    }
+}

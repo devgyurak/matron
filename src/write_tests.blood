@@ -1,0 +1,597 @@
+/// Create, edit and delete screen tests.
+namespace matron
+
+priv const WRITE_KEY: str = "0123456789abcdef0123456789abcdef"
+
+@derive(sql.Table)
+@sql.Table(name: "write_products")
+priv struct WriteItem {
+    priv id: i64,
+    priv name: str,
+    priv note: Option<str>,
+    priv price: f64,
+    priv active: bool,
+}
+
+@derive(Copy, sql.Table)
+@sql.Table(name: "write_children")
+priv struct WriteChild {
+    priv id: i64,
+    priv parent_id: i64,
+}
+
+@derive(sql.Row)
+priv struct WriteLogRow {
+    priv actor_id: str,
+    priv action: str,
+    priv table_name: str,
+    priv row_key: str,
+    priv columns: str,
+}
+
+priv layer WriteSite: Site {
+    fn models() -> Vec<Model> {
+        let p = WriteItem.c()
+        [
+            matron.model<WriteItem>(.{
+                list: [
+                    matron.col(p.id),
+                    matron.col(p.name),
+                    matron.col(p.note),
+                    matron.col(p.price),
+                ],
+                search: [matron.col(p.name)],
+                form: [
+                    matron.input(p.id),
+                    matron.input(p.name),
+                    matron.input(p.note),
+                    matron.input(p.price),
+                    matron.input(p.active),
+                ],
+                page_size: 5u64,
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer WriteNoFormSite: Site {
+    fn models() -> Vec<Model> {
+        let p = WriteItem.c()
+        [
+            matron.model<WriteItem>(.{
+                list: [matron.col(p.id), matron.col(p.name)],
+                search: [matron.col(p.name)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer WriteNoKeySite: Site {
+    fn models() -> Vec<Model> {
+        let p = WriteItem.c()
+        [
+            matron.model<WriteItem>(.{
+                list: [matron.col(p.id), matron.col(p.name)],
+                form: [matron.input(p.id), matron.input(p.name), matron.input(p.note), matron.input(p.price), matron.input(p.active)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer WriteChildSite: Site {
+    fn models() -> Vec<Model> {
+        let c = WriteChild.c()
+        [
+            matron.model<WriteChild>(.{
+                list: [matron.col(c.id), matron.col(c.parent_id)],
+                form: [matron.input(c.id), matron.input(c.parent_id)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer WriteIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "alice", label: "Alice" })
+    }
+}
+
+priv layer WriteNoIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .None
+    }
+}
+
+priv layer WriteFailIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> fails { AuthError } {
+        fail AuthError { message: "identity down" }
+    }
+}
+
+priv layer WriteFailPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool fails { AuthError } {
+        fail AuthError { message: "policy down" }
+    }
+}
+
+priv fn write_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL)")?
+    sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
+    let _ = sql.migrate(migrations())?
+}
+
+priv fn write_seed_item() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', 1.0, 1)", [])?
+}
+
+priv fn write_get(path: str) -> http.TestRes needs { App } {
+    http.call_req(http.TestReq.get(path))
+}
+
+priv fn write_post_form(path: str, body: str) -> http.TestRes needs { App } {
+    http.call_req(
+        http.TestReq.post(path)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body_text(body),
+    )
+}
+
+priv fn write_body(res: http.TestRes) -> str {
+    res.body_text() ?? ""
+}
+
+priv fn extract_hidden(body: str, name: str) -> str {
+    let marker: str = "name=\"${name}\" value=\""
+    let start: u64 = match (try std.text.find(body, marker)) {
+        .Ok(pos) => pos + marker.len(),
+        .Err(_) => return "",
+    }
+    let end: u64 = match (try std.text.find_from(body, "\"", start)) {
+        .Ok(pos) => pos,
+        .Err(_) => return "",
+    }
+    body[start..end].clone()
+}
+
+priv fn write_logs() -> Vec<WriteLogRow> needs { sql.Db } fails { sql.Error } {
+    sql.query_as<WriteLogRow>(
+        "SELECT actor_id, action, table_name, row_key, columns FROM matron_change_log ORDER BY at ASC",
+        [],
+    )?
+}
+
+priv fn write_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar("SELECT COUNT(*) FROM write_products", [])?
+}
+
+test "given a fresh form, when a valid create is posted, then the row and log are written and the browser is sent to detail" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=10&name=Widget&note=Hello&price=12.5&active=1")
+        let name: str = sql.scalar("SELECT name FROM write_products WHERE id = 10", [])?
+        let logs = write_logs()?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 303u16
+        assert res.header("location") == Option<view str>.Some("/write_products/10")
+        assert name == "Widget"
+        assert logs.len() == 1u64
+        assert logs[0].actor_id == "alice"
+        assert logs[0].action == "create"
+        assert logs[0].table_name == "write_products"
+        assert logs[0].row_key == "10"
+        assert logs[0].columns == "id,name,note,price,active"
+        assert !logs[0].columns.contains("Widget")
+    }
+}
+
+test "given a form with an invalid field, when it is posted, then it is 400 and the entered values stay" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=10&name=Keep&note=Hi&price=not-a-number")
+        let body = write_body(res)
+        let count = write_count()?
+        // Then
+        assert res.status == 400u16
+        assert body.contains("value=\"Keep\"")
+        assert body.contains("value=\"not-a-number\"")
+        assert body.contains("Invalid value")
+        assert count == 0i64
+    }
+}
+
+test "given an empty optional field and unchecked boolean, when create succeeds, then NULL and false are stored" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=2&name=Bare&note=&price=0")
+        let note: Option<str> = sql.scalar_opt("SELECT note FROM write_products WHERE id = 2", [])?
+        let active: bool = sql.scalar("SELECT active FROM write_products WHERE id = 2", [])?
+        // Then
+        assert res.status == 303u16
+        assert note is .None
+        assert !active
+    }
+}
+
+test "given a missing required field, when create is posted, then it is rejected without a row" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=3&note=n&price=1")
+        let count = write_count()?
+        // Then
+        assert res.status == 400u16
+        assert count == 0i64
+    }
+}
+
+test "given an extra field, when create is posted, then it is rejected before writing" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=4&name=Extra&note=n&price=1&secret=1")
+        let count = write_count()?
+        // Then
+        assert res.status == 400u16
+        assert count == 0i64
+    }
+}
+
+test "given no CSRF token, when create is posted, then it is 403 and the database is unchanged" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let res = write_post_form("/~matron/write_products/new", "id=5&name=NoToken&note=n&price=1")
+        let count = write_count()?
+        // Then
+        assert res.status == 403u16
+        assert count == 0i64
+    }
+}
+
+test "given a wrong or another user's CSRF token, when create is posted, then it is 403 and the database is unchanged" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        let bob = Principal { id: "bob", label: "Bob" }
+        let bob_token = csrf_token_for(WRITE_KEY, bob, now_wall_u64())
+        // When
+        let wrong = write_post_form("/~matron/write_products/new", "csrf_token=wrong&id=5&name=Wrong&note=n&price=1")
+        let other = write_post_form("/~matron/write_products/new", "csrf_token=${bob_token}&id=6&name=Other&note=n&price=1")
+        let count = write_count()?
+        // Then
+        assert wrong.status == 403u16
+        assert other.status == 403u16
+        assert count == 0i64
+    }
+}
+
+test "given an expired CSRF token, when create is posted, then it is 403 and the database is unchanged" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        std.sys.Clock.Test.advance(std.time.nanos(CSRF_TOKEN_TTL_NS + 1u64))
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=7&name=OldToken&note=n&price=1")
+        let count = write_count()?
+        // Then
+        assert res.status == 403u16
+        assert count == 0i64
+    }
+}
+
+test "given a new form, when it renders, then default widgets follow the column types" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let form = write_get("/~matron/write_products/new")
+        let body = write_body(form)
+        // Then
+        assert form.status == 200u16
+        assert body.contains("type=\"checkbox\"")
+        assert body.contains("type=\"number\"")
+        assert body.contains("name=\"csrf_token\"")
+    }
+}
+
+test "given a row, when a valid edit is posted, then the row changes and only changed columns are logged" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=&price=2.5")
+        let name: str = sql.scalar("SELECT name FROM write_products WHERE id = 1", [])?
+        let note: Option<str> = sql.scalar_opt("SELECT note FROM write_products WHERE id = 1", [])?
+        let active: bool = sql.scalar("SELECT active FROM write_products WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 303u16
+        assert res.header("location") == Option<view str>.Some("/write_products/1")
+        assert name == "New"
+        assert note is .None
+        assert !active
+        assert logs.len() == 1u64
+        assert logs[0].action == "update"
+        assert logs[0].columns == "name,note,price,active"
+    }
+}
+
+test "given an edited row, when the old form is posted again, then it conflicts and does not overwrite" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let first_body = "csrf_token=${csrf}&version=${version}&name=First&note=n&price=1&active=1"
+        let _ = write_post_form("/~matron/write_products/edit?id=1", first_body)
+        // When
+        let second = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Second&note=n&price=1&active=1")
+        let name: str = sql.scalar("SELECT name FROM write_products WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert second.status == 409u16
+        assert name == "First"
+        assert logs.len() == 1u64
+    }
+}
+
+test "given an invalid edit, when posted, then it is 400 and the row is unchanged" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Stays&note=n&price=bad")
+        let body = write_body(res)
+        let name: str = sql.scalar("SELECT name FROM write_products WHERE id = 1", [])?
+        // Then
+        assert res.status == 400u16
+        assert body.contains("value=\"Stays\"")
+        assert body.contains("value=\"bad\"")
+        assert name == "Old"
+    }
+}
+
+test "given a unique violation, when create is posted, then it is a readable 400 not a 500" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=2&name=Old&note=n&price=1")
+        let body = write_body(res)
+        // Then
+        assert res.status == 400u16
+        assert body.contains("already exists")
+    }
+}
+
+test "given a foreign key violation, when child create is posted, then it is a readable 400 not a 500" {
+    // Given
+    provide { WriteChildSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_children/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_children/new", "csrf_token=${csrf}&id=1&parent_id=999")
+        let body = write_body(res)
+        // Then
+        assert res.status == 400u16
+        assert body.contains("related row")
+    }
+}
+
+test "given a row, when delete is confirmed, then the row is removed and the log records the key" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let confirm = write_get("/~matron/write_products/delete?id=1")
+        let csrf = extract_hidden(write_body(confirm), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/delete?id=1", "csrf_token=${csrf}")
+        let count = write_count()?
+        let logs = write_logs()?
+        // Then
+        assert confirm.status == 200u16
+        assert res.status == 303u16
+        assert res.header("location") == Option<view str>.Some("/write_products")
+        assert count == 0i64
+        assert logs.len() == 1u64
+        assert logs[0].action == "delete"
+        assert logs[0].row_key == "1"
+        assert logs[0].columns == ""
+    }
+}
+
+test "given a referenced row, when delete is posted, then it is a readable 409 not a 500" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        sql.exec("INSERT INTO write_children (id, parent_id) VALUES (1, 1)", [])?
+        let confirm = write_get("/~matron/write_products/delete?id=1")
+        let csrf = extract_hidden(write_body(confirm), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/delete?id=1", "csrf_token=${csrf}")
+        let body = write_body(res)
+        // Then
+        assert res.status == 409u16
+        assert body.contains("related row")
+        assert write_count()? == 1i64
+    }
+}
+
+test "given a full policy, when list and detail render, then write links are visible" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        // When
+        let list = write_get("/write_products")
+        let detail = write_get("/write_products/1")
+        let list_body = write_body(list)
+        let detail_body = write_body(detail)
+        // Then
+        assert list_body.contains("/~matron/write_products/new")
+        assert detail_body.contains("/~matron/write_products/edit?id=1")
+        assert detail_body.contains("/~matron/write_products/delete?id=1")
+    }
+}
+
+test "given a read-only policy, when write links and requests are used, then they are hidden and 403" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.ReadOnly, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = csrf_token_for(WRITE_KEY, alice, now_wall_u64())
+        // When
+        let list = write_get("/write_products")
+        let detail = write_get("/write_products/1")
+        let post = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=2&name=Denied&note=n&price=1")
+        // Then
+        assert list.status == 200u16
+        assert !write_body(list).contains("/~matron/write_products/new")
+        assert !write_body(detail).contains("/~matron/write_products/edit")
+        assert !write_body(detail).contains("/~matron/write_products/delete")
+        assert post.status == 403u16
+        assert write_count()? == 1i64
+    }
+}
+
+test "given a model with no form, when a full policy posts a write, then it is 403" {
+    // Given
+    provide { WriteNoFormSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = csrf_token_for(WRITE_KEY, alice, now_wall_u64())
+        // When
+        let list = write_get("/write_products")
+        let post = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=2&name=NoForm&note=n&price=1")
+        // Then
+        assert list.status == 200u16
+        assert !write_body(list).contains("/~matron/write_products/new")
+        assert post.status == 403u16
+        assert write_count()? == 1i64
+    }
+}
+
+test "given no identity, when a write screen is requested, then it redirects to login" {
+    // Given
+    provide { WriteSite, WriteNoIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let get_res = write_get("/~matron/write_products/new")
+        let post_res = write_post_form("/~matron/write_products/new", "id=2&name=Anon&note=n&price=1")
+        // Then
+        assert get_res.status == 302u16
+        assert post_res.status == 302u16
+        assert write_count()? == 0i64
+    }
+}
+
+test "given identity fails, when a write screen is requested, then it is 503" {
+    // Given
+    provide { WriteSite, WriteFailIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let res = write_get("/~matron/write_products/new")
+        // Then
+        assert res.status == 503u16
+        assert write_count()? == 0i64
+    }
+}
+
+test "given policy fails, when a write screen is requested, then it is 503" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteFailPolicy, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let res = write_get("/~matron/write_products/new")
+        // Then
+        assert res.status == 503u16
+        assert write_count()? == 0i64
+    }
+}
+
+test "given a form model without the change log table, when routes compile, then startup refuses and does not create it" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL)")?
+        // When
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => {
+                reason.contains("matron_change_log") && !sql_table_has_columns(CHANGE_LOG_TABLE, ["at", "actor_id", "actor_label", "action", "table_name", "row_key", "columns"])
+            },
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given a form model without a CSRF key, when routes compile, then startup refuses" {
+    // Given
+    provide { WriteNoKeySite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("csrf_key"),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}

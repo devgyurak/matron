@@ -238,7 +238,7 @@ test "given an unsupported method, when a table path is called, then 405 still c
 
 test "given a database failure, when the list renders, then 500 still carries the headers" {
     // Given
-    provide { CustomSite, CustomIdentity, Policy.ReadOnly, sql.Recorder(.Sqlite), App } {
+    provide { CustomSite, CustomIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.Recorder(.Sqlite), App } {
         sql.RecorderCtrl.push_rows_err(sql.Error.Internal)
         // When
         let res = custom_get("/custom_items")

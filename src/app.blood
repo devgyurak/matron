@@ -134,6 +134,42 @@ priv fn gate_index(who: Principal) -> http.Response needs { Site, Policy, Views 
     screen_index(allowed)
 }
 
+priv fn gate_write(who: Principal, rid: u32, req: http.Request) -> http.Response needs { Site, Policy, Views, sql.Db, std.sys.Clock } {
+    let action: Action = match rid {
+        10u32 | 11u32 => .Create,
+        12u32 | 13u32 => .Update,
+        14u32 | 15u32 => .Delete,
+        _ => .Read,
+    }
+    let table: str = http_decoded_param(req, 0u64) ?? ""
+    let models: Vec<Model> = Site.models()
+    let idx = match gate_model_index(models, table) {
+        .Some(i) => i,
+        .None => {
+            if gate_not_allowed_status(who, action, table) is .Some(res) {
+                return res
+            }
+            return gate_error_page(404u16, "Not found", "There is no registered model for this table.")
+        },
+    }
+    let model = models[idx]
+    if gate_not_allowed_status(who, action, model.meta.table) is .Some(res) {
+        return res
+    }
+    if !model_has_form(model) {
+        return gate_error_page(403u16, "Forbidden", "This model has no writable fields.")
+    }
+    match rid {
+        10u32 => screen_new_get(model, req, who),
+        11u32 => screen_new_post(model, req, who),
+        12u32 => screen_edit_get(model, req, who),
+        13u32 => screen_edit_post(model, req, who),
+        14u32 => screen_delete_get(model, req, who),
+        15u32 => screen_delete_post(model, req, who),
+        _ => gate_error_page(404u16, "Not found", "No route."),
+    }
+}
+
 priv fn gate_model(who: Principal, rid: u32, req: http.Request) -> http.Response needs { Site, Policy, Views, sql.Db } {
     let table: str = http_decoded_param(req, 0u64) ?? ""
     let models: Vec<Model> = Site.models()
@@ -150,13 +186,37 @@ priv fn gate_model(who: Principal, rid: u32, req: http.Request) -> http.Response
     if gate_not_allowed_status(who, Action.Read, model.meta.table) is .Some(res) {
         return res
     }
-    if rid == 1u32 {
-        return screen_list(model, req)
+    let has_form: bool = model_has_form(model)
+    let can_create: bool = false
+    let can_update: bool = false
+    let can_delete: bool = false
+    if has_form {
+        if rid == 1u32 {
+            match gate_policy(who, Action.Create, model.meta.table) {
+                GateDecision.Allowed => can_create = true,
+                GateDecision.Denied => {},
+                GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            }
+        } else {
+            match gate_policy(who, Action.Update, model.meta.table) {
+                GateDecision.Allowed => can_update = true,
+                GateDecision.Denied => {},
+                GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            }
+            match gate_policy(who, Action.Delete, model.meta.table) {
+                GateDecision.Allowed => can_delete = true,
+                GateDecision.Denied => {},
+                GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            }
+        }
     }
-    screen_detail(model, req)
+    if rid == 1u32 {
+        return screen_list(model, req, can_create)
+    }
+    screen_detail(model, req, can_update, can_delete)
 }
 
-priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views } {
+priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let login_url: str = Site.login_url()
         if !valid_login_url(login_url) {
@@ -174,10 +234,39 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views } {
                 reason: move message,
             }
         }
+        let has_writes: bool = false
+        for i in 0u64..models.len() {
+            if model_has_form(models[i]) {
+                has_writes = true
+            }
+        }
+        if has_writes {
+            if !csrf_key_valid(Site.csrf_key()) {
+                fail http.RouteConflict.InvalidPattern {
+                    index: 0u64,
+                    path: "",
+                    reason: "Site.csrf_key must be at least 32 bytes when a model has form fields",
+                }
+            }
+            let log_cols: Vec<str> = ["at", "actor_id", "actor_label", "action", "table_name", "row_key", "columns"]
+            if !sql_table_has_columns(CHANGE_LOG_TABLE, log_cols.view_of()) {
+                fail http.RouteConflict.InvalidPattern {
+                    index: 0u64,
+                    path: "",
+                    reason: "Matron table matron_change_log is missing or has the wrong columns; run matron.migrations()",
+                }
+            }
+        }
         http_add_get(mut b, "/", 0u32)?
         http_add_get(mut b, "/{table}", 1u32)?
         http_add_get_encoded(mut b, "/{table}/{id}", 2u32)?
         http_add_get(mut b, "/{table}/row", 3u32)?
+        http_add_get(mut b, "/~matron/{table}/new", 10u32)?
+        http_add_post(mut b, "/~matron/{table}/new", 11u32)?
+        http_add_get(mut b, "/~matron/{table}/edit", 12u32)?
+        http_add_post(mut b, "/~matron/{table}/edit", 13u32)?
+        http_add_get(mut b, "/~matron/{table}/delete", 14u32)?
+        http_add_post(mut b, "/~matron/{table}/delete", 15u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -202,6 +291,9 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views } {
         }
         if rid == 1u32 || rid == 2u32 || rid == 3u32 {
             return gate_model(who, rid, req)
+        }
+        if rid == 10u32 || rid == 11u32 || rid == 12u32 || rid == 13u32 || rid == 14u32 || rid == 15u32 {
+            return gate_write(who, rid, req)
         }
         let table: str = http_decoded_param(req, 0u64) ?? ""
         if gate_not_allowed_status(who, Action.Read, table) is .Some(res) {

@@ -129,6 +129,13 @@ th { font-size: 0.875rem; color: var(--matron-muted); }
 .matron-detail dt { color: var(--matron-muted); }
 .matron-detail dd { margin: 0; overflow-wrap: anywhere; }
 .matron-error { max-width: var(--matron-content-max); margin: 0 auto; padding: 1.25rem; }
+.matron-actions { margin: 0.75rem 0; }
+.matron-button { display: inline-block; padding: 0.35rem 0.7rem; border: 1px solid var(--matron-accent); border-radius: var(--matron-radius); text-decoration: none; }
+.matron-danger { border-color: #b91c1c; color: #b91c1c; }
+.matron-form .matron-field { margin: 0.75rem 0; }
+.matron-form input, .matron-form select { padding: 0.35rem 0.5rem; border: 1px solid var(--matron-border); border-radius: var(--matron-radius); }
+.matron-form button { padding: 0.4rem 0.75rem; border: 1px solid var(--matron-accent); background: var(--matron-accent); color: #fff; border-radius: var(--matron-radius); }
+.matron-form-error, .matron-field-error { color: #b91c1c; }
 </style>
 <style>$theme_css_value</style>
 </head>
@@ -325,7 +332,7 @@ priv fn render_list_table(m: Model, rows: Vec<DbRow>) -> html.Html {
     html"<table><thead><tr>$heads</tr></thead><tbody>$body_rows</tbody></table>"
 }
 
-priv fn screen_list(m: Model, req: http.Request) -> http.Response needs { sql.Db, Site, Views } {
+priv fn screen_list(m: Model, req: http.Request, can_create: bool) -> http.Response needs { sql.Db, Site, Views } {
     let query = match parse_list_query(req) {
         .Some(q) => q,
         .None => return gate_error_page(400u16, "Bad request", "The page number or query is invalid."),
@@ -388,10 +395,17 @@ priv fn screen_list(m: Model, req: http.Request) -> http.Response needs { sql.Db
         }
         html"<div class=\"matron-pager\">$prev_link<span>Page $page of $pages ($total rows)</span>$next_link</div>"
     }
+    let new_button: html.Html = if can_create {
+        let href = new_url(m.meta.table)
+        html"<p class=\"matron-actions\"><a class=\"matron-button\" href=\"$href\">New</a></p>"
+    } else {
+        html""
+    }
     let content = html"""
 <div class="matron-banner">$banner</div>
 <main class="matron-main">
 <h1>$title</h1>
+$new_button
 $above
 $search
 $table_html
@@ -430,7 +444,7 @@ priv fn parse_pk_value(sql_type: str, raw: str) -> Option<DbValue> {
     .Some(DbValue.Text(raw.clone()))
 }
 
-priv fn screen_detail(m: Model, req: http.Request) -> http.Response needs { sql.Db, Site, Views } {
+priv fn screen_detail(m: Model, req: http.Request, can_update: bool, can_delete: bool) -> http.Response needs { sql.Db, Site, Views } {
     let .Some(pk_name) = m.meta.pk else {
         return gate_error_page(404u16, "Not found", "This table has no primary key.")
     }
@@ -474,11 +488,23 @@ priv fn screen_detail(m: Model, req: http.Request) -> http.Response needs { sql.
     }
     let title: str = m.meta.table.clone()
     let back_href: str = "/${m.meta.table}"
+    let edit_button: html.Html = if can_update {
+        let href = edit_url(m.meta.table, raw_id)
+        html"<a class=\"matron-button\" href=\"$href\">Edit</a>"
+    } else {
+        html""
+    }
+    let delete_button: html.Html = if can_delete {
+        let href = delete_url(m.meta.table, raw_id)
+        html"<a class=\"matron-button matron-danger\" href=\"$href\">Delete</a>"
+    } else {
+        html""
+    }
     let content = html"""
 <div class="matron-banner">$banner</div>
 <main class="matron-main">
 <h1>$title</h1>
-<p><a href="$back_href">Back to list</a></p>
+<p><a href="$back_href">Back to list</a> $edit_button $delete_button</p>
 <div class="matron-detail">
 <article><dl>$items</dl></article>
 <aside>$beside</aside>

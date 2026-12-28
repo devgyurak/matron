@@ -34,6 +34,20 @@ priv fn http_add_get_encoded(mut b: http.RouterBuilder, pattern: str, id: u32) f
     b.add(http.Method.Get, pattern, id, http.RoutePolicy { encoding: http.ParamEncoding.Encoded })?
 }
 
+priv fn http_add_post(mut b: http.RouterBuilder, pattern: str, id: u32) fails { http.RouteConflict } {
+    b.add(http.Method.Post, pattern, id)?
+}
+
+priv fn http_add_post_encoded(mut b: http.RouterBuilder, pattern: str, id: u32) fails { http.RouteConflict } {
+    b.add(http.Method.Post, pattern, id, http.RoutePolicy { encoding: http.ParamEncoding.Encoded })?
+}
+
+priv fn http_see_other(location: str) -> http.Response {
+    let res = http.Response.empty(303u16)
+    let res = res.with_header("Location", location)
+    http_secure(move res)
+}
+
 priv fn http_unmatched(mut req: http.Request) -> Option<http.Response> {
     http.unmatched_response(req)
 }

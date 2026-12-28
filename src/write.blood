@@ -1,0 +1,197 @@
+/// Write validation, log drafts and transaction-facing operations.
+namespace matron
+
+priv struct ValidatedForm {
+    priv fields: Vec<FormField>,
+    priv names: Vec<str>,
+    priv values: Vec<DbValue>,
+}
+
+priv fn now_wall_ns() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns
+}
+
+priv fn now_wall_u64() -> u64 needs { std.sys.Clock } {
+    let ns: i64 = std.sys.Clock.wall().ns
+    if ns < 0i64 { 0u64 } else { ns.to_u64() }
+}
+
+priv fn join_names(names: Vec<str>) -> str {
+    let out: str = ""
+    for i in 0u64..names.len() {
+        if i > 0u64 {
+            out.push(",")
+        }
+        out.push(names[i])
+    }
+    out
+}
+
+priv fn form_fields_for(m: Model, for_update: bool) -> Vec<FormField> {
+    let fields: Vec<FormField> = Vec.with_capacity<FormField>(m.form.len())
+    for i in 0u64..m.form.len() {
+        let f = m.form[i].clone()
+        let skip: bool = if for_update {
+            match m.meta.pk {
+                .Some(pk) => f.name == pk,
+                .None => false,
+            }
+        } else {
+            false
+        }
+        if !skip {
+            fields.push(f)
+        }
+    }
+    fields
+}
+
+priv fn form_allowed_keys(fields: Vec<FormField>, for_update: bool) -> Vec<str> {
+    let keys: Vec<str> = Vec.with_capacity<str>(fields.len() + 2u64)
+    keys.push(CSRF_FIELD.clone())
+    if for_update {
+        keys.push("version")
+    }
+    for i in 0u64..fields.len() {
+        keys.push(fields[i].name.clone())
+    }
+    keys
+}
+
+priv fn form_keys_valid(pairs: Vec<(str, str)>, allowed: Vec<str>) -> bool {
+    for i in 0u64..pairs.len() {
+        let key: str = pairs[i].0.clone()
+        let found: bool = false
+        for k in 0u64..allowed.len() {
+            if allowed[k] == key {
+                found = true
+            }
+        }
+        if !found {
+            return false
+        }
+        for j in 0u64..i {
+            if pairs[j].0 == pairs[i].0 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn raw_field(pairs: Vec<(str, str)>, name: str) -> (bool, str) {
+    for i in 0u64..pairs.len() {
+        if pairs[i].0 == name {
+            return (true, pairs[i].1.clone())
+        }
+    }
+    (false, "")
+}
+
+priv fn validate_form(
+    m: Model,
+    pairs: Vec<(str, str)>,
+    for_update: bool,
+) -> Result<ValidatedForm, Vec<(str, str)>> {
+    let fields = form_fields_for(m, for_update)
+    let names: Vec<str> = Vec.with_capacity<str>(fields.len())
+    let values: Vec<DbValue> = Vec.with_capacity<DbValue>(fields.len())
+    let errors: Vec<(str, str)> = []
+    for i in 0u64..fields.len() {
+        let f = fields[i]
+        let (present, raw) = raw_field(pairs, f.name)
+        names.push(f.name.clone())
+        match parse_field(f, present, raw) {
+            .Ok(v) => values.push(v),
+            .Err(_) => errors.push((f.name.clone(), "Invalid value")),
+        }
+    }
+    if errors.len() > 0u64 {
+        return .Err(errors)
+    }
+    .Ok(ValidatedForm { fields, names, values })
+}
+
+priv fn change_draft(who: Principal, move action: str, table: str, now_ns: i64) -> ChangeLogDraft {
+    ChangeLogDraft {
+        at: now_ns,
+        actor_id: who.id.clone(),
+        actor_label: who.label.clone(),
+        action,
+        table_name: table.clone(),
+    }
+}
+
+priv fn write_create_record(
+    m: Model,
+    who: Principal,
+    form: ValidatedForm,
+    now_ns: i64,
+    csrf_key: str,
+) -> Result<WriteResult, WriteFailure> needs { sql.Db } {
+    let _ = csrf_key
+    let .Some(pk_name) = m.meta.pk else { return .Err(WriteFailure.Database) }
+    let has_pk: bool = model_form_has_pk(m)
+    let pk_value: DbValue = if has_pk {
+        let found: Option<DbValue> = .None
+        for i in 0u64..form.fields.len() {
+            if form.fields[i].name == pk_name {
+                found = .Some(form.values[i].clone())
+            }
+        }
+        match found {
+            .Some(v) => v,
+            .None => return .Err(WriteFailure.Database),
+        }
+    } else {
+        DbValue.Null
+    }
+    let log_columns: str = join_names(form.names)
+    let draft: ChangeLogDraft = change_draft(who, "create", m.meta.table, now_ns)
+    sql_write_create(
+        m.meta.table,
+        form.names.view_of(),
+        form.values,
+        pk_name,
+        has_pk,
+        pk_value,
+        draft,
+        log_columns,
+    )
+}
+
+priv fn write_update_record(
+    m: Model,
+    who: Principal,
+    pk_val: DbValue,
+    version_token: str,
+    form: ValidatedForm,
+    now_ns: i64,
+    scope_key: str,
+) -> Result<WriteResult, WriteFailure> needs { sql.Db } {
+    let .Some(pk_name) = m.meta.pk else { return .Err(WriteFailure.Database) }
+    let all_cols = model_columns_csv(m)
+    let draft: ChangeLogDraft = change_draft(who, "update", m.meta.table, now_ns)
+    sql_write_update(
+        m.meta.table,
+        all_cols.view_of(),
+        pk_name,
+        pk_val,
+        form.names.view_of(),
+        form.values,
+        scope_key,
+        version_token,
+        draft,
+    )
+}
+
+priv fn write_delete_record(
+    m: Model,
+    who: Principal,
+    pk_val: DbValue,
+    now_ns: i64,
+) -> Result<WriteResult, WriteFailure> needs { sql.Db } {
+    let .Some(pk_name) = m.meta.pk else { return .Err(WriteFailure.Database) }
+    let draft: ChangeLogDraft = change_draft(who, "delete", m.meta.table, now_ns)
+    sql_write_delete(m.meta.table, pk_name, pk_val, draft)
+}

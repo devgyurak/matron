@@ -579,7 +579,7 @@ test "given duplicate rows for one id, when the detail renders, then it is an er
 
 test "given a text driver value, when the list renders, then it is shown as text" {
     // Given
-    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, sql.Recorder(.Sqlite), App } {
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.Recorder(.Sqlite), App } {
         let ext_text: Vec<u8> = b"hello"
         sql.RecorderCtrl.push_rows(sql.Rows { columns: ["count"], items: [sql.Record { vals: [sql.Val.Int(1i64)] }] })
         sql.RecorderCtrl.push_rows(sql.Rows {
