@@ -1,0 +1,250 @@
+/// Customization tests: Theme, Views areas, CSS variables and security headers.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "custom_items")
+priv struct CustomItem {
+    priv id: i64,
+    priv name: str,
+}
+
+priv layer CustomSite: Site {
+    fn models() -> Vec<Model> {
+        let i = CustomItem.c()
+        [
+            matron.model<CustomItem>(.{
+                list: [matron.col(i.id), matron.col(i.name)],
+                search: [matron.col(i.name)],
+            }),
+        ]
+    }
+}
+
+priv fn custom_extra_css() -> html.Css {
+    html.Css.vars(".matron-main", [("--matron-content-max", html.Css.Value.px(80.0))]) ?? html.Css.empty()
+}
+
+priv layer ThemeSite: Site {
+    fn models() -> Vec<Model> {
+        let i = CustomItem.c()
+        [
+            matron.model<CustomItem>(.{
+                list: [matron.col(i.id), matron.col(i.name)],
+                search: [matron.col(i.name)],
+            }),
+        ]
+    }
+    fn theme() -> Theme {
+        Theme {
+            name: "Our Shop Admin",
+            logo: .Some("/logo.svg"),
+            accent: "#2f6f4f",
+            extra_css: .Some(custom_extra_css()),
+        }
+    }
+}
+
+priv layer UnsafeThemeSite: Site {
+    fn models() -> Vec<Model> {
+        let i = CustomItem.c()
+        [
+            matron.model<CustomItem>(.{
+                list: [matron.col(i.id), matron.col(i.name)],
+                search: [matron.col(i.name)],
+            }),
+        ]
+    }
+    fn theme() -> Theme {
+        Theme {
+            name: "<script>alert(1)</script>",
+            logo: .Some("javascript:alert(1)"),
+            accent: "not-a-color",
+        }
+    }
+}
+
+priv layer CustomIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u-1", label: "User One" })
+    }
+}
+
+priv layer CustomDenyPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        false
+    }
+}
+
+priv layer CustomAreas: Views needs { Views } {
+    fn top_banner() -> html.Html { html"<p>TOP-AREA</p>" }
+    fn above_list(table: str) -> html.Html { html"<p>ABOVE-$table</p>" }
+    fn beside_detail(table: str) -> html.Html { html"<p>BESIDE-$table</p>" }
+    ..
+}
+
+priv layer ScriptAreas: Views needs { Views } {
+    fn top_banner() -> html.Html {
+        let value = "<script>alert('top')</script>"
+        html"<p>$value</p>"
+    }
+    fn above_list(_table: str) -> html.Html {
+        let value = "<script>alert('above')</script>"
+        html"<p>$value</p>"
+    }
+    fn beside_detail(_table: str) -> html.Html {
+        let value = "<script>alert('beside')</script>"
+        html"<p>$value</p>"
+    }
+    ..
+}
+
+priv fn custom_get(path: str) -> http.TestRes needs { App } {
+    http.call_req(http.TestReq.get(path))
+}
+
+priv fn custom_body(res: http.TestRes) -> str {
+    res.body_text() ?? ""
+}
+
+priv fn custom_header_has(res: http.TestRes, name: str, part: str) -> bool {
+    match res.header(name) {
+        .Some(value) => value.contains(part),
+        .None => false,
+    }
+}
+
+priv fn assert_security_headers(res: http.TestRes) {
+    assert res.has_header("content-security-policy")
+    assert custom_header_has(res, "content-security-policy", "script-src 'none'")
+    assert custom_header_has(res, "content-security-policy", "default-src 'none'")
+    assert custom_header_has(res, "x-content-type-options", "nosniff")
+    assert custom_header_has(res, "x-frame-options", "DENY")
+}
+
+test "given a custom theme, when the list renders, then brand accent logo and extra CSS appear" {
+    // Given
+    provide { ThemeSite, CustomIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE custom_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL); INSERT INTO custom_items VALUES (1, 'One')")?
+        // When
+        let res = custom_get("/custom_items")
+        let body = custom_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Our Shop Admin")
+        assert body.contains("#2f6f4f")
+        assert body.contains("/logo.svg")
+        assert body.contains("--matron-accent")
+        assert body.contains("--matron-content-max")
+        assert body.contains("80px")
+    }
+}
+
+test "given an unsafe theme value, when the page renders, then the script is escaped and the logo dropped" {
+    // Given
+    provide { UnsafeThemeSite, CustomIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE custom_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")?
+        // When
+        let res = custom_get("/custom_items")
+        let body = custom_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+        assert !body.contains("<script>alert(1)</script>")
+        assert !body.contains("javascript:")
+    }
+}
+
+test "given custom views, when list and detail render, then all three areas appear" {
+    // Given
+    provide { CustomAreas, CustomSite, CustomIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE custom_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL); INSERT INTO custom_items VALUES (1, 'One')")?
+        // When
+        let list_res = custom_get("/custom_items")
+        let detail_res = custom_get("/custom_items/1")
+        let list_body = custom_body(list_res)
+        let detail_body = custom_body(detail_res)
+        // Then
+        assert list_res.status == 200u16
+        assert list_body.contains("TOP-AREA")
+        assert list_body.contains("ABOVE-custom_items")
+        assert detail_res.status == 200u16
+        assert detail_body.contains("BESIDE-custom_items")
+    }
+}
+
+test "given custom views with scripts in values, when pages render, then the scripts are escaped" {
+    // Given
+    provide { ScriptAreas, CustomSite, CustomIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE custom_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL); INSERT INTO custom_items VALUES (1, 'One')")?
+        // When
+        let list_res = custom_get("/custom_items")
+        let detail_res = custom_get("/custom_items/1")
+        let list_body = custom_body(list_res)
+        let detail_body = custom_body(detail_res)
+        // Then
+        assert list_body.contains("&lt;script&gt;alert")
+        assert !list_body.contains("<script>alert('top')</script>")
+        assert !list_body.contains("<script>alert('above')</script>")
+        assert detail_body.contains("&lt;script&gt;alert")
+        assert !detail_body.contains("<script>alert('beside')</script>")
+    }
+}
+
+test "given custom views and a denial, when the list is requested, then the areas are not drawn" {
+    // Given
+    provide { CustomAreas, CustomSite, CustomIdentity, CustomDenyPolicy, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        // When
+        let res = custom_get("/custom_items")
+        let body = custom_body(res)
+        // Then
+        assert res.status == 403u16
+        assert !body.contains("TOP-AREA")
+        assert !body.contains("ABOVE-custom_items")
+    }
+}
+
+test "given HTML pages, when they render, then script blocking headers are on all of them" {
+    // Given
+    provide { CustomSite, CustomIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE custom_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL); INSERT INTO custom_items VALUES (1, 'One')")?
+        // When
+        let index_res = custom_get("/")
+        let list_res = custom_get("/custom_items")
+        let detail_res = custom_get("/custom_items/1")
+        let bad_page = custom_get("/custom_items?page=0")
+        let missing = custom_get("/custom_items/99")
+        // Then
+        assert_security_headers(index_res)
+        assert_security_headers(list_res)
+        assert_security_headers(detail_res)
+        assert_security_headers(bad_page)
+        assert_security_headers(missing)
+        assert bad_page.status == 400u16
+        assert missing.status == 404u16
+    }
+}
+
+test "given an unsupported method, when a table path is called, then 405 still carries the headers" {
+    // Given
+    provide { CustomSite, CustomIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        // When
+        let res = http.call_req(http.TestReq.post("/custom_items"))
+        // Then
+        assert res.status == 405u16
+        assert res.has_header("content-security-policy")
+        assert custom_header_has(res, "content-security-policy", "script-src 'none'")
+    }
+}
+
+test "given a database failure, when the list renders, then 500 still carries the headers" {
+    // Given
+    provide { CustomSite, CustomIdentity, Policy.ReadOnly, sql.Recorder(.Sqlite), App } {
+        sql.RecorderCtrl.push_rows_err(sql.Error.Internal)
+        // When
+        let res = custom_get("/custom_items")
+        // Then
+        assert res.status == 500u16
+        assert res.has_header("content-security-policy")
+        assert custom_header_has(res, "content-security-policy", "script-src 'none'")
+    }
+}

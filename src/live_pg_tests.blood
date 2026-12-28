@@ -1,0 +1,93 @@
+/// PostgreSQL integration tests. The local gate skips them; CI runs them against a service.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "live_pg_products")
+priv struct LivePgProduct {
+    priv id: i64,
+    priv name: str,
+    priv note: Option<str>,
+    priv price: f64,
+}
+
+priv layer LivePgSite: Site {
+    fn models() -> Vec<Model> {
+        let p = LivePgProduct.c()
+        [
+            matron.model<LivePgProduct>(.{
+                list: [
+                    matron.col(p.id),
+                    matron.cell(p.name, { name => html"<b>$name</b>" }).label("Name"),
+                    matron.col(p.note),
+                    matron.col(p.price),
+                ],
+                search: [matron.col(p.name), matron.col(p.note)],
+                page_size: 2u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LivePgIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "live", label: "Live Tester" })
+    }
+}
+
+priv fn live_pg_body(res: http.TestRes) -> str {
+    res.body_text() ?? ""
+}
+
+@tag("live_pg")
+test "given PostgreSQL, when list search page and detail run, then rows come back" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LivePgSite,
+        LivePgIdentity,
+        Policy.ReadOnly,
+        App,
+    } {
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_products; CREATE TABLE live_pg_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL, note TEXT, price DOUBLE PRECISION NOT NULL)")?
+        sql.exec_script("INSERT INTO live_pg_products (id, name, note, price) VALUES (1, '100% cotton', NULL, 1.0), (2, '100X cotton', 'n', 2.0), (3, '사과 주스', 'n', 3.0), (4, '오렌지 주스', 'n', 4.0), (5, 'Page Two', 'n', 5.0)")?
+        let page2 = http.call_req(http.TestReq.get("/live_pg_products?page=2"))
+        let percent = http.call_req(http.TestReq.get("/live_pg_products?q=%25"))
+        let korean = http.call_req(http.TestReq.get("/live_pg_products?q=%EC%82%AC%EA%B3%BC"))
+        let detail = http.call_req(http.TestReq.get("/live_pg_products/1"))
+        let mixed = http.call_req(http.TestReq.get("/live_pg_products?q=page"))
+        let b_page2 = live_pg_body(page2)
+        let b_percent = live_pg_body(percent)
+        let b_korean = live_pg_body(korean)
+        let b_detail = live_pg_body(detail)
+        let b_mixed = live_pg_body(mixed)
+        // Then
+        assert page2.status == 200u16
+        assert b_page2.contains("사과 주스")
+        assert b_page2.contains("오렌지 주스")
+        assert !b_page2.contains("100% cotton")
+        assert !b_page2.contains("Page Two")
+        assert percent.status == 200u16
+        assert b_percent.contains("100% cotton")
+        assert !b_percent.contains("100X cotton")
+        assert korean.status == 200u16
+        assert b_korean.contains("사과 주스")
+        assert !b_korean.contains("오렌지 주스")
+        assert detail.status == 200u16
+        assert b_detail.contains("100% cotton")
+        assert mixed.status == 200u16
+        assert b_mixed.contains("Page Two")
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_products")?
+    }
+}

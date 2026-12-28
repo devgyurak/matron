@@ -1,0 +1,223 @@
+/// Every call to the official `sql` package lives in this file.
+namespace matron
+
+/// Unquoted table name of a typed column.
+priv fn sql_col_table<T>(c: sql.Col<T>) -> str {
+    c.table()
+}
+
+/// Unquoted column name of a typed column.
+priv fn sql_col_name<T>(c: sql.Col<T>) -> str {
+    c.name()
+}
+
+/// Runtime table metadata of a `sql.Table` struct.
+priv fn sql_table_meta<T: sql.Table>() -> TableMeta {
+    let defs: Vec<sql.ColumnDef> = T.column_defs()
+    let columns: Vec<ColInfo> = Vec.with_capacity<ColInfo>(defs.len())
+    for i in 0u64..defs.len() {
+        let d = defs[i]
+        columns.push(ColInfo {
+            name: d.name.clone(),
+            sql_type: d.sql_type.clone(),
+            nullable: d.nullable,
+            primary_key: d.primary_key,
+        })
+    }
+    let pk_name: str = T.pk_column()
+    let pk: Option<str> = if pk_name.len() == 0u64 { .None } else { .Some(pk_name) }
+    TableMeta {
+        table: T.table_name(),
+        pk,
+        columns,
+    }
+}
+
+priv fn sql_value_of(v: sql.Val) -> DbValue {
+    match v {
+        sql.Val.Null => DbValue.Null,
+        sql.Val.Bool(b) => DbValue.Bool(b),
+        sql.Val.Int(i) => DbValue.Int(i),
+        sql.Val.Real(f) => DbValue.Real(f),
+        sql.Val.Text(s) => DbValue.Text(s.clone()),
+        sql.Val.Bytes(b) => DbValue.Bytes(b.clone()),
+        sql.Val.Ext { binary, bytes, .. } => {
+            let data: Vec<u8> = bytes.clone()
+            if binary {
+                DbValue.Bytes(data)
+            } else {
+                match (try std.bytes.to_str(data.view_of())) {
+                    .Ok(s) => DbValue.Text(s),
+                    .Err(_) => DbValue.Bytes(data),
+                }
+            }
+        },
+    }
+}
+
+priv fn sql_param_of(move v: DbValue) -> sql.Val {
+    match move v {
+        DbValue.Null => sql.Val.Null,
+        DbValue.Bool(b) => sql.Val.Bool(b),
+        DbValue.Int(i) => sql.Val.Int(i),
+        DbValue.Real(f) => sql.Val.Real(f),
+        DbValue.Text(s) => sql.Val.Text(s),
+        DbValue.Bytes(b) => sql.Val.Bytes(b),
+    }
+}
+
+/// Escape `%`, `_` and the escape character `!` for `LIKE ... ESCAPE '!'`.
+priv fn like_pattern(term: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(term.len() + 8u64)
+    out.push_byte('%')
+    let bs: [u8] = term
+    for i in 0u64..bs.len() {
+        let b = bs[i]
+        if b == '!' || b == '%' || b == '_' {
+            out.push_byte('!')
+        }
+        out.push_byte(b)
+    }
+    out.push_byte('%')
+    out.into_str_lossy()
+}
+
+priv fn push_search_filter(mut b: sql.QueryBuilder, search_cols: [str], term: str) {
+    if search_cols.len() == 0u64 {
+        return
+    }
+    let pattern: str = like_pattern(term)
+    b.lit(" WHERE (")
+    for i in 0u64..search_cols.len() {
+        if i > 0u64 {
+            b.lit(" OR ")
+        }
+        b.lit("LOWER(CAST(")
+        b.push_ident(search_cols[i])
+        b.lit(" AS TEXT)) LIKE LOWER(")
+        b.push_val(sql.Val.Text(pattern.clone()))
+        b.lit(") ESCAPE '!'")
+    }
+    b.lit(")")
+}
+
+priv fn build_query(q: sql.Query) -> Result<(str, Vec<sql.Val>), DbFailure> needs { sql.Db } {
+    match (try q.build(sql.Db.dialect())) {
+        .Ok(pair) => .Ok(pair),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+priv fn run_rows(q: sql.Query) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
+    let (s, params) = build_query(q)?
+    match (try sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, s, params.view_of(), 0u64)) {
+        .Ok(.Rows { rows }) => {
+            let out: Vec<DbRow> = Vec.with_capacity<DbRow>(rows.items.len())
+            for i in 0u64..rows.items.len() {
+                let rec = rows.items[i]
+                let vals: Vec<DbValue> = Vec.with_capacity<DbValue>(rec.vals.len())
+                for j in 0u64..rec.vals.len() {
+                    vals.push(sql_value_of(rec.vals[j]))
+                }
+                out.push(DbRow { vals })
+            }
+            .Ok(out)
+        },
+        .Ok(.Exec { .. }) => .Err(DbFailure {}),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// Fetch one page of rows with optional search across `search_cols`.
+priv fn sql_list_rows(
+    table: str,
+    cols: [str],
+    search_cols: [str],
+    term: Option<str>,
+    order_cols: [str],
+    limit: u64,
+    offset: u64,
+) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
+    let b = sql.begin(8u64 + search_cols.len() * 2u64, 128u64)
+    b.lit("SELECT ")
+    for i in 0u64..cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.push_ident(cols[i])
+    }
+    b.lit(" FROM ")
+    b.push_ident(table)
+    if term is .Some(t) {
+        push_search_filter(mut b, search_cols, t)
+    }
+    if order_cols.len() > 0u64 {
+        b.lit(" ORDER BY ")
+        for i in 0u64..order_cols.len() {
+            if i > 0u64 {
+                b.lit(", ")
+            }
+            b.push_ident(order_cols[i])
+            b.lit(" ASC")
+        }
+    }
+    b.lit(" LIMIT ")
+    b.push_val(sql.Val.Int(limit.to_i64()))
+    b.lit(" OFFSET ")
+    b.push_val(sql.Val.Int(offset.to_i64()))
+    run_rows(b.finish())
+}
+
+/// Count rows with optional search across `search_cols`.
+priv fn sql_count_rows(
+    table: str,
+    search_cols: [str],
+    term: Option<str>,
+) -> Result<i64, DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64 + search_cols.len() * 2u64, 64u64)
+    b.lit("SELECT COUNT(*) FROM ")
+    b.push_ident(table)
+    if term is .Some(t) {
+        push_search_filter(mut b, search_cols, t)
+    }
+    let rows = run_rows(b.finish())?
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(DbFailure {})
+    }
+    match rows[0].vals[0] {
+        DbValue.Int(n) => .Ok(n),
+        _ => .Err(DbFailure {}),
+    }
+}
+
+/// Fetch one row by primary key value.
+priv fn sql_detail_row(
+    table: str,
+    cols: [str],
+    pk_col: str,
+    move pk_val: DbValue,
+) -> Result<Option<DbRow>, DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 96u64)
+    b.lit("SELECT ")
+    for i in 0u64..cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.push_ident(cols[i])
+    }
+    b.lit(" FROM ")
+    b.push_ident(table)
+    b.lit(" WHERE ")
+    b.push_ident(pk_col)
+    b.lit(" = ")
+    b.push_val(sql_param_of(pk_val))
+    b.lit(" LIMIT 2")
+    let rows = run_rows(b.finish())?
+    if rows.len() == 0u64 {
+        .Ok(.None)
+    } else if rows.len() > 1u64 {
+        .Err(DbFailure {})
+    } else {
+        .Ok(.Some(rows[0].clone()))
+    }
+}

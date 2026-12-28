@@ -1,0 +1,63 @@
+/// Public services and values the app injects or customizes.
+namespace matron
+
+/// Who is asking. The app's `Identity` strategy returns this; Matron never reads a user table.
+@derive(Eq, Show)
+pub struct Principal {
+    pub id: str,
+    pub label: str,
+}
+
+/// A strategy failed to decide. Matron fails closed and answers 503.
+@derive(Eq, Show)
+pub struct AuthError {
+    pub message: str = "",
+}
+
+/// A kind of action `Policy` may allow.
+@derive(Copy, Eq, Show)
+pub enum Action {
+    Read,
+}
+
+/// Who is asking. Every request starts here.
+pub service Identity {
+    fn identify(req: http.Request) -> Option<Principal> fails { AuthError }
+}
+
+/// What the principal may do. Every request calls this before the database or custom areas.
+pub service Policy {
+    fn allows(who: Principal, action: Action, table: str) -> bool fails { AuthError }
+}
+
+/// The built-in read-only policy: every authenticated principal may read every table.
+pub layer Policy.ReadOnly: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+}
+
+/// Brand and stylesheet configuration.
+pub struct Theme {
+    pub name: str = "Matron",
+    pub logo: Option<str> = .None,
+    pub accent: str = "#2563eb",
+    pub extra_css: Option<html.Css> = .None,
+}
+
+/// Application registration: models, brand and login target.
+pub service Site {
+    fn models() -> Vec<Model> { Vec.new<Model>() }
+    fn theme() -> Theme { Theme {} }
+    fn login_url() -> str { "/login" }
+}
+
+/// Extra HTML areas. Override only the functions you need in a wrapping layer.
+pub service Views {
+    fn top_banner() -> html.Html { html"" }
+    fn above_list(table: str) -> html.Html { html"" }
+    fn beside_detail(table: str) -> html.Html { html"" }
+}
+
+/// The default empty areas.
+pub layer Views.Default: Views {}

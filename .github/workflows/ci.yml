@@ -29,5 +29,70 @@ jobs:
           node-version: 24
       - name: Install the pinned Blood compiler
         run: scripts/setup_blood.sh
+      - name: Fetch locked packages
+        run: scripts/blood pkg fetch
       - name: Gate
         run: python3 scripts/agentic/checks.py
+      - name: Smoke the example on SQLite
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          scripts/blood build shop.main -o /tmp/matron-shop
+          PORT=38180 MATRON_SQLITE=/tmp/matron-shop.db /tmp/matron-shop &
+          pid=$!
+          trap 'kill $pid 2>/dev/null || true' EXIT
+          for i in $(seq 1 40); do
+            if curl -fsS -o /dev/null -H 'X-Admin-User: admin' http://127.0.0.1:38180/products; then break; fi
+            sleep 0.25
+          done
+          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38180/products | grep -q 'Green Teapot'
+          curl -fsS -H 'X-Admin-User: admin' 'http://127.0.0.1:38180/products?q=Tea&page=1' | grep -q 'Tea Infuser'
+          curl -fsS -H 'X-Admin-User: admin' 'http://127.0.0.1:38180/products?page=2' | grep -q 'Desk Lamp'
+          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38180/products/3 | grep -q 'Warm light'
+          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38180/login | grep -q 'X-Admin-User'
+
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: matron_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Blood compiler
+        run: scripts/setup_blood.sh
+      - name: Fetch locked packages
+        run: scripts/blood pkg fetch
+      - name: Live PostgreSQL tests
+        env:
+          MATRON_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable
+        run: scripts/blood test --tag live_pg
+      - name: Smoke the example on PostgreSQL
+        env:
+          MATRON_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable
+        run: |
+          scripts/blood build shop.main -o /tmp/matron-shop
+          PORT=38181 /tmp/matron-shop &
+          pid=$!
+          trap 'kill $pid 2>/dev/null || true' EXIT
+          for i in $(seq 1 40); do
+            if curl -fsS -o /dev/null -H 'X-Admin-User: admin' http://127.0.0.1:38181/products; then break; fi
+            sleep 0.25
+          done
+          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38181/products | grep -q 'Green Teapot'
+          curl -fsS -H 'X-Admin-User: admin' 'http://127.0.0.1:38181/products?q=Tea&page=1' | grep -q 'Tea Infuser'
+          curl -fsS -H 'X-Admin-User: admin' 'http://127.0.0.1:38181/products?page=2' | grep -q 'Desk Lamp'
+          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38181/products/3 | grep -q 'Warm light'
+          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38181/login | grep -q 'X-Admin-User'

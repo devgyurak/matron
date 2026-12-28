@@ -1,0 +1,36 @@
+/// Database-neutral cell values used by the screens and cell renderers.
+namespace matron
+
+/// One cell read from a query, with no SQL driver types leaked into the screens.
+priv enum DbValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Real(f64),
+    Text(str),
+    Bytes(Vec<u8>),
+}
+
+/// SQL type metadata Matron keeps for a column.
+priv struct ColInfo {
+    priv name: str,
+    priv sql_type: str,
+    priv nullable: bool,
+    priv primary_key: bool,
+}
+
+/// One row of values in `ColInfo` order.
+priv struct DbRow {
+    priv vals: Vec<DbValue>,
+}
+
+/// Table metadata read from `sql.Table` at registration.
+priv struct TableMeta {
+    priv table: str,
+    priv pk: Option<str>,
+    priv columns: Vec<ColInfo>,
+}
+
+/// Failure of a Matron query. The message is fixed and never contains SQL or values.
+@derive(Copy, Eq, Show)
+priv struct DbFailure {}

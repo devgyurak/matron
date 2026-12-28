@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -271,6 +272,17 @@ class Review(Project):
 
 @unittest.skipUnless(HAS_BLOOD, "the pinned Blood compiler is not installed")
 class Compiler(Project):
+    def setUp(self):
+        super().setUp()
+        # These fixtures are a standalone package, not the repository's package with its dependencies.
+        (self.root / "package.lock").unlink(missing_ok=True)
+        for folder in ("src", "refusals"):
+            shutil.rmtree(self.root / folder, ignore_errors=True)
+        (self.root / "package.blood").write_text('Package {\n    name: "matron"\n    caps: []\n}\n', encoding="utf-8")
+        version = re.search(r'toolchain:\s*"([^"]+)"', (ROOT / "workspace.blood").read_text(encoding="utf-8")).group(1)
+        (self.root / "workspace.blood").write_text(
+            f'Workspace {{\n    members: ["."]\n    toolchain: "{version}"\n}}\n', encoding="utf-8")
+
     SERVICE = """namespace matron
 pub service Identity { fn who() -> str }
 pub fn enter() -> str needs { Identity } { Identity.who() }
