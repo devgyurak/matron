@@ -49,44 +49,22 @@ priv fn gate_not_allowed_status(who: Principal, table: str) -> Option<http.Respo
     }
 }
 
-priv fn login_path(login: str) -> str {
+priv fn login_same_page(login: str, request_path: str) -> bool {
     let bs: [u8] = login
-    let n: u64 = bs.len()
-    let cut: u64 = n
-    for i in 0u64..n {
-        if cut == n && (bs[i] == '?' || bs[i] == '#') {
+    if bs.len() == 0u64 || bs[0] != '/' {
+        return false
+    }
+    if bs.len() >= 2u64 && bs[1u64] == '/' {
+        return false
+    }
+    let cut: u64 = bs.len()
+    for i in 0u64..bs.len() {
+        if cut == bs.len() && (bs[i] == '?' || bs[i] == '#') {
             cut = i
         }
     }
-    let before: str = login[0..cut].clone()
-    let b2: [u8] = before
-    let start: u64 = 0u64
-    let found_scheme: bool = false
-    if b2.len() >= 3u64 {
-        for i in 0u64..b2.len() {
-            if !found_scheme && i + 2u64 < b2.len() && b2[i] == ':' && b2[i + 1u64] == '/' && b2[i + 2u64] == '/' {
-                start = i + 3u64
-                found_scheme = true
-            }
-        }
-    }
-    if found_scheme {
-        let slash: u64 = b2.len()
-        for i in start..b2.len() {
-            if slash == b2.len() && b2[i] == '/' {
-                slash = i
-            }
-        }
-        if slash == b2.len() {
-            return "/"
-        }
-        return before[slash..].clone()
-    }
-    if before.len() == 0u64 {
-        "/"
-    } else {
-        before
-    }
+    let path: str = login[0..cut].clone()
+    path == request_path
 }
 
 priv fn gate_model_index(models: Vec<Model>, table: str) -> Option<u64> {
@@ -169,7 +147,7 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views } {
             .Some(w) => move w,
             .None => {
                 let login: str = Site.login_url()
-                if http_path_text(req) == login_path(login) {
+                if login_same_page(login, http_path_text(req)) {
                     return gate_error_page(401u16, "Sign in required", "The login page is not part of Matron.")
                 }
                 return http_redirect_response(login)

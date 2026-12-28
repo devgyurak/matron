@@ -8,6 +8,7 @@ priv struct RegUser {
     priv email: str,
     priv role: str,
     priv nick: Option<str>,
+    priv price: f64,
 }
 
 @derive(Copy, sql.Table)
@@ -88,6 +89,30 @@ test "given a cell with a script value, when it is rendered, then the value is e
     let out = render_cell(r, DbValue.Text("<script>alert(1)</script>"))
     // Then
     assert out.as_str() == "<b>&lt;script&gt;alert(1)&lt;/script&gt;</b>"
+}
+
+test "given a numeric text value, when a float cell renders, then it parses the value" {
+    // Given
+    let u = RegUser.c()
+    let c = matron.cell(u.price, { price => html"<b>$price</b>" })
+    let .Some(r) = c.renderer else { assert false; return }
+    // When
+    let out = render_cell(r, DbValue.Text("12.5"))
+    // Then
+    assert out.as_str().contains("12.5")
+    assert !out.as_str().contains("invalid")
+}
+
+test "given an integer value, when a float cell renders, then it converts to float" {
+    // Given
+    let u = RegUser.c()
+    let c = matron.cell(u.price, { price => html"<b>$price</b>" })
+    let .Some(r) = c.renderer else { assert false; return }
+    // When
+    let out = render_cell(r, DbValue.Int(7i64))
+    // Then
+    assert out.as_str().contains("7")
+    assert !out.as_str().contains("invalid")
 }
 
 test "given an optional cell, when NULL is rendered, then the function receives None" {

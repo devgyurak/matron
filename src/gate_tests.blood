@@ -23,6 +23,37 @@ priv layer GateSite(move login: str): Site {
     }
 }
 
+@derive(sql.Table)
+@sql.Table(name: "gate_other")
+priv struct GateOther {
+    priv id: i64,
+    priv name: str,
+}
+
+priv layer GateTwoSite: Site {
+    fn models() -> Vec<Model> {
+        let g = GateItem.c()
+        let o = GateOther.c()
+        [
+            matron.model<GateItem>(.{
+                list: [matron.col(g.id), matron.col(g.name)],
+                search: [matron.col(g.name)],
+            }),
+            matron.model<GateOther>(.{
+                list: [matron.col(o.id), matron.col(o.name)],
+                search: [matron.col(o.name)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer GateOnlyPolicy(move allowed: str): Policy {
+    fn allows(_who: Principal, _action: Action, table: str) -> bool {
+        table == allowed
+    }
+}
+
 priv layer GateNoIdentity: Identity {
     fn identify(_req: http.Request) -> Option<Principal> {
         .None
@@ -142,14 +173,26 @@ test "given a login url with a query, when that url arrives without identity, th
     }
 }
 
-test "given an absolute login url, when its path arrives without identity, then it is 401" {
+test "given an absolute login url, when its path arrives without identity, then it redirects to the external login" {
     // Given
     // When
     provide { GateSite("https://auth.example.test/login"), GateNoIdentity, GatePolicy(.Allow), GateViewsSpy, sql.Recorder(.Sqlite), App } {
         let res = gate_get("/login")
         // Then
-        assert res.status == 401u16
-        assert res.header("location") is .None
+        assert res.status == 302u16
+        assert res.header("location") == Option<view str>.Some("https://auth.example.test/login")
+        assert GatePolicyCtrl.calls() == 0u64
+    }
+}
+
+test "given a host only absolute login url, when the index arrives without identity, then it redirects" {
+    // Given
+    // When
+    provide { GateSite("https://sso.example.com"), GateNoIdentity, GatePolicy(.Allow), GateViewsSpy, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/")
+        // Then
+        assert res.status == 302u16
+        assert res.header("location") == Option<view str>.Some("https://sso.example.com")
         assert GatePolicyCtrl.calls() == 0u64
     }
 }
@@ -232,5 +275,56 @@ test "given the built-in read-only policy, when any principal reads a table, the
         let allowed = Policy.allows(who, Action.Read, "gate_items")?
         // Then
         assert allowed
+    }
+}
+
+test "given no identity, when the index is requested, then it redirects to login" {
+    // Given
+    // When
+    provide { GateTwoSite, GateNoIdentity, Policy.ReadOnly, GateViewsSpy, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/")
+        // Then
+        assert res.status == 302u16
+        assert res.header("location") == Option<view str>.Some("/login")
+        assert GateViewsCtrl.calls() == 0u64
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given policy denies all models, when the index is requested, then it is 403" {
+    // Given
+    // When
+    provide { GateTwoSite, GateIdentity, GatePolicy(.Deny), GateViewsSpy, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/")
+        // Then
+        assert res.status == 403u16
+        assert GateViewsCtrl.calls() == 0u64
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given policy fails on the index, when it is requested, then it is 503" {
+    // Given
+    // When
+    provide { GateTwoSite, GateIdentity, GatePolicy(.Fail), GateViewsSpy, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/")
+        // Then
+        assert res.status == 503u16
+        assert GateViewsCtrl.calls() == 0u64
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given policy allows one model, when the index is requested, then only that model appears" {
+    // Given
+    // When
+    provide { GateTwoSite, GateIdentity, GateOnlyPolicy("gate_items"), GateViewsSpy, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/")
+        let body = res.body_text() ?? ""
+        // Then
+        assert res.status == 200u16
+        assert body.contains("gate_items")
+        assert !body.contains("gate_other")
+        assert sql.RecorderCtrl.call_count() == 0u64
     }
 }

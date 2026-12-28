@@ -25,9 +25,10 @@ A folder does not create a namespace in Blood; each file declares its own.
 principles](spec.md#request-flow-and-security-principles), the [security
 rule](../.agents/rules/security.md) the consequences for code.
 
-- No identity: `302` redirect to `Site.login_url()` (default `/login`). If the request path is
-  already the login URL, Matron returns `401` instead of redirecting to itself; an app serves its
-  login page outside Matron or wraps `http.App`.
+- No identity: `302` redirect to `Site.login_url()` (default `/login`). If `login_url` is
+  origin-relative (starts with one `/`) and the request path already equals its path part (query
+  and fragment ignored), Matron returns `401` instead of redirecting to itself; an app serves its
+  login page outside Matron or wraps `http.App`. Absolute login URLs always redirect.
 - Identity or Policy fails to decide: `503`.
 - Policy denies: `403`.
 - Registered table screens and custom `Views` areas are reached only after both strategies
@@ -59,10 +60,13 @@ rule](../.agents/rules/security.md) the consequences for code.
   that matches more than one row is an error (`500`), never a silent first row. `sql.Table`
   supports one primary key; composite database keys are not representable.
 - Lists order by the primary key only, so hidden columns never affect order and only the key must
-  be sortable; tables without a primary key have no `ORDER BY`.
-- Path parameters are percent-decoded once in `src/official/http.blood`. The path detail route
-  opts into encoded slashes for path-safe keys; keys containing `/`, `%`, a trailing dot or
-  non-ASCII characters use `/{table}/row?id=...` so they still round-trip through links.
+  be sortable. Tables without a unique key, and ties inside a composite key, have no tiebreaker
+  and may change order between pages; Matron does not promise stable pagination for them.
+- Path parameters are percent-decoded once in `src/official/http.blood`, using segment decoding
+  that preserves `+`. Generated detail links use `/{table}/{id}` only when the key is ASCII
+  letters, digits, `_`, `-` and non-final `.`, excluding the reserved word `row`. Every other
+  key (including `/`, spaces, `+`, non-ASCII and `row`) uses `/{table}/row?id=...`. The path
+  route still accepts encoded slashes for hand-written URLs.
 - Search uses one bound `LIKE` pattern across the registered search columns with
   `LOWER(...) LIKE LOWER(?)`, escaping `%`, `_` and `!` with `ESCAPE '!'`. ASCII case is ignored
   on both databases; non-ASCII case folding follows each database's collation. A search term

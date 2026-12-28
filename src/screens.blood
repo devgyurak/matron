@@ -36,6 +36,9 @@ priv fn path_safe_id(id: str) -> bool {
             return false
         }
     }
+    if id == "row" {
+        return false
+    }
     bs[bs.len() - 1u64] != '.'
 }
 

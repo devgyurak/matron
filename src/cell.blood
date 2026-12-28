@@ -3,7 +3,7 @@ namespace matron
 
 /// A stored cell function, erased into one variant per supported column type.
 @derive(Copy)
-pub struct Renderer {
+priv struct Renderer {
     priv kind: RenderKind,
 }
 
@@ -36,7 +36,7 @@ priv enum RenderKind {
 }
 
 /// A column type that accepts a custom cell function.
-pub trait Cell {
+priv trait Cell {
     fn make_renderer(f: fn(Self) -> html.Html) -> Renderer;
 }
 
@@ -44,11 +44,32 @@ priv trait FromDb {
     fn from_db(v: DbValue) -> Option<Self>;
 }
 
-priv fn int_in(v: DbValue, lo: i64, hi: i64) -> Option<i64> {
-    match v {
-        DbValue.Int(i) => if i >= lo && i <= hi { .Some(i) } else { .None },
-        _ => .None,
+priv fn parse_i64_text(s: str) -> Option<i64> {
+    try {
+        .Some(std.num.parse_i64(s)?)
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => .None,
     }
+}
+
+priv fn parse_f64_text(s: str) -> Option<f64> {
+    try {
+        .Some(std.num.parse_f64(s)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn int_from_db(v: DbValue, lo: i64, hi: i64) -> Option<i64> {
+    let n: i64 = match v {
+        DbValue.Int(i) => i,
+        DbValue.Text(s) => match parse_i64_text(s) {
+            .Some(i) => i,
+            .None => return .None,
+        },
+        _ => return .None,
+    }
+    if n >= lo && n <= hi { .Some(n) } else { .None }
 }
 
 impl FromDb for bool {
@@ -64,64 +85,77 @@ impl FromDb for bool {
 
 impl FromDb for i8 {
     fn from_db(v: DbValue) -> Option<i8> {
-        match int_in(v, -128i64, 127i64) { .Some(i) => .Some(i.to_i8()), .None => .None }
+        match int_from_db(v, -128i64, 127i64) { .Some(i) => .Some(i.to_i8()), .None => .None }
     }
 }
 
 impl FromDb for i16 {
     fn from_db(v: DbValue) -> Option<i16> {
-        match int_in(v, -32768i64, 32767i64) { .Some(i) => .Some(i.to_i16()), .None => .None }
+        match int_from_db(v, -32768i64, 32767i64) { .Some(i) => .Some(i.to_i16()), .None => .None }
     }
 }
 
 impl FromDb for i32 {
     fn from_db(v: DbValue) -> Option<i32> {
-        match int_in(v, -2147483648i64, 2147483647i64) { .Some(i) => .Some(i.to_i32()), .None => .None }
+        match int_from_db(v, -2147483648i64, 2147483647i64) { .Some(i) => .Some(i.to_i32()), .None => .None }
     }
 }
 
 impl FromDb for i64 {
     fn from_db(v: DbValue) -> Option<i64> {
-        match v { DbValue.Int(i) => .Some(i), _ => .None }
+        int_from_db(v, std.i64.MIN, std.i64.MAX)
     }
 }
 
 impl FromDb for u8 {
     fn from_db(v: DbValue) -> Option<u8> {
-        match int_in(v, 0i64, 255i64) { .Some(i) => .Some(i.to_u8()), .None => .None }
+        match int_from_db(v, 0i64, 255i64) { .Some(i) => .Some(i.to_u8()), .None => .None }
     }
 }
 
 impl FromDb for u16 {
     fn from_db(v: DbValue) -> Option<u16> {
-        match int_in(v, 0i64, 65535i64) { .Some(i) => .Some(i.to_u16()), .None => .None }
+        match int_from_db(v, 0i64, 65535i64) { .Some(i) => .Some(i.to_u16()), .None => .None }
     }
 }
 
 impl FromDb for u32 {
     fn from_db(v: DbValue) -> Option<u32> {
-        match int_in(v, 0i64, 4294967295i64) { .Some(i) => .Some(i.to_u32()), .None => .None }
+        match int_from_db(v, 0i64, 4294967295i64) { .Some(i) => .Some(i.to_u32()), .None => .None }
     }
 }
 
 impl FromDb for u64 {
     fn from_db(v: DbValue) -> Option<u64> {
-        match v {
-            DbValue.Int(i) => if i >= 0i64 { .Some(i.to_u64()) } else { .None },
-            _ => .None,
+        match int_from_db(v, 0i64, std.i64.MAX) {
+            .Some(i) => .Some(i.to_u64()),
+            .None => .None,
         }
     }
 }
 
 impl FromDb for f32 {
     fn from_db(v: DbValue) -> Option<f32> {
-        match v { DbValue.Real(f) => .Some(f.to_f32()), _ => .None }
+        match v {
+            DbValue.Real(f) => .Some(f.to_f32()),
+            DbValue.Int(i) => .Some(i.to_f64().to_f32()),
+            DbValue.Text(s) => match parse_f64_text(s) {
+                .Some(f) => .Some(f.to_f32()),
+                .None => .None,
+            },
+            _ => .None,
+        }
     }
 }
 
 impl FromDb for f64 {
     fn from_db(v: DbValue) -> Option<f64> {
-        match v { DbValue.Real(f) => .Some(f), _ => .None }
+        match v {
+            DbValue.Real(f) => .Some(f),
+            DbValue.Int(i) => .Some(i.to_f64()),
+            DbValue.Text(s) => parse_f64_text(s),
+            _ => .None,
+        }
     }
 }
 

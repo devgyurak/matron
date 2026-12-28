@@ -54,7 +54,7 @@ priv fn http_decoded_param(req: http.Request, idx: u64) -> Option<str> {
     }
     let out: str = ""
     try {
-        std.url.decode_component(raw, mut out)?
+        std.url.decode_segment(raw, mut out)?
     } catch {
         std.Malformed { .. } => return .None,
     }

@@ -520,16 +520,20 @@ test "given an encoded table path, when the list is requested, then the table ma
 test "given text keys the path route cannot carry, when linked and opened, then the query route decodes once" {
     // Given
     provide { ScreenCodeSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
-        sql.exec_script("CREATE TABLE screen_codes (code TEXT PRIMARY KEY, label TEXT); INSERT INTO screen_codes VALUES ('a/b%c', 'Slash code'), ('a/', 'End slash'), ('v1.', 'Dot')")?
+        sql.exec_script("CREATE TABLE screen_codes (code TEXT PRIMARY KEY, label TEXT); INSERT INTO screen_codes VALUES ('a/b%c', 'Slash code'), ('a/', 'End slash'), ('v1.', 'Dot'), ('row', 'Row key'), ('a+b', 'Plus key')")?
         // When
         let list_res = screen_get("/screen_codes")
         let link = screen_body(list_res)
         let d1 = screen_get("/screen_codes/row?id=a%2Fb%25c")
         let d2 = screen_get("/screen_codes/row?id=a%2F")
         let d3 = screen_get("/screen_codes/row?id=v1.")
+        let d4 = screen_get("/screen_codes/row?id=row")
+        let d5 = screen_get("/screen_codes/a+b")
         let b1 = screen_body(d1)
         let b2 = screen_body(d2)
         let b3 = screen_body(d3)
+        let b4 = screen_body(d4)
+        let b5 = screen_body(d5)
         // Then
         assert list_res.status == 200u16
         assert link.contains("/screen_codes/row?id=a%2Fb%25c")
@@ -538,6 +542,9 @@ test "given text keys the path route cannot carry, when linked and opened, then 
         assert d1.status == 200u16 && b1.contains("Slash code")
         assert d2.status == 200u16 && b2.contains("End slash")
         assert d3.status == 200u16 && b3.contains("Dot")
+        assert link.contains("/screen_codes/row?id=row")
+        assert d4.status == 200u16 && b4.contains("Row key")
+        assert d5.status == 200u16 && b5.contains("Plus key")
     }
 }
 
