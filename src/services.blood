@@ -18,6 +18,9 @@ pub struct AuthError {
 @derive(Copy, Eq, Show)
 pub enum Action {
     Read,
+    Create,
+    Update,
+    Delete,
 }
 
 /// Who is asking. Every request starts here.
@@ -30,8 +33,15 @@ pub service Policy {
     fn allows(who: Principal, action: Action, table: str) -> bool fails { AuthError }
 }
 
-/// The built-in read-only policy: every authenticated principal may read every table.
+/// The built-in read-only policy: every authenticated principal may read, nothing else.
 pub layer Policy.ReadOnly: Policy {
+    fn allows(_who: Principal, action: Action, _table: str) -> bool {
+        action is .Read
+    }
+}
+
+/// The built-in full policy: every authenticated principal may perform every action.
+pub layer Policy.Full: Policy {
     fn allows(_who: Principal, _action: Action, _table: str) -> bool {
         true
     }
@@ -50,6 +60,8 @@ pub service Site {
     fn models() -> Vec<Model> { Vec.new<Model>() }
     fn theme() -> Theme { Theme {} }
     fn login_url() -> str { "/login" }
+    fn csrf_key() -> str { "" }
+    fn session_cookie_secure() -> bool { true }
 }
 
 /// Extra HTML areas. Override only the functions you need in a wrapping layer.

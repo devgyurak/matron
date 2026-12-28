@@ -9,9 +9,9 @@ priv enum GateDecision {
     Failed,
 }
 
-priv fn gate_policy(who: Principal, table: str) -> GateDecision needs { Policy } {
+priv fn gate_policy(who: Principal, action: Action, table: str) -> GateDecision needs { Policy } {
     try {
-        if Policy.allows(who, Action.Read, table)? {
+        if Policy.allows(who, action, table)? {
             GateDecision.Allowed
         } else {
             GateDecision.Denied
@@ -41,10 +41,10 @@ priv fn gate_error_page(status: u16, title: str, message: str) -> http.Response 
     http_html_response(status, body)
 }
 
-priv fn gate_not_allowed_status(who: Principal, table: str) -> Option<http.Response> needs { Policy } {
-    match gate_policy(who, table) {
+priv fn gate_not_allowed_status(who: Principal, action: Action, table: str) -> Option<http.Response> needs { Policy } {
+    match gate_policy(who, action, table) {
         GateDecision.Allowed => .None,
-        GateDecision.Denied => .Some(gate_error_page(403u16, "Forbidden", "You may not read this table.")),
+        GateDecision.Denied => .Some(gate_error_page(403u16, "Forbidden", "You may not perform this action on this table.")),
         GateDecision.Failed => .Some(gate_error_page(503u16, "Service unavailable", "Policy could not decide.")),
     }
 }
@@ -114,7 +114,7 @@ priv fn gate_model_index(models: Vec<Model>, table: str) -> Option<u64> {
 priv fn gate_index(who: Principal) -> http.Response needs { Site, Policy, Views } {
     let models: Vec<Model> = Site.models()
     if models.len() == 0u64 {
-        match gate_policy(who, "") {
+        match gate_policy(who, Action.Read, "") {
             GateDecision.Denied => return gate_error_page(403u16, "Forbidden", "You may not read this table."),
             GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
             GateDecision.Allowed => {},
@@ -122,7 +122,7 @@ priv fn gate_index(who: Principal) -> http.Response needs { Site, Policy, Views 
     }
     let allowed: Vec<str> = []
     for i in 0u64..models.len() {
-        match gate_policy(who, models[i].meta.table) {
+        match gate_policy(who, Action.Read, models[i].meta.table) {
             GateDecision.Allowed => allowed.push(models[i].meta.table.clone()),
             GateDecision.Denied => {},
             GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
@@ -140,14 +140,14 @@ priv fn gate_model(who: Principal, rid: u32, req: http.Request) -> http.Response
     let idx = match gate_model_index(models, table) {
         .Some(i) => i,
         .None => {
-            if gate_not_allowed_status(who, table) is .Some(res) {
+            if gate_not_allowed_status(who, Action.Read, table) is .Some(res) {
                 return res
             }
             return gate_error_page(404u16, "Not found", "There is no registered model for this table.")
         },
     }
     let model = models[idx]
-    if gate_not_allowed_status(who, model.meta.table) is .Some(res) {
+    if gate_not_allowed_status(who, Action.Read, model.meta.table) is .Some(res) {
         return res
     }
     if rid == 1u32 {
@@ -204,7 +204,7 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views } {
             return gate_model(who, rid, req)
         }
         let table: str = http_decoded_param(req, 0u64) ?? ""
-        if gate_not_allowed_status(who, table) is .Some(res) {
+        if gate_not_allowed_status(who, Action.Read, table) is .Some(res) {
             return res
         }
         let res: http.Response = http_unmatched(mut req) ?? gate_error_page(404u16, "Not found", "No route.")

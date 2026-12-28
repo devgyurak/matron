@@ -86,10 +86,10 @@ priv service GatePolicyCtrl {
 priv layer GatePolicy(move mode: GatePolicyMode): Policy, GatePolicyCtrl {
     let counter: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0u64)
 
-    fn allows(_who: Principal, _action: Action, _table: str) -> bool fails { AuthError } {
+    fn allows(_who: Principal, action: Action, _table: str) -> bool fails { AuthError } {
         let _ = counter.with(|mut n: u64| -> u64 { n += 1u64; n })
         match mode {
-            .Allow => true,
+            .Allow => action is .Read,
             .Deny => false,
             .Fail => fail AuthError { message: "policy unavailable" },
         }
@@ -352,4 +352,36 @@ test "given login urls, when they are validated, then only origin relative or ab
     assert !valid_login_url("?login=1")
     assert !valid_login_url("login")
     assert !valid_login_url("//sso.example.com/login")
+}
+
+test "given the read-only policy, when write actions are asked, then they are denied" {
+    // Given
+    let who = Principal { id: "u-1", label: "User One" }
+    // When
+    provide { Policy.ReadOnly } {
+        let create = Policy.allows(who, Action.Create, "gate_items")?
+        let update = Policy.allows(who, Action.Update, "gate_items")?
+        let delete = Policy.allows(who, Action.Delete, "gate_items")?
+        // Then
+        assert !create
+        assert !update
+        assert !delete
+    }
+}
+
+test "given the full policy, when every action is asked, then all are allowed" {
+    // Given
+    let who = Principal { id: "u-1", label: "User One" }
+    // When
+    provide { Policy.Full } {
+        let read = Policy.allows(who, Action.Read, "gate_items")?
+        let create = Policy.allows(who, Action.Create, "gate_items")?
+        let update = Policy.allows(who, Action.Update, "gate_items")?
+        let delete = Policy.allows(who, Action.Delete, "gate_items")?
+        // Then
+        assert read
+        assert create
+        assert update
+        assert delete
+    }
 }
