@@ -221,3 +221,366 @@ priv fn sql_detail_row(
         .Ok(.Some(rows[0].clone()))
     }
 }
+
+priv fn rows_to_db_rows(move rows: sql.Rows) -> Vec<DbRow> {
+    let out: Vec<DbRow> = Vec.with_capacity<DbRow>(rows.items.len())
+    for i in 0u64..rows.items.len() {
+        let rec = rows.items[i]
+        let vals: Vec<DbValue> = Vec.with_capacity<DbValue>(rec.vals.len())
+        for j in 0u64..rec.vals.len() {
+            vals.push(sql_value_of(rec.vals[j]))
+        }
+        out.push(DbRow { vals })
+    }
+    out
+}
+
+priv fn tx_run_rows(tx: sql.Tx, q: sql.Query) -> Result<Vec<DbRow>, sql.Error> needs { sql.Db } {
+    let (s, params) = match (try q.build(sql.Db.dialect())) {
+        .Ok(pair) => pair,
+        .Err(e) => return .Err(e),
+    }
+    match (try sql.Db.run(sql.TxScope.In(tx.id()), sql.BatchKind.Query, s, params.view_of(), 0u64)) {
+        .Ok(.Rows { rows }) => .Ok(rows_to_db_rows(move rows)),
+        .Ok(.Exec { .. }) => .Err(sql.Error.Internal),
+        .Err(e) => .Err(e),
+    }
+}
+
+priv fn tx_run_returning(tx: sql.Tx, q: sql.Query) -> Result<Vec<DbRow>, sql.Error> needs { sql.Db } {
+    let (s, params) = match (try q.build(sql.Db.dialect())) {
+        .Ok(pair) => pair,
+        .Err(e) => return .Err(e),
+    }
+    match (try sql.Db.run(sql.TxScope.In(tx.id()), sql.BatchKind.Returning, s, params.view_of(), 0u64)) {
+        .Ok(.Rows { rows }) => .Ok(rows_to_db_rows(move rows)),
+        .Ok(.Exec { .. }) => .Err(sql.Error.Internal),
+        .Err(e) => .Err(e),
+    }
+}
+
+/// Whether `table` exists and has all `cols` (checked without reading rows).
+priv fn sql_table_has_columns(table: str, cols: [str]) -> bool needs { sql.Db } {
+    if cols.len() == 0u64 {
+        return false
+    }
+    let b = sql.begin(4u64, 96u64)
+    b.lit("SELECT ")
+    for i in 0u64..cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.push_ident(cols[i])
+    }
+    b.lit(" FROM ")
+    b.push_ident(table)
+    b.lit(" WHERE 1 = 0")
+    let q = b.finish()
+    let (s, params) = match (try q.build(sql.Db.dialect())) {
+        .Ok(pair) => pair,
+        .Err(_) => return false,
+    }
+    match (try sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, s, params.view_of(), 0u64)) {
+        .Ok(.Rows { .. }) => true,
+        _ => false,
+    }
+}
+
+priv fn build_log_insert(draft: ChangeLogDraft, row_key: str, columns: str) -> sql.Query {
+    let b = sql.begin(2u64, 160u64)
+    b.lit("INSERT INTO ")
+    b.push_ident(CHANGE_LOG_TABLE)
+    b.lit(" (at, actor_id, actor_label, action, table_name, row_key, columns) VALUES (")
+    b.push_val(sql.Val.Int(draft.at))
+    b.lit(", ")
+    b.push_val(sql.Val.Text(draft.actor_id.clone()))
+    b.lit(", ")
+    b.push_val(sql.Val.Text(draft.actor_label.clone()))
+    b.lit(", ")
+    b.push_val(sql.Val.Text(draft.action.clone()))
+    b.lit(", ")
+    b.push_val(sql.Val.Text(draft.table_name.clone()))
+    b.lit(", ")
+    b.push_val(sql.Val.Text(row_key.clone()))
+    b.lit(", ")
+    b.push_val(sql.Val.Text(columns.clone()))
+    b.lit(")")
+    b.finish()
+}
+
+priv fn map_sql_error_patterns(e: sql.Error) -> WriteFailure {
+    match e {
+        sql.Error.UniqueViolation => WriteFailure.Unique,
+        sql.Error.ForeignKeyViolation => WriteFailure.ForeignKey,
+        sql.Error.Constraint => WriteFailure.Constraint,
+        sql.Error.NotFound => WriteFailure.NotFound,
+        _ => WriteFailure.Database,
+    }
+}
+
+priv fn sql_write_create(
+    table: str,
+    insert_cols: [str],
+    insert_vals: Vec<DbValue>,
+    pk_col: str,
+    has_pk: bool,
+    pk_value: DbValue,
+    draft: ChangeLogDraft,
+    log_columns: str,
+) -> Result<WriteResult, WriteFailure> needs { sql.Db } {
+    let b = sql.begin(8u64 + insert_cols.len() * 2u64, 128u64)
+    b.lit("INSERT INTO ")
+    b.push_ident(table)
+    b.lit(" (")
+    for i in 0u64..insert_cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.push_ident(insert_cols[i])
+    }
+    b.lit(") VALUES (")
+    for i in 0u64..insert_cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.push_val(sql_param_of(insert_vals[i].clone()))
+    }
+    b.lit(")")
+    if !has_pk {
+        b.lit(" RETURNING ")
+        b.push_ident(pk_col)
+    }
+    let q = b.finish()
+    let out: WriteResult = try {
+        sql.tx_write(|mut tx: sql.Tx| -> WriteResult {
+            let key: str = if has_pk {
+                let _ = sql.Tx.exec(tx, q.clone())?
+                match db_value_text(pk_value.clone()) {
+                    .Some(text) => text,
+                    .None => fail WriteFailure.Database,
+                }
+            } else {
+                let rows = tx_run_returning(tx, q.clone())?
+                if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+                    fail WriteFailure.Database
+                }
+                match db_value_text(rows[0].vals[0].clone()) {
+                    .Some(text) => text,
+                    .None => fail WriteFailure.Database,
+                }
+            }
+            let log_q = build_log_insert(draft, key, log_columns)
+            let _ = sql.Tx.exec(tx, log_q)?
+            WriteResult { row_key: key, changed: log_columns.clone() }
+        })?
+    } catch {
+        WriteFailure.Unique => return .Err(WriteFailure.Unique),
+        WriteFailure.ForeignKey => return .Err(WriteFailure.ForeignKey),
+        WriteFailure.Constraint => return .Err(WriteFailure.Constraint),
+        WriteFailure.NotFound => return .Err(WriteFailure.NotFound),
+        WriteFailure.Conflict => return .Err(WriteFailure.Conflict),
+        WriteFailure.Database => return .Err(WriteFailure.Database),
+        sql.Error.UniqueViolation => return .Err(WriteFailure.Unique),
+        sql.Error.ForeignKeyViolation => return .Err(WriteFailure.ForeignKey),
+        sql.Error.Constraint => return .Err(WriteFailure.Constraint),
+        sql.Error.NotFound => return .Err(WriteFailure.NotFound),
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.Syntax { .. }
+        | sql.Error.Decode
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal => return .Err(WriteFailure.Database),
+    }
+    .Ok(out)
+}
+
+priv fn sql_write_update(
+    table: str,
+    all_cols: [str],
+    pk_col: str,
+    pk_val: DbValue,
+    update_cols: [str],
+    update_vals: Vec<DbValue>,
+    version_key: str,
+    expected_version: str,
+    draft: ChangeLogDraft,
+) -> Result<WriteResult, WriteFailure> needs { sql.Db } {
+    let pk_text: str = match db_value_text(pk_val.clone()) {
+        .Some(text) => text,
+        .None => return .Err(WriteFailure.Database),
+    }
+    let sel = sql.begin(4u64, 120u64)
+    sel.lit("SELECT ")
+    for i in 0u64..all_cols.len() {
+        if i > 0u64 {
+            sel.lit(", ")
+        }
+        sel.push_ident(all_cols[i])
+    }
+    sel.lit(" FROM ")
+    sel.push_ident(table)
+    sel.lit(" WHERE ")
+    sel.push_ident(pk_col)
+    sel.lit(" = ")
+    sel.push_val(sql_param_of(pk_val.clone()))
+    let dialect = sql.Db.dialect()
+    if dialect is sql.Dialect.Postgres {
+        sel.lit(" FOR UPDATE")
+    } else {
+        sel.lit(" LIMIT 2")
+    }
+    let sel_q = sel.finish()
+    let out: WriteResult = try {
+        sql.tx_write(|mut tx: sql.Tx| -> WriteResult {
+            let rows = tx_run_rows(tx, sel_q.clone())?
+            if rows.len() == 0u64 {
+                fail WriteFailure.NotFound
+            }
+            if rows.len() > 1u64 {
+                fail WriteFailure.Conflict
+            }
+            let current: str = row_version_token(
+                version_key,
+                table,
+                pk_text.clone(),
+                all_cols,
+                rows[0].clone(),
+            )
+            if !ct_eq_str(current, expected_version) {
+                fail WriteFailure.Conflict
+            }
+            let set_cols: Vec<str> = []
+            let set_vals: Vec<DbValue> = []
+            let changed: str = ""
+            for j in 0u64..update_cols.len() {
+                let col: str = update_cols[j]
+                let new_val: DbValue = update_vals[j].clone()
+                let found: bool = false
+                for k in 0u64..all_cols.len() {
+                    if all_cols[k] == col {
+                        found = true
+                        if !db_values_equal(rows[0].vals[k], new_val) {
+                            if changed.len() > 0u64 {
+                                changed.push(",")
+                            }
+                            changed.push(col)
+                            set_cols.push(col.clone())
+                            set_vals.push(new_val.clone())
+                        }
+                    }
+                }
+                if !found {
+                    fail WriteFailure.Database
+                }
+            }
+            if set_cols.len() == 0u64 {
+                return WriteResult { row_key: pk_text, changed: "" }
+            }
+            let up = sql.begin(8u64 + set_cols.len() * 2u64, 120u64)
+            up.lit("UPDATE ")
+            up.push_ident(table)
+            up.lit(" SET ")
+            for i in 0u64..set_cols.len() {
+                if i > 0u64 {
+                    up.lit(", ")
+                }
+                up.push_ident(set_cols[i])
+                up.lit(" = ")
+                up.push_val(sql_param_of(set_vals[i].clone()))
+            }
+            up.lit(" WHERE ")
+            up.push_ident(pk_col)
+            up.lit(" = ")
+            up.push_val(sql_param_of(pk_val.clone()))
+            let affected = sql.Tx.exec(tx, up.finish())?
+            if affected == 0i64 {
+                fail WriteFailure.Conflict
+            }
+            if affected != 1i64 {
+                fail WriteFailure.Database
+            }
+            let log_q = build_log_insert(draft, pk_text, changed)
+            let _ = sql.Tx.exec(tx, log_q)?
+            WriteResult { row_key: pk_text, changed }
+        })?
+    } catch {
+        WriteFailure.Unique => return .Err(WriteFailure.Unique),
+        WriteFailure.ForeignKey => return .Err(WriteFailure.ForeignKey),
+        WriteFailure.Constraint => return .Err(WriteFailure.Constraint),
+        WriteFailure.NotFound => return .Err(WriteFailure.NotFound),
+        WriteFailure.Conflict => return .Err(WriteFailure.Conflict),
+        WriteFailure.Database => return .Err(WriteFailure.Database),
+        sql.Error.UniqueViolation => return .Err(WriteFailure.Unique),
+        sql.Error.ForeignKeyViolation => return .Err(WriteFailure.ForeignKey),
+        sql.Error.Constraint => return .Err(WriteFailure.Constraint),
+        sql.Error.NotFound => return .Err(WriteFailure.NotFound),
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.Syntax { .. }
+        | sql.Error.Decode
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal => return .Err(WriteFailure.Database),
+    }
+    .Ok(out)
+}
+
+priv fn sql_write_delete(
+    table: str,
+    pk_col: str,
+    pk_val: DbValue,
+    draft: ChangeLogDraft,
+) -> Result<WriteResult, WriteFailure> needs { sql.Db } {
+    let pk_text: str = match db_value_text(pk_val.clone()) {
+        .Some(text) => text,
+        .None => return .Err(WriteFailure.Database),
+    }
+    let del = sql.begin(4u64, 96u64)
+    del.lit("DELETE FROM ")
+    del.push_ident(table)
+    del.lit(" WHERE ")
+    del.push_ident(pk_col)
+    del.lit(" = ")
+    del.push_val(sql_param_of(pk_val.clone()))
+    let del_q = del.finish()
+    let out: WriteResult = try {
+        sql.tx_write(|mut tx: sql.Tx| -> WriteResult {
+            let affected = sql.Tx.exec(tx, del_q.clone())?
+            if affected == 0i64 {
+                fail WriteFailure.NotFound
+            }
+            if affected != 1i64 {
+                fail WriteFailure.Database
+            }
+            let log_q = build_log_insert(draft, pk_text.clone(), "")
+            let _ = sql.Tx.exec(tx, log_q)?
+            WriteResult { row_key: pk_text, changed: "" }
+        })?
+    } catch {
+        WriteFailure.Unique => return .Err(WriteFailure.Unique),
+        WriteFailure.ForeignKey => return .Err(WriteFailure.ForeignKey),
+        WriteFailure.Constraint => return .Err(WriteFailure.Constraint),
+        WriteFailure.NotFound => return .Err(WriteFailure.NotFound),
+        WriteFailure.Conflict => return .Err(WriteFailure.Conflict),
+        WriteFailure.Database => return .Err(WriteFailure.Database),
+        sql.Error.UniqueViolation => return .Err(WriteFailure.Unique),
+        sql.Error.ForeignKeyViolation => return .Err(WriteFailure.ForeignKey),
+        sql.Error.Constraint => return .Err(WriteFailure.Constraint),
+        sql.Error.NotFound => return .Err(WriteFailure.NotFound),
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.Syntax { .. }
+        | sql.Error.Decode
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal => return .Err(WriteFailure.Database),
+    }
+    .Ok(out)
+}

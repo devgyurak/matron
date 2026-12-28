@@ -142,16 +142,6 @@ $content
 """
 }
 
-priv fn db_value_text(move v: DbValue) -> Option<str> {
-    match move v {
-        DbValue.Int(i) => .Some("$i"),
-        DbValue.Real(f) => .Some("$f"),
-        DbValue.Bool(b) => .Some("$b"),
-        DbValue.Text(s) => .Some(s),
-        DbValue.Null | DbValue.Bytes(_) => .None,
-    }
-}
-
 priv fn parse_positive_page(text: str) -> Option<u64> {
     if text.len() == 0u64 || text.len() > 19u64 {
         return .None

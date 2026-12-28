@@ -79,6 +79,7 @@ priv fn http_host(req: http.Request) -> str {
     req.header("host") ?? ""
 }
 
+@derive(Copy, Eq)
 priv enum FormReadError {
     TooLarge,
     BadType,
