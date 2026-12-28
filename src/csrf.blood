@@ -1,0 +1,88 @@
+/// Stateless CSRF tokens bound to a principal, plus the shared form body limit.
+namespace matron
+
+/// Shortest accepted application CSRF key in bytes.
+pub const CSRF_KEY_MIN_BYTES: u64 = 32u64
+
+/// Lifetime of one CSRF token in nanoseconds (two hours).
+pub const CSRF_TOKEN_TTL_NS: u64 = 7_200_000_000_000u64
+
+/// Largest accepted form body in bytes.
+pub const MAX_FORM_BODY_BYTES: u64 = 65_536u64
+
+/// Form field name carrying the CSRF token.
+pub const CSRF_FIELD: str = "csrf_token"
+
+priv fn csrf_key_valid(key: str) -> bool {
+    key.len() >= CSRF_KEY_MIN_BYTES
+}
+
+priv fn csrf_subject(who: Principal) -> str {
+    "user:${who.id}"
+}
+
+priv fn csrf_message(subject: str, expiry: u64) -> str {
+    "matron-csrf-v1|${subject.len()}|${subject}|${expiry}"
+}
+
+priv fn csrf_expiry(now_ns: u64) -> u64 {
+    if now_ns > std.u64.MAX - CSRF_TOKEN_TTL_NS {
+        std.u64.MAX
+    } else {
+        now_ns + CSRF_TOKEN_TTL_NS
+    }
+}
+
+priv fn csrf_token_for_subject(key: str, subject: str, now_ns: u64) -> str {
+    let expiry: u64 = csrf_expiry(now_ns)
+    let mac: str = hmac_sha256_hex(key, csrf_message(subject, expiry))
+    "v1.${expiry}.${mac}"
+}
+
+priv fn csrf_token_for(key: str, who: Principal, now_ns: u64) -> str {
+    csrf_token_for_subject(key, csrf_subject(who), now_ns)
+}
+
+priv fn csrf_parse_expiry(text: str) -> Option<u64> {
+    if text.len() == 0u64 || text.len() > 20u64 {
+        return .None
+    }
+    let bs: [u8] = text
+    for i in 0u64..bs.len() {
+        let b = bs[i]
+        if b < 48u8 || b > 57u8 {
+            return .None
+        }
+    }
+    try {
+        .Some(std.num.parse_u64(text)?)
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => .None,
+    }
+}
+
+priv fn csrf_verify_for_subject(key: str, subject: str, token: str, now_ns: u64) -> bool {
+    if !csrf_key_valid(key) || token.len() == 0u64 || token.len() > 256u64 {
+        return false
+    }
+    let parts: Vec<str> = std.text.split(token, ".")
+    if parts.len() != 3u64 {
+        return false
+    }
+    if parts[0] != "v1" || parts[2].len() != 64u64 {
+        return false
+    }
+    let expiry: u64 = match csrf_parse_expiry(parts[1]) {
+        .Some(v) => v,
+        .None => return false,
+    }
+    if now_ns >= expiry {
+        return false
+    }
+    let expected: str = hmac_sha256_hex(key, csrf_message(subject, expiry))
+    ct_eq_str(expected, parts[2])
+}
+
+priv fn csrf_verify_for(key: str, who: Principal, token: str, now_ns: u64) -> bool {
+    csrf_verify_for_subject(key, csrf_subject(who), token, now_ns)
+}

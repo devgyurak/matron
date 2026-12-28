@@ -79,6 +79,47 @@ priv fn http_host(req: http.Request) -> str {
     req.header("host") ?? ""
 }
 
+priv enum FormReadError {
+    TooLarge,
+    BadType,
+    Malformed,
+}
+
+/// Read and parse a bounded `application/x-www-form-urlencoded` request body.
+priv fn http_read_form(req: http.Request, limit: u64) -> Result<Vec<(str, str)>, FormReadError> {
+    match req.header("content-length") {
+        .Some(text) => {
+            let declared: u64 = try {
+                std.num.parse_u64(text)?
+            } catch {
+                std.Malformed { .. } | std.Overflow { .. } => return .Err(FormReadError.Malformed),
+            }
+            if declared > limit {
+                return .Err(FormReadError.TooLarge)
+            }
+        },
+        .None => {},
+    }
+    let content_type: str = req.header("content-type") ?? ""
+    if !std.text.starts_with(std.text.ascii_lower_str(content_type), "application/x-www-form-urlencoded") {
+        return .Err(FormReadError.BadType)
+    }
+    let raw: [u8] = req.body_bytes()
+    if raw.len() > limit {
+        return .Err(FormReadError.TooLarge)
+    }
+    let text: str = try {
+        std.bytes.to_str(raw)?
+    } catch {
+        std.Malformed { .. } => return .Err(FormReadError.Malformed),
+    }
+    .Ok(http.Form.parse(text))
+}
+
+priv fn http_form_field(pairs: Vec<(str, str)>, name: str) -> Option<str> {
+    http.Form.get_cloned(pairs.view_of(), name)
+}
+
 /// The request path as text for comparing with the app's login URL.
 priv fn http_path_text(req: http.Request) -> str {
     let raw: [u8] = req.path()

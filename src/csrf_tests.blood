@@ -1,0 +1,127 @@
+/// CSRF token and bounded form parsing tests.
+namespace matron
+
+priv const TEST_CSRF_KEY: str = "0123456789abcdef0123456789abcdef"
+
+priv layer BodyProbeApp: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Post, "/probe", 0u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        match http_read_form(req, 16u64) {
+            .Ok(pairs) => http.Response.text(200u16, move "ok:${pairs.len()}"),
+            .Err(FormReadError.TooLarge) => http.Response.text(413u16, "too large"),
+            .Err(FormReadError.BadType) => http.Response.text(415u16, "bad type"),
+            .Err(FormReadError.Malformed) => http.Response.text(400u16, "bad form"),
+        }
+    }
+}
+
+priv fn csrf_probe_post(body: str, content_type: str) -> http.TestRes needs { http.App } {
+    http.call_req(
+        http.TestReq.post("/probe")
+            .header("content-type", content_type)
+            .body_text(body),
+    )
+}
+
+test "given a principal token, when it is verified for the same principal, then it passes" {
+    // Given
+    let who = Principal { id: "alice", label: "Alice" }
+    let token = csrf_token_for(TEST_CSRF_KEY, who, 1_000u64)
+    // When
+    let ok = csrf_verify_for(TEST_CSRF_KEY, who, token, 2_000u64)
+    // Then
+    assert ok
+}
+
+test "given another principal token, when it is verified, then it is rejected" {
+    // Given
+    let alice = Principal { id: "alice", label: "Alice" }
+    let bob = Principal { id: "bob", label: "Bob" }
+    let token = csrf_token_for(TEST_CSRF_KEY, alice, 1_000u64)
+    // When
+    let ok = csrf_verify_for(TEST_CSRF_KEY, bob, token, 2_000u64)
+    // Then
+    assert !ok
+}
+
+test "given a missing or wrong token, when it is verified, then it is rejected" {
+    // Given
+    let who = Principal { id: "alice", label: "Alice" }
+    // When
+    let none = csrf_verify_for(TEST_CSRF_KEY, who, "", 2_000u64)
+    let wrong = csrf_verify_for(TEST_CSRF_KEY, who, "v1.123.deadbeef", 2_000u64)
+    let wrong_key = csrf_verify_for("fedcba9876543210fedcba9876543210", who, csrf_token_for(TEST_CSRF_KEY, who, 1_000u64), 2_000u64)
+    // Then
+    assert !none
+    assert !wrong
+    assert !wrong_key
+}
+
+test "given an expired token, when it is verified, then it is rejected at the boundary" {
+    // Given
+    let who = Principal { id: "alice", label: "Alice" }
+    let token = csrf_token_for(TEST_CSRF_KEY, who, 1_000u64)
+    // When
+    let before = csrf_verify_for(TEST_CSRF_KEY, who, token, 1_000u64 + CSRF_TOKEN_TTL_NS - 1u64)
+    let at = csrf_verify_for(TEST_CSRF_KEY, who, token, 1_000u64 + CSRF_TOKEN_TTL_NS)
+    // Then
+    assert before
+    assert !at
+}
+
+test "given a tampered token, when it is verified, then it is rejected" {
+    // Given
+    let who = Principal { id: "alice", label: "Alice" }
+    let token = csrf_token_for(TEST_CSRF_KEY, who, 1_000u64)
+    let parts = std.text.split(token, ".")
+    let bad = "v1.${parts[1]}.${parts[2]}0"
+    // When
+    let ok = csrf_verify_for(TEST_CSRF_KEY, who, bad, 2_000u64)
+    // Then
+    assert !ok
+}
+
+test "given a short CSRF key, when it is checked, then it is invalid" {
+    // Given
+    let short_key = "too-short"
+    let long_key = TEST_CSRF_KEY
+    // When
+    let short_ok = csrf_key_valid(short_key)
+    let long_ok = csrf_key_valid(long_key)
+    // Then
+    assert !short_ok
+    assert long_ok
+}
+
+test "given a form body over the limit, when it is read, then it is rejected as too large" {
+    // Given
+    // When
+    provide { BodyProbeApp } {
+        let res = csrf_probe_post("abcdefghijklmnop=1", "application/x-www-form-urlencoded")
+        // Then
+        assert res.status == 413u16
+    }
+}
+
+test "given a form body at the limit, when it is read, then it is parsed" {
+    // Given
+    // When
+    provide { BodyProbeApp } {
+        let res = csrf_probe_post("a=1234567890123", "application/x-www-form-urlencoded")
+        // Then
+        assert res.status == 200u16
+    }
+}
+
+test "given a non-form content type, when a write body is read, then it is rejected" {
+    // Given
+    // When
+    provide { BodyProbeApp } {
+        let res = csrf_probe_post("a=1", "application/json")
+        // Then
+        assert res.status == 415u16
+    }
+}
