@@ -1,6 +1,131 @@
 /// The `matron.App` bundle: the HTTP application layer and the default views.
 namespace matron
 
+/// Result of asking the `Policy` strategy.
+@derive(Copy, Eq)
+priv enum GateDecision {
+    Allowed,
+    Denied,
+    Failed,
+}
+
+priv fn gate_policy(who: Principal, table: str) -> GateDecision needs { Policy } {
+    try {
+        if Policy.allows(who, Action.Read, table)? {
+            GateDecision.Allowed
+        } else {
+            GateDecision.Denied
+        }
+    } catch {
+        AuthError { .. } => GateDecision.Failed,
+    }
+}
+
+priv fn gate_error_page(status: u16, title: str, message: str) -> http.Response {
+    let body = html"""
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title</title>
+</head>
+<body>
+<main>
+<h1>$title</h1>
+<p>$message</p>
+</main>
+</body>
+</html>
+"""
+    http_html_response(status, body)
+}
+
+priv fn gate_not_allowed_status(who: Principal, table: str) -> Option<http.Response> needs { Policy } {
+    match gate_policy(who, table) {
+        GateDecision.Allowed => .None,
+        GateDecision.Denied => .Some(gate_error_page(403u16, "Forbidden", "You may not read this table.")),
+        GateDecision.Failed => .Some(gate_error_page(503u16, "Service unavailable", "Policy could not decide.")),
+    }
+}
+
+priv fn gate_model_index(models: Vec<Model>, table: str) -> Option<u64> {
+    for i in 0u64..models.len() {
+        if models[i].meta.table == table {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn gate_index(who: Principal) -> http.Response needs { Site, Policy, Views } {
+    let models: Vec<Model> = Site.models()
+    if models.len() == 0u64 {
+        match gate_policy(who, "") {
+            GateDecision.Denied => return gate_error_page(403u16, "Forbidden", "You may not read this table."),
+            GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            GateDecision.Allowed => {},
+        }
+    }
+    let allowed: u64 = 0u64
+    for i in 0u64..models.len() {
+        match gate_policy(who, models[i].meta.table) {
+            GateDecision.Allowed => allowed += 1u64,
+            GateDecision.Denied => {},
+            GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        }
+    }
+    if models.len() > 0u64 && allowed == 0u64 {
+        return gate_error_page(403u16, "Forbidden", "You may not read this table.")
+    }
+    let banner: html.Html = Views.top_banner()
+    let body = html"""
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Matron</title></head>
+<body><main>$banner<h1>Matron</h1></main></body>
+</html>
+"""
+    http_html_response(200u16, body)
+}
+
+priv fn gate_model(who: Principal, rid: u32, req: http.Request) -> http.Response needs { Site, Policy, Views } {
+    let table: str = http_param(req, 0u64) ?? ""
+    let models: Vec<Model> = Site.models()
+    let idx = match gate_model_index(models, table) {
+        .Some(i) => i,
+        .None => {
+            if gate_not_allowed_status(who, table) is .Some(res) {
+                return res
+            }
+            return gate_error_page(404u16, "Not found", "There is no registered model for this table.")
+        },
+    }
+    let model = models[idx]
+    if gate_not_allowed_status(who, model.meta.table) is .Some(res) {
+        return res
+    }
+    let banner: html.Html = Views.top_banner()
+    if rid == 1u32 {
+        let body = html"""
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>${model.meta.table}</title></head>
+<body><main>$banner<h1>${model.meta.table}</h1></main></body>
+</html>
+"""
+        return http_html_response(200u16, body)
+    }
+    let body = html"""
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>${model.meta.table}</title></head>
+<body><main>$banner<h1>${model.meta.table}</h1></main></body>
+</html>
+"""
+    http_html_response(200u16, body)
+}
+
 priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let models: Vec<Model> = Site.models()
@@ -17,7 +142,28 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views } {
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        http_html_response(500u16, html"<p>Matron is not ready</p>")
+        let identified: Option<Principal> = try {
+            Identity.identify(req)?
+        } catch {
+            AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Identity could not decide."),
+        }
+        let who: Principal = match identified {
+            .Some(w) => move w,
+            .None => return http_redirect_response(Site.login_url()),
+        }
+        let rid: u32 = http_route_id(req)
+        if rid == 0u32 {
+            return gate_index(who)
+        }
+        if rid == 1u32 || rid == 2u32 {
+            return gate_model(who, rid, req)
+        }
+        let table: str = http_param(req, 0u64) ?? ""
+        if gate_not_allowed_status(who, table) is .Some(res) {
+            return res
+        }
+        let res: http.Response = http_unmatched(mut req) ?? gate_error_page(404u16, "Not found", "No route.")
+        http_secure_existing(res)
     }
 }
 
