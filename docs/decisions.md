@@ -25,3 +25,14 @@ What the [spec](spec.md) does not decide. The user can overturn any row.
 | Two subagents, everything else in the main session | The user's requirement. See [agentic-workflow.md](agentic-workflow.md#subagents) |
 | One hook program for three CLIs | Three implementations would drift apart |
 | Rules are delivered by the edit hook, not by `.claude/rules` | Claude Code 2.1.354 did not load a rule through a linked folder, and Codex and opencode have no such feature |
+| Login redirect target comes from `Site.login_url()`, default `/login` | The app owns its login route; Matron must not hardcode one or know a User table |
+| Cell functions support `bool`, `i8`..`i64`, `u8`..`u64`, `f32`, `f64`, `str`, and `Option` of each | These cover the `sql.Table` scalar column types with one stored-function variant per type; other column types still render by default |
+| Page size defaults to `20`, is configurable per model with `page_size`, and is clamped to `1..=100` | Keeps screens bounded on every database without app-specific request tuning |
+| Page zero or a malformed page is `400`; a page past the end is `404` | A bad request and a missing page are different failures, and neither should render wrong rows |
+| Additional theme CSS is an `Option<html.Css>` built with the official `html` builders | `raw_trusted` stays banned without an exception; the type keeps arbitrary strings out of stylesheet context |
+| Custom `Views` is a forwarding layer (`needs { matron.Views }`, `..`) listed beside `matron.App` | `matron.App` bundles `Views.Default` so apps with no views work; Blood stacks forwarding layers over that base and delegates omitted areas |
+| `matron.App` validates columns in `routes()` and reports `http.RouteConflict.InvalidPattern` naming the column | `http.App.routes` already fails `RouteConflict`, so the app fails at start without a new error in `main` |
+| Error pages and redirects carry the same security headers; `405` and `500` too | The browser must block scripts on every response, not only the happy path |
+| Matron package `caps` include the capabilities its `http` dependency declares | `http` types and layers are part of the public surface; Matron itself calls no host service directly |
+| The example app selects SQLite or PostgreSQL at startup from `MATRON_PG_URL` | One example binary demonstrates both drivers; `pg.Config.from_url` parses the same URL used by tests |
+| Tests for SQLite and PostgreSQL share the same screens; only tagged `live_pg` tests open PostgreSQL | Keeps the local gate socket-free while CI verifies the real PostgreSQL driver |

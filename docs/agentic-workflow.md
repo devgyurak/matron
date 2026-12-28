@@ -52,7 +52,11 @@ State is in `.git/agentic/`. Deleting that folder is safe.
 
 ### Tests that need PostgreSQL
 
-They carry `@tag("live_pg")` and the gate leaves them out. None exists yet. Whoever adds the first one also adds a job with a PostgreSQL service to `.github/workflows/ci.yml`.
+They carry `@tag("live_pg")` and the gate leaves them out. `src/live_pg_tests.blood` runs against
+`MATRON_TEST_PG_URL` (default `postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable`).
+The `postgres` job in `.github/workflows/ci.yml` starts a PostgreSQL 17 service and runs
+`scripts/blood test --tag live_pg`. Locally, start a disposable container, point the variable at
+it, run the same command and remove the container afterwards.
 
 ## Subagents
 

@@ -1,0 +1,164 @@
+/// A small product catalogue admin. The same app serves SQLite by default and PostgreSQL when
+/// `MATRON_PG_URL` is set. Send an `X-Admin-User` header to identify the admin.
+namespace shop
+
+@derive(sql.Table)
+@sql.Table(name: "products")
+priv struct Product {
+    priv id: i64,
+    priv name: str,
+    priv category: str,
+    priv price: f64,
+    priv note: Option<str>,
+}
+
+priv fn shop_extra_css() -> html.Css {
+    html.Css.vars(".matron-main", [("--matron-content-max", html.Css.Value.px(80.0))]) ?? html.Css.empty()
+}
+
+priv layer ShopSite: matron.Site {
+    fn models() -> Vec<matron.Model> {
+        let p = Product.c()
+        [
+            matron.model<Product>(.{
+                list: [
+                    matron.col(p.id).label("ID"),
+                    matron.cell(p.name, { name => html"<strong>$name</strong>" }).label("Name"),
+                    matron.col(p.category),
+                    matron.col(p.price).label("Price").align(.Right),
+                    matron.col(p.note),
+                ],
+                search: [matron.col(p.name), matron.col(p.category), matron.col(p.note)],
+                page_size: 2u64,
+            }),
+        ]
+    }
+
+    fn theme() -> matron.Theme {
+        matron.Theme {
+            name: "Shop Admin",
+            accent: "#2f6f4f",
+            extra_css: .Some(shop_extra_css()),
+        }
+    }
+
+    fn login_url() -> str {
+        "/login"
+    }
+}
+
+priv layer ShopIdentity: matron.Identity {
+    fn identify(req: http.Request) -> Option<matron.Principal> {
+        match req.header("x-admin-user") {
+            .Some(user) => if user.len() > 0u64 {
+                .Some(matron.Principal { id: user, label: "Shop admin" })
+            } else {
+                .None
+            },
+            .None => .None,
+        }
+    }
+}
+
+priv layer ShopViews: matron.Views needs { matron.Views } {
+    fn top_banner() -> html.Html {
+        html"<p>The shop catalogue, for the shop team only.</p>"
+    }
+
+    fn above_list(table: str) -> html.Html {
+        if table == "products" {
+            html"<p>Search by product name, category or note.</p>"
+        } else {
+            html""
+        }
+    }
+
+    fn beside_detail(_table: str) -> html.Html {
+        html"<p>Editing arrives in phase 2.</p>"
+    }
+
+    ..
+}
+
+priv fn setup_database() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(
+        "CREATE TABLE IF NOT EXISTS products (id BIGINT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, price DOUBLE PRECISION NOT NULL, note TEXT)",
+    )?
+    let count: i64 = sql.scalar("SELECT COUNT(*) FROM products", [])?
+    if count == 0i64 {
+        sql.exec_script(
+            "INSERT INTO products (id, name, category, price, note) VALUES (1, 'Green Teapot', 'Kitchen', 24.5, 'Hand glazed'), (2, 'Tea Infuser', 'Kitchen', 8.0, NULL), (3, 'Desk Lamp', 'Office', 42.0, 'Warm light'), (4, 'Notebook', 'Office', 6.5, 'Dotted pages'), (5, 'Travel Mug', 'Kitchen', 18.0, 'Leak proof')",
+        )?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let port: u16 = std.num.parse_u16(std.sys.Env.var("PORT") ?? "8080") ?? 8080u16
+    let sqlite_path: str = std.sys.Env.var("MATRON_SQLITE") ?? "shop.db"
+    let pg_url: str = std.sys.Env.var("MATRON_PG_URL") ?? ""
+    try {
+        if pg_url.len() > 0u64 {
+            let cfg: pg.Config = pg.Config.from_url(pg_url)?
+            provide {
+                std.sys.Host,
+                sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+                ShopSite,
+                ShopIdentity,
+                matron.Policy.ReadOnly,
+                ShopViews,
+                matron.App,
+            } {
+                setup_database()?
+                http.serve(port)?
+            }
+        } else {
+            provide {
+                std.sys.Host,
+                sql.sqlite.Open(sqlite_path, .{}),
+                ShopSite,
+                ShopIdentity,
+                matron.Policy.ReadOnly,
+                ShopViews,
+                matron.App,
+            } {
+                setup_database()?
+                http.serve(port)?
+            }
+        }
+        0u8
+    } catch {
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.UniqueViolation
+        | sql.Error.ForeignKeyViolation
+        | sql.Error.Constraint
+        | sql.Error.Syntax { .. }
+        | sql.Error.NotFound
+        | sql.Error.Decode
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal => {
+            std.sys.Stdio.eprintln("shop: database error")
+            1u8
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("shop: I/O error")
+            1u8
+        },
+        http.RouteConflict.Duplicate { .. }
+        | http.RouteConflict.AmbiguousParam { .. }
+        | http.RouteConflict.AmbiguousAffix { .. }
+        | http.RouteConflict.DuplicateRouteId { .. }
+        | http.RouteConflict.InvalidPattern { .. }
+        | http.RouteConflict.BacktrackLimitExceeded { .. } => {
+            std.sys.Stdio.eprintln("shop: bad routes")
+            1u8
+        },
+        e => {
+            std.sys.Stdio.eprintln("shop: invalid PostgreSQL configuration")
+            1u8
+        },
+    }
+}
