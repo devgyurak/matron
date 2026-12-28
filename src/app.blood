@@ -111,7 +111,7 @@ priv fn gate_model_index(models: Vec<Model>, table: str) -> Option<u64> {
     .None
 }
 
-priv fn gate_index(who: Principal) -> http.Response needs { Site, Policy, Views } {
+priv fn gate_index(who: Principal) -> http.Response needs { Site, Identity, Policy, Views, std.sys.Clock } {
     let models: Vec<Model> = Site.models()
     if models.len() == 0u64 {
         match gate_policy(who, Action.Read, "") {
@@ -131,10 +131,10 @@ priv fn gate_index(who: Principal) -> http.Response needs { Site, Policy, Views 
     if models.len() > 0u64 && allowed.len() == 0u64 {
         return gate_error_page(403u16, "Forbidden", "You may not read this table.")
     }
-    screen_index(allowed)
+    screen_index(allowed, who)
 }
 
-priv fn gate_write(who: Principal, rid: u32, req: http.Request) -> http.Response needs { Site, Policy, Views, sql.Db, std.sys.Clock } {
+priv fn gate_write(who: Principal, rid: u32, req: http.Request) -> http.Response needs { Site, Identity, Policy, Views, sql.Db, std.sys.Clock } {
     let action: Action = match rid {
         10u32 | 11u32 => .Create,
         12u32 | 13u32 => .Update,
@@ -170,7 +170,7 @@ priv fn gate_write(who: Principal, rid: u32, req: http.Request) -> http.Response
     }
 }
 
-priv fn gate_model(who: Principal, rid: u32, req: http.Request) -> http.Response needs { Site, Policy, Views, sql.Db } {
+priv fn gate_model(who: Principal, rid: u32, req: http.Request) -> http.Response needs { Site, Identity, Policy, Views, sql.Db, std.sys.Clock } {
     let table: str = http_decoded_param(req, 0u64) ?? ""
     let models: Vec<Model> = Site.models()
     let idx = match gate_model_index(models, table) {
@@ -211,12 +211,12 @@ priv fn gate_model(who: Principal, rid: u32, req: http.Request) -> http.Response
         }
     }
     if rid == 1u32 {
-        return screen_list(model, req, can_create)
+        return screen_list(model, req, can_create, who)
     }
-    screen_detail(model, req, can_update, can_delete)
+    screen_detail(model, req, can_update, can_delete, who)
 }
 
-priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std.sys.Clock } {
+priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std.sys.Clock, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let login_url: str = Site.login_url()
         if !valid_login_url(login_url) {
@@ -257,6 +257,34 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
                 }
             }
         }
+        let session_screens: bool = Identity.session_enabled()
+        if session_screens {
+            if !csrf_key_valid(Site.csrf_key()) {
+                fail http.RouteConflict.InvalidPattern {
+                    index: 0u64,
+                    path: "",
+                    reason: "Site.csrf_key must be at least 32 bytes when Identity.session_enabled is true",
+                }
+            }
+            let required: Vec<str> = Identity.required_tables()
+            for i in 0u64..required.len() {
+                let t: str = required[i]
+                let ok: bool = if t == ADMIN_ACCOUNTS_TABLE {
+                    sql_table_has_columns(t, ["username", "label", "password_salt", "password_hash"])
+                } else if t == ADMIN_SESSIONS_TABLE {
+                    sql_table_has_columns(t, ["token_hash", "username", "label", "expires_at"])
+                } else {
+                    sql_table_exists(t)
+                }
+                if !ok {
+                    fail http.RouteConflict.InvalidPattern {
+                        index: 0u64,
+                        path: "",
+                        reason: "Matron table ${t} is missing or has the wrong columns; run matron.migrations()",
+                    }
+                }
+            }
+        }
         http_add_get(mut b, "/", 0u32)?
         http_add_get(mut b, "/{table}", 1u32)?
         http_add_get_encoded(mut b, "/{table}/{id}", 2u32)?
@@ -267,9 +295,21 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
         http_add_post(mut b, "/~matron/{table}/edit", 13u32)?
         http_add_get(mut b, "/~matron/{table}/delete", 14u32)?
         http_add_post(mut b, "/~matron/{table}/delete", 15u32)?
+        if session_screens {
+            http_add_get(mut b, LOGIN_PATH, 20u32)?
+            http_add_post(mut b, LOGIN_PATH, 21u32)?
+            http_add_post(mut b, LOGOUT_PATH, 22u32)?
+        }
     }
 
     fn handle(mut req: http.Request) -> http.Response {
+        let rid: u32 = http_route_id(req)
+        if rid == 20u32 {
+            return screen_login_get(req)
+        }
+        if rid == 21u32 {
+            return screen_login_post(req)
+        }
         let identified: Option<Principal> = try {
             Identity.identify(req)?
         } catch {
@@ -285,7 +325,6 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
                 return http_redirect_response(login)
             },
         }
-        let rid: u32 = http_route_id(req)
         if rid == 0u32 {
             return gate_index(who)
         }
@@ -294,6 +333,9 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
         }
         if rid == 10u32 || rid == 11u32 || rid == 12u32 || rid == 13u32 || rid == 14u32 || rid == 15u32 {
             return gate_write(who, rid, req)
+        }
+        if rid == 22u32 {
+            return screen_logout_post(who, req)
         }
         let table: str = http_decoded_param(req, 0u64) ?? ""
         if gate_not_allowed_status(who, Action.Read, table) is .Some(res) {

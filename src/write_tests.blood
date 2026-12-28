@@ -193,7 +193,7 @@ priv fn write_count() -> i64 needs { sql.Db } fails { sql.Error } {
 
 test "given a fresh form, when a valid create is posted, then the row and log are written and the browser is sent to detail" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         // When
         let form = write_get("/~matron/write_products/new")
@@ -218,7 +218,7 @@ test "given a fresh form, when a valid create is posted, then the row and log ar
 
 test "given a form with an invalid field, when it is posted, then it is 400 and the entered values stay" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         let form = write_get("/~matron/write_products/new")
         let csrf = extract_hidden(write_body(form), "csrf_token")
@@ -237,7 +237,7 @@ test "given a form with an invalid field, when it is posted, then it is 400 and 
 
 test "given an empty optional field and unchecked boolean, when create succeeds, then NULL and false are stored" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         let form = write_get("/~matron/write_products/new")
         let csrf = extract_hidden(write_body(form), "csrf_token")
@@ -254,7 +254,7 @@ test "given an empty optional field and unchecked boolean, when create succeeds,
 
 test "given a missing required field, when create is posted, then it is rejected without a row" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         let form = write_get("/~matron/write_products/new")
         let csrf = extract_hidden(write_body(form), "csrf_token")
@@ -269,7 +269,7 @@ test "given a missing required field, when create is posted, then it is rejected
 
 test "given an extra field, when create is posted, then it is rejected before writing" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         let form = write_get("/~matron/write_products/new")
         let csrf = extract_hidden(write_body(form), "csrf_token")
@@ -284,7 +284,7 @@ test "given an extra field, when create is posted, then it is rejected before wr
 
 test "given no CSRF token, when create is posted, then it is 403 and the database is unchanged" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         // When
         let res = write_post_form("/~matron/write_products/new", "id=5&name=NoToken&note=n&price=1")
@@ -297,7 +297,7 @@ test "given no CSRF token, when create is posted, then it is 403 and the databas
 
 test "given a wrong or another user's CSRF token, when create is posted, then it is 403 and the database is unchanged" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         let bob = Principal { id: "bob", label: "Bob" }
         let bob_token = csrf_token_for(WRITE_KEY, bob, now_wall_u64())
@@ -314,7 +314,7 @@ test "given a wrong or another user's CSRF token, when create is posted, then it
 
 test "given an expired CSRF token, when create is posted, then it is 403 and the database is unchanged" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         let form = write_get("/~matron/write_products/new")
         let csrf = extract_hidden(write_body(form), "csrf_token")
@@ -330,7 +330,7 @@ test "given an expired CSRF token, when create is posted, then it is 403 and the
 
 test "given a new form, when it renders, then default widgets follow the column types" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         // When
         let form = write_get("/~matron/write_products/new")
@@ -345,7 +345,7 @@ test "given a new form, when it renders, then default widgets follow the column 
 
 test "given a row, when a valid edit is posted, then the row changes and only changed columns are logged" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         write_seed_item()?
         let form = write_get("/~matron/write_products/edit?id=1")
@@ -373,7 +373,7 @@ test "given a row, when a valid edit is posted, then the row changes and only ch
 
 test "given an edited row, when the old form is posted again, then it conflicts and does not overwrite" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         write_seed_item()?
         let form = write_get("/~matron/write_products/edit?id=1")
@@ -395,7 +395,7 @@ test "given an edited row, when the old form is posted again, then it conflicts 
 
 test "given an invalid edit, when posted, then it is 400 and the row is unchanged" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         write_seed_item()?
         let form = write_get("/~matron/write_products/edit?id=1")
@@ -416,7 +416,7 @@ test "given an invalid edit, when posted, then it is 400 and the row is unchange
 
 test "given a unique violation, when create is posted, then it is a readable 400 not a 500" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         write_seed_item()?
         let form = write_get("/~matron/write_products/new")
@@ -432,7 +432,7 @@ test "given a unique violation, when create is posted, then it is a readable 400
 
 test "given a foreign key violation, when child create is posted, then it is a readable 400 not a 500" {
     // Given
-    provide { WriteChildSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteChildSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         let form = write_get("/~matron/write_children/new")
         let csrf = extract_hidden(write_body(form), "csrf_token")
@@ -447,7 +447,7 @@ test "given a foreign key violation, when child create is posted, then it is a r
 
 test "given a row, when delete is confirmed, then the row is removed and the log records the key" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         write_seed_item()?
         let confirm = write_get("/~matron/write_products/delete?id=1")
@@ -470,7 +470,7 @@ test "given a row, when delete is confirmed, then the row is removed and the log
 
 test "given a referenced row, when delete is posted, then it is a readable 409 not a 500" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         write_seed_item()?
         sql.exec("INSERT INTO write_children (id, parent_id) VALUES (1, 1)", [])?
@@ -488,7 +488,7 @@ test "given a referenced row, when delete is posted, then it is a readable 409 n
 
 test "given a full policy, when list and detail render, then write links are visible" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         write_seed_item()?
         // When
@@ -505,7 +505,7 @@ test "given a full policy, when list and detail render, then write links are vis
 
 test "given a read-only policy, when write links and requests are used, then they are hidden and 403" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.ReadOnly, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         write_seed_item()?
         let alice = Principal { id: "alice", label: "Alice" }
@@ -526,7 +526,7 @@ test "given a read-only policy, when write links and requests are used, then the
 
 test "given a model with no form, when a full policy posts a write, then it is 403" {
     // Given
-    provide { WriteNoFormSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteNoFormSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         write_seed_item()?
         let alice = Principal { id: "alice", label: "Alice" }
@@ -544,7 +544,7 @@ test "given a model with no form, when a full policy posts a write, then it is 4
 
 test "given no identity, when a write screen is requested, then it redirects to login" {
     // Given
-    provide { WriteSite, WriteNoIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteNoIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         // When
         let get_res = write_get("/~matron/write_products/new")
@@ -558,7 +558,7 @@ test "given no identity, when a write screen is requested, then it redirects to 
 
 test "given identity fails, when a write screen is requested, then it is 503" {
     // Given
-    provide { WriteSite, WriteFailIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteFailIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         // When
         let res = write_get("/~matron/write_products/new")
@@ -570,7 +570,7 @@ test "given identity fails, when a write screen is requested, then it is 503" {
 
 test "given policy fails, when a write screen is requested, then it is 503" {
     // Given
-    provide { WriteSite, WriteIdentity, WriteFailPolicy, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, WriteFailPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         // When
         let res = write_get("/~matron/write_products/new")
@@ -582,7 +582,7 @@ test "given policy fails, when a write screen is requested, then it is 503" {
 
 test "given a form model without the change log table, when routes compile, then startup refuses and does not create it" {
     // Given
-    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL)")?
         // When
         let refused: bool = try {
@@ -601,7 +601,7 @@ test "given a form model without the change log table, when routes compile, then
 
 test "given a form model without a CSRF key, when routes compile, then startup refuses" {
     // Given
-    provide { WriteNoKeySite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteNoKeySite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         // When
         let refused: bool = try {
@@ -618,7 +618,7 @@ test "given a form model without a CSRF key, when routes compile, then startup r
 
 test "given a custom widget, when the form renders and a value is posted, then the widget is used and the value is saved" {
     // Given
-    provide { WriteWidgetSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, sql.sqlite.Memory, App } {
+    provide { WriteWidgetSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
         let form = write_get("/~matron/write_products/new")
         let body = write_body(form)
@@ -630,5 +630,69 @@ test "given a custom widget, when the form renders and a value is posted, then t
         assert body.contains("data-widget=\"price\"")
         assert res.status == 303u16
         assert price == 12.5f64
+    }
+}
+
+test "given a script in a form value, when validation fails, then the re-rendered form escapes it" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=10&name=<script>alert(1)</script>&note=n&price=bad&active=1")
+        let body = write_body(res)
+        // Then
+        assert res.status == 400u16
+        assert body.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+        assert !body.contains("<script>alert(1)</script>")
+    }
+}
+
+test "given a bad edit request without CSRF, when the row id is missing, then it is 403 before the row is looked up" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        // When
+        let edit = write_post_form("/~matron/write_products/edit", "name=NoToken")
+        let del = write_post_form("/~matron/write_products/delete", "x=1")
+        // Then
+        assert edit.status == 403u16
+        assert del.status == 403u16
+        assert write_count()? == 1i64
+    }
+}
+
+test "given a read-only policy, when edit and delete are requested, then they are 403 and the row stays" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = csrf_token_for(WRITE_KEY, alice, now_wall_u64())
+        // When
+        let edit_get = write_get("/~matron/write_products/edit?id=1")
+        let delete_get = write_get("/~matron/write_products/delete?id=1")
+        let edit_post = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=x&name=Denied&note=n&price=1")
+        let delete_post = write_post_form("/~matron/write_products/delete?id=1", "csrf_token=${csrf}")
+        // Then
+        assert edit_get.status == 403u16
+        assert delete_get.status == 403u16
+        assert edit_post.status == 403u16
+        assert delete_post.status == 403u16
+        assert write_count()? == 1i64
+    }
+}
+
+test "given a policy that fails, when create is posted, then it is 503 and nothing is written" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteFailPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let res = write_post_form("/~matron/write_products/new", "id=5&name=NoToken&note=n&price=1")
+        // Then
+        assert res.status == 503u16
+        assert write_count()? == 0i64
     }
 }

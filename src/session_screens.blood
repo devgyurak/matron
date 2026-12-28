@@ -1,0 +1,172 @@
+/// Built-in login and logout screens for Identity.Session.
+namespace matron
+
+priv const LOGIN_CSRF_COOKIE: str = "matron_login_csrf"
+priv const SESSION_COOKIE: str = "matron_session"
+priv const LOGIN_CSRF_TTL_SECS: u64 = 7_200u64
+
+priv fn session_nav(who: Principal) -> html.Html needs { Site, Identity, std.sys.Clock } {
+    if !Identity.session_enabled() {
+        return html""
+    }
+    let key: str = Site.csrf_key()
+    if !csrf_key_valid(key) {
+        return html""
+    }
+    let token: str = csrf_token_for(key, who, now_wall_u64())
+    let label: str = who.label.clone()
+    html"<form method=\"post\" action=\"$LOGOUT_PATH\" class=\"matron-logout\"><input type=\"hidden\" name=\"csrf_token\" value=\"$token\"><span>$label</span><button type=\"submit\">Sign out</button></form>"
+}
+
+priv fn login_subject(nonce: str) -> str {
+    "login:${nonce}"
+}
+
+priv fn login_page_body(error: str, csrf_token: str) -> html.Html {
+    let error_html: html.Html = if error.len() > 0u64 {
+        html"<p class=\"matron-form-error\">$error</p>"
+    } else {
+        html""
+    }
+    html"""
+<div class="matron-banner"></div>
+<main class="matron-main">
+<h1>Sign in</h1>
+$error_html
+<form class="matron-form" method="post" action="$LOGIN_PATH">
+<input type="hidden" name="csrf_token" value="$csrf_token">
+<div class="matron-field"><label>Username <input type="text" name="username" autocomplete="username"></label></div>
+<div class="matron-field"><label>Password <input type="password" name="password" autocomplete="current-password"></label></div>
+<p><button type="submit">Sign in</button></p>
+</form>
+</main>
+"""
+}
+
+priv fn login_response_with_nonce(status: u16, error: str, nonce: str) -> http.Response needs { Site, std.sys.Clock } {
+    let theme: Theme = Site.theme()
+    let key: str = Site.csrf_key()
+    let csrf: str = csrf_token_for_subject(key, login_subject(nonce), now_wall_u64())
+    let html_page = page_shell(theme, "Sign in", login_page_body(error, csrf), html"")
+    let res = http_html_response(status, html_page)
+    match http_cookie_header(LOGIN_CSRF_COOKIE, nonce, Option.Some(LOGIN_CSRF_TTL_SECS), Site.session_cookie_secure()) {
+        .Some(cookie) => http_with_cookie(res, cookie),
+        .None => gate_error_page(500u16, "Sign in unavailable", "The login cookie could not be set."),
+    }
+}
+
+priv fn screen_login_get(req: http.Request) -> http.Response needs { Site, Identity, std.sys.Random, std.sys.Clock } {
+    let _ = req
+    if !Identity.session_enabled() {
+        return gate_error_page(404u16, "Not found", "No route.")
+    }
+    if !csrf_key_valid(Site.csrf_key()) {
+        return gate_error_page(503u16, "Sign in unavailable", "CSRF protection is not configured.")
+    }
+    let nonce: str = match random_hex(32u64) {
+        .Some(n) => n,
+        .None => return gate_error_page(503u16, "Sign in unavailable", "A login nonce could not be created."),
+    }
+    login_response_with_nonce(200u16, "", nonce)
+}
+
+priv fn screen_login_post(req: http.Request) -> http.Response needs { Site, Identity, std.sys.Random, std.sys.Clock } {
+    if !Identity.session_enabled() {
+        return gate_error_page(404u16, "Not found", "No route.")
+    }
+    let key: str = Site.csrf_key()
+    if !csrf_key_valid(key) {
+        return gate_error_page(503u16, "Sign in unavailable", "CSRF protection is not configured.")
+    }
+    let read_result = http_read_form(req, MAX_FORM_BODY_BYTES)
+    let pairs: Vec<(str, str)> = match move read_result {
+        .Ok(p) => p.clone(),
+        .Err(FormReadError.TooLarge) => return gate_error_page(413u16, "Payload too large", "The form body is too large."),
+        .Err(FormReadError.BadType) => return gate_error_page(415u16, "Unsupported media type", "The form body must be urlencoded."),
+        .Err(FormReadError.Malformed) => return gate_error_page(400u16, "Bad request", "The form body is malformed."),
+    }
+    let nonce: str = match http_cookie(req, LOGIN_CSRF_COOKIE) {
+        .Some(n) => n,
+        .None => return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid."),
+    }
+    let token: str = match http_form_field(pairs, CSRF_FIELD) {
+        .Some(t) => t,
+        .None => return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid."),
+    }
+    if !csrf_verify_for_subject(key, login_subject(nonce), token, now_wall_u64()) {
+        return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid.")
+    }
+    let allowed: Vec<str> = ["csrf_token", "username", "password"]
+    if !form_keys_valid(pairs, allowed) {
+        return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
+    }
+    let username: str = http_form_field(pairs, "username") ?? ""
+    let password: str = http_form_field(pairs, "password") ?? ""
+    let ticket = try {
+        Identity.login(username, password)?
+    } catch {
+        AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign in could not decide."),
+    }
+    let secure: bool = Site.session_cookie_secure()
+    match ticket {
+        .Some(t) => {
+            let res = http_see_other("/")
+            match http_cookie_header(SESSION_COOKIE, t.token, Option.Some(SESSION_TTL_SECS), secure) {
+                .Some(session_cookie) => {
+                    let res = http_with_cookie(res, session_cookie)
+                    match http_cookie_header(LOGIN_CSRF_COOKIE, "", Option.Some(0u64), secure) {
+                        .Some(clear_cookie) => http_with_cookie(res, clear_cookie),
+                        .None => res,
+                    }
+                },
+                .None => gate_error_page(500u16, "Sign in unavailable", "The session cookie could not be set."),
+            }
+        },
+        .None => {
+            let fresh_nonce: str = match random_hex(32u64) {
+                .Some(n) => n,
+                .None => return gate_error_page(503u16, "Sign in unavailable", "A login nonce could not be created."),
+            }
+            login_response_with_nonce(401u16, "Invalid username or password.", fresh_nonce)
+        },
+    }
+}
+
+priv fn screen_logout_post(who: Principal, req: http.Request) -> http.Response needs { Site, Identity, std.sys.Clock } {
+    if !Identity.session_enabled() {
+        return gate_error_page(404u16, "Not found", "No route.")
+    }
+    let key: str = Site.csrf_key()
+    if !csrf_key_valid(key) {
+        return gate_error_page(503u16, "Forbidden", "CSRF protection is not configured.")
+    }
+    let read_result = http_read_form(req, MAX_FORM_BODY_BYTES)
+    let pairs: Vec<(str, str)> = match move read_result {
+        .Ok(p) => p.clone(),
+        .Err(FormReadError.TooLarge) => return gate_error_page(413u16, "Payload too large", "The form body is too large."),
+        .Err(FormReadError.BadType) => return gate_error_page(415u16, "Unsupported media type", "The form body must be urlencoded."),
+        .Err(FormReadError.Malformed) => return gate_error_page(400u16, "Bad request", "The form body is malformed."),
+    }
+    let token: str = match http_form_field(pairs, CSRF_FIELD) {
+        .Some(t) => t,
+        .None => return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid."),
+    }
+    if !csrf_verify_for(key, who, token, now_wall_u64()) {
+        return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid.")
+    }
+    let allowed: Vec<str> = [CSRF_FIELD.clone()]
+    if !form_keys_valid(pairs, allowed) {
+        return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
+    }
+    let session_token: str = http_cookie(req, SESSION_COOKIE) ?? ""
+    try {
+        Identity.logout(session_token)?
+    } catch {
+        AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign out could not decide."),
+    }
+    let res = http_see_other(LOGIN_PATH)
+    match http_cookie_header(SESSION_COOKIE, "", Option.Some(0u64), Site.session_cookie_secure()) {
+        .Some(cookie) => http_with_cookie(res, cookie),
+        .None => res,
+    }
+}

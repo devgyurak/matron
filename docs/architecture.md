@@ -1,9 +1,9 @@
 # Architecture
 
-Matron is a library package and the workspace member `"."`. Its phase 1 read screens are
-implemented in `src/`; the shop app in `examples/shop` is a separate workspace member. See
-[spec.md](spec.md) for the product scope and [decisions.md](decisions.md) for choices made
-along the way.
+Matron is a library package and the workspace member `"."`. Phase 1 read screens and phase 2
+write screens, CSRF protection, change log and the built-in session accounts are implemented in
+`src/`; the shop app in `examples/shop` is a separate workspace member. See [spec.md](spec.md)
+for the product scope and [decisions.md](decisions.md) for choices made along the way.
 
 ## Layout
 
@@ -24,6 +24,10 @@ A folder does not create a namespace in Blood; each file declares its own.
 `Identity` → `Policy` → screen → `sql.Db`. The spec has the [flow and the
 principles](spec.md#request-flow-and-security-principles), the [security
 rule](../.agents/rules/security.md) the consequences for code.
+
+All write routes run `Identity` and `Policy` for the action they perform before the screen reads
+or changes rows. A write needs CSRF to pass before any other form value is used. A change and its
+change-log row are written in one transaction; a failed log insert rolls the change back.
 
 - No identity: `302` redirect to `Site.login_url()` (default `/login`). Startup requires
   `login_url` to start with one `/` or be an absolute `http://`/`https://` URL. If the request
@@ -48,6 +52,15 @@ rule](../.agents/rules/security.md) the consequences for code.
 | `GET /{table}` | List with `q` search and `page` pagination |
 | `GET /{table}/{id}` | Detail of one row by a path-safe primary key |
 | `GET /{table}/row?id=...` | Detail for any key, including `%`, `/`, trailing dots or non-ASCII |
+| `GET /~matron/{table}/new` | New-row form, or `403` when the model has no `form` columns |
+| `POST /~matron/{table}/new` | Validate and create one row, then `303` to detail |
+| `GET /~matron/{table}/edit?id=...` | Edit form with a version token |
+| `POST /~matron/{table}/edit?id=...` | Optimistic update; a stale version is `409` |
+| `GET /~matron/{table}/delete?id=...` | Delete confirmation |
+| `POST /~matron/{table}/delete?id=...` | Delete one row, then `303` to the list |
+| `GET /~matron/login` | Built-in login form when `Identity.session_enabled()` is true |
+| `POST /~matron/login` | Session login, then `303` |
+| `POST /~matron/logout` | CSRF-protected logout that deletes the server session |
 
 - Table names and column names come from registered models, never from the request. An unknown
   table is `404`; a column from another table stops startup with a `http.RouteConflict` naming the
@@ -77,16 +90,75 @@ rule](../.agents/rules/security.md) the consequences for code.
 - Pagination defaults to `DEFAULT_PAGE_SIZE = 20` and clamps to `MAX_PAGE_SIZE = 100`, configured
   per model with `page_size`. A malformed or zero page is `400`; a page past the end is `404`.
 - `sql.Table` requires a primary key. A manually implemented `sql.Table` may return an empty
-  `pk_column()`; its list still renders, without detail links, and detail is `404`.
+  `pk_column()`; its list still renders, without detail links, and detail is `404`. A model with
+  `form` columns must have a primary key.
+
+## Writes, CSRF and the change log
+
+- Only columns registered in `form` are writable. A model with empty `form` is read-only: no
+  buttons render and every write route returns `403`. Form column names must belong to the
+  table, be unique and avoid the reserved names `csrf_token` and `version`.
+- Matron routes live under `/~matron/...` so they do not collide with table names or row keys.
+- Every form post is `application/x-www-form-urlencoded` and capped at `MAX_FORM_BODY_BYTES`
+  (64 KiB). Oversized bodies are `413`, wrong content types `415`, and malformed bodies `400`.
+- `Site.csrf_key()` must be at least 32 bytes when a model has form columns or sessions are
+  enabled. CSRF tokens are stateless HMAC-SHA256 values bound to the principal id with a
+  two-hour lifetime (`CSRF_TOKEN_TTL_NS`). Login forms bind their token to a short-lived nonce
+  cookie instead of a principal.
+- Default form widgets follow the column type: text, number, checkbox, and optional variants.
+  `matron.widget(column, f)` replaces one input with a typed function `fn(str, T) -> html.Html`;
+  a wrong function type is a compile error, like `matron.cell`.
+- A failed validation re-renders the form with `400`, keeps the entered values (escaped) and
+  marks the field. Missing required fields and unknown or duplicate form fields are rejected.
+- Row versions are HMAC fingerprints of all table columns, keyed by the CSRF key. An edit form
+  sends its version; a mismatched version returns `409` and never overwrites.
+- Successful create, update and delete return `303`. Unique and foreign-key violations are
+  readable `400` responses on create/update; deleting a referenced row is `409`. Database
+  failures are `500` without SQL or row values in the page.
+- Each write inserts one `matron_change_log` row in the same transaction with timestamp,
+  `Principal.id`, `Principal.label`, action, table, row key and the comma-separated changed column
+  names. Values are never logged. A failed log insert rolls the change back on SQLite and
+  PostgreSQL.
+
+## Matron tables and session accounts
+
+- Apps create Matron tables explicitly with `matron.migrations()`. Versions start at
+  `MIGRATION_BASE = 900_000_000` (reserved for Matron) so app migrations do not collide. Matron
+  never creates tables at request time. Missing required tables or columns fail app startup with
+  a `http.RouteConflict.InvalidPattern` reason naming the table.
+- `matron_admin_accounts` stores `username` (primary key), `label`, random `password_salt` and
+  `password_hash` (Argon2id, 19 MiB, two iterations, one lane, 32-byte output). `password_hash`
+  is compared with `std.crypto.ct_eq`.
+- `matron_admin_sessions` stores only a SHA-256 hash of the random 32-byte session token,
+  username, label and expiry. Login issues a new token, deletes earlier sessions for that
+  username, and sets `matron_session` as `HttpOnly`, `SameSite=Lax`, `Path=/`, with `Secure`
+  unless `Site.session_cookie_secure()` returns false for local HTTP development. Sessions live
+  12 hours; logout deletes the row and clears the cookie; expiry is checked on lookup.
+- Login failures for a missing account and a wrong password do the same Argon2id work and return
+  the same `401` page. Failed attempts are limited per username to five inside a 15-minute
+  window per process. There is no web signup and no default account:
+  `matron.create_admin_account(username, password)` is run from app code or a command.
+- `Identity.Session` exposes `required_tables()` and reports `session_enabled() = true`; apps
+  keep their own `Site.csrf_key()`, and override `Site.session_cookie_secure()` only for an
+  explicit localhost HTTP development setup.
 
 ## Public app surface
 
-- `Site`: `models() -> Vec<Model>`, `theme() -> Theme`, `login_url() -> str`; only the needed
-  methods are overridden.
-- `Model`, `ModelOptions`, `Column`, `Align`, `col(c)`, `cell(c, f)`, `DEFAULT_PAGE_SIZE`,
-  `MAX_PAGE_SIZE`.
-- Cell functions support `bool`, `i8`..`i64`, `u8`..`u64`, `f32`, `f64`, `str`, and each of those
-  wrapped in `Option<T>`. Unsupported column types use default rendering only.
+- `Site`: `models() -> Vec<Model>`, `theme() -> Theme`, `login_url() -> str`,
+  `csrf_key() -> str`, `session_cookie_secure() -> bool`; only the needed methods are overridden.
+- `Model`, `ModelOptions` (`list`, `search`, `form`, `page_size`), `Column`, `Align`, `col(c)`,
+  `cell(c, f)`, `input(c)`, `widget(c, f)`, `FormField`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`.
+- Cell functions and widget functions support `bool`, `i8`..`i64`, `u8`..`u64`, `f32`, `f64`,
+  `str`, and each of those wrapped in `Option<T>`. Unsupported column types use default
+  rendering and default input widgets only.
+- `Action` has `Read`, `Create`, `Update`, `Delete`. `Policy.ReadOnly` allows `Read` only;
+  `Policy.Full` allows every action. `Identity` has optional session operations with defaults
+  that keep phase 1 strategies working: `login`, `logout`, `session_enabled`, `required_tables`.
+- `Identity.Session`, `create_admin_account`, `AccountError`, `SessionTicket`, `migrations()`,
+  `MIGRATION_BASE`, `CHANGE_LOG_TABLE`, `ADMIN_ACCOUNTS_TABLE`, `ADMIN_SESSIONS_TABLE`,
+  `CSRF_KEY_MIN_BYTES`, `CSRF_TOKEN_TTL_NS`, `MAX_FORM_BODY_BYTES`, `LOGIN_PATH`, `LOGOUT_PATH`,
+  `SESSION_TTL_SECS`, `ARGON_MEM_KIB`, `ARGON_ITERATIONS`, `ARGON_PARALLELISM`,
+  `LOGIN_MAX_ATTEMPTS`, `LOGIN_WINDOW_NS`.
 - `Theme`: `name`, `logo` (local URL starting with `/`), `accent` (hex CSS color) and
   `extra_css: Option<html.Css>`. Additional CSS uses the official safe `html.Css` builders;
   `raw_trusted` is not needed or used.
@@ -102,9 +174,11 @@ rule](../.agents/rules/security.md) the consequences for code.
 
 ## Official calls
 
-`src/official/sql.blood` owns table metadata, bound list/count/detail queries and value
-conversion; `src/official/http.blood` owns routes, query parsing, HTML responses, redirects and
-security headers. The rest of `src/` uses those wrappers, so a Blood update touches one folder.
+`src/official/sql.blood` owns table metadata, bound list/count/detail queries, transactional
+create/update/delete, change-log inserts, session/account queries, table checks and value
+conversion; `src/official/http.blood` owns routes, bounded form parsing, query parsing, HTML
+responses, redirects, redirects `303`, cookies and security headers. The rest of `src/` uses those
+wrappers, so a Blood update touches one folder.
 
 ## Design check
 
@@ -137,4 +211,8 @@ What follows for the implementation:
 - Blood has no trait objects. Columns of different types fit into one list because a trait `Cell` puts each function into an enum with one variant per supported type. An app cannot add a variant, so a column type that Matron does not list has no cell function.
 - A stored function cannot capture anything, so a cell function sees only its value, not the row or a setting.
 - The result of a stored function that takes a `str` needs `.clone()` before it is returned.
+- Phase 2 added the same design check for widgets: `matron.widget(column, { name, value => ... })`
+  gives the stored function the column type and returns `html.Html`. A mismatched value type or
+  return type is refused in `refusals/widget_type_mismatch.blood` and
+  `refusals/widget_return_type.blood`.
 - `sql.sqlite` and `sql.pg` are packages of their own. The app chooses one and approves its capabilities with `grants` in its `package.blood`; `blood pkg lock` prints the lines. Matron needs both for tests only; the example app uses both as workspace dependencies.

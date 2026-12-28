@@ -189,7 +189,7 @@ test "given a column from another table, when app routes compile, then startup f
     // Given
     // When
     let result = try {
-        provide { RegBadSite, RegIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        provide { RegBadSite, RegIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
             let _ = http.compile_app()?
             false
         }

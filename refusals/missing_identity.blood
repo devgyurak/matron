@@ -16,7 +16,7 @@ priv layer RefusalFakeDb: sql.Db {
 priv layer RefusalSite: matron.Site {}
 
 fn compile_without_identity() fails { http.RouteConflict } {
-    provide { RefusalSite, std.sys.Clock.Fixed, matron.Policy.ReadOnly, RefusalFakeDb, matron.App } {
+    provide { RefusalSite, std.sys.Clock.Fixed, std.sys.Random.Fixed, matron.Policy.ReadOnly, RefusalFakeDb, matron.App } {
         let _ = http.compile_app()?
     }
 }

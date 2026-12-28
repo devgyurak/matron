@@ -37,18 +37,17 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: |
           scripts/blood build shop.main -o /tmp/matron-shop
-          PORT=38180 MATRON_SQLITE=/tmp/matron-shop.db /tmp/matron-shop &
+          PORT=38180 MATRON_SQLITE=/tmp/matron-shop.db \
+            MATRON_CSRF_KEY=0123456789abcdef0123456789abcdef \
+            MATRON_ADMIN_USER=admin MATRON_ADMIN_PASSWORD=smoke-test-pass \
+            MATRON_COOKIE_SECURE=0 /tmp/matron-shop &
           pid=$!
           trap 'kill $pid 2>/dev/null || true' EXIT
           for i in $(seq 1 40); do
-            if curl -fsS -o /dev/null -H 'X-Admin-User: admin' http://127.0.0.1:38180/products; then break; fi
+            if curl -fsS -o /dev/null http://127.0.0.1:38180/~matron/login; then break; fi
             sleep 0.25
           done
-          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38180/products | grep -q 'Green Teapot'
-          curl -fsS -H 'X-Admin-User: admin' 'http://127.0.0.1:38180/products?q=Tea&page=1' | grep -q 'Tea Infuser'
-          curl -fsS -H 'X-Admin-User: admin' 'http://127.0.0.1:38180/products?page=2' | grep -q 'Desk Lamp'
-          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38180/products/3 | grep -q 'Warm light'
-          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38180/login | grep -q 'X-Admin-User'
+          BASE_URL=http://127.0.0.1:38180 ADMIN_USER=admin ADMIN_PASSWORD=smoke-test-pass scripts/smoke_example.sh
 
   postgres:
     runs-on: ubuntu-latest
@@ -84,15 +83,14 @@ jobs:
           MATRON_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable
         run: |
           scripts/blood build shop.main -o /tmp/matron-shop
-          PORT=38181 /tmp/matron-shop &
+          PORT=38181 \
+            MATRON_CSRF_KEY=0123456789abcdef0123456789abcdef \
+            MATRON_ADMIN_USER=admin MATRON_ADMIN_PASSWORD=smoke-test-pass \
+            MATRON_COOKIE_SECURE=0 /tmp/matron-shop &
           pid=$!
           trap 'kill $pid 2>/dev/null || true' EXIT
           for i in $(seq 1 40); do
-            if curl -fsS -o /dev/null -H 'X-Admin-User: admin' http://127.0.0.1:38181/products; then break; fi
+            if curl -fsS -o /dev/null http://127.0.0.1:38181/~matron/login; then break; fi
             sleep 0.25
           done
-          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38181/products | grep -q 'Green Teapot'
-          curl -fsS -H 'X-Admin-User: admin' 'http://127.0.0.1:38181/products?q=Tea&page=1' | grep -q 'Tea Infuser'
-          curl -fsS -H 'X-Admin-User: admin' 'http://127.0.0.1:38181/products?page=2' | grep -q 'Desk Lamp'
-          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38181/products/3 | grep -q 'Warm light'
-          curl -fsS -H 'X-Admin-User: admin' http://127.0.0.1:38181/login | grep -q 'X-Admin-User'
+          BASE_URL=http://127.0.0.1:38181 ADMIN_USER=admin ADMIN_PASSWORD=smoke-test-pass scripts/smoke_example.sh

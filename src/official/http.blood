@@ -181,3 +181,25 @@ priv fn http_method_name(req: http.Request) -> str {
 priv fn http_secure_existing(move res: http.Response) -> http.Response {
     http_secure(move res)
 }
+
+priv fn http_cookie(req: http.Request, name: str) -> Option<str> {
+    let header: str = match req.header("cookie") {
+        .Some(h) => h,
+        .None => return .None,
+    }
+    http.Cookie.get(header, name)
+}
+
+priv fn http_cookie_header(name: str, value: str, max_age: Option<u64>, secure: bool) -> Option<str> {
+    http.Cookie.format(name, value, http.CookieOptions {
+        http_only: true,
+        secure,
+        same_site: http.SameSite.Lax,
+        path: "/",
+        max_age,
+    })
+}
+
+priv fn http_with_cookie(move res: http.Response, cookie: str) -> http.Response {
+    res.with_added_header("Set-Cookie", cookie)
+}

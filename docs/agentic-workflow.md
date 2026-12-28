@@ -56,9 +56,10 @@ State is in `.git/agentic/`. Deleting that folder is safe.
 They carry `@tag("live_pg")` and the gate leaves them out. `src/live_pg_tests.blood` runs against
 `MATRON_TEST_PG_URL` (default `postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable`).
 The `postgres` job in `.github/workflows/ci.yml` starts a PostgreSQL 17 service, runs
-`scripts/blood test --tag live_pg`, and smoke-tests the example app; the Ubuntu gate job also
-smoke-tests the example on SQLite. Locally, start a disposable container, point the variable at
-it, run the same command and remove the container afterwards.
+`scripts/blood test --tag live_pg`, and runs `scripts/smoke_example.sh` against the example app;
+the Ubuntu gate job also smokes the example on SQLite with the same script. Locally, start a
+disposable container, point the variable at it, run the same command and remove the container
+afterwards.
 
 ## Subagents
 

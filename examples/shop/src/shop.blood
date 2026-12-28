@@ -1,5 +1,6 @@
 /// A small product catalogue admin. The same app serves SQLite by default and PostgreSQL when
-/// `MATRON_PG_URL` is set. Send an `X-Admin-User` header to identify the admin.
+/// `MATRON_PG_URL` is set. Sign in with an admin account created from `MATRON_ADMIN_USER` and
+/// `MATRON_ADMIN_PASSWORD` on first start.
 namespace shop
 
 @derive(sql.Table)
@@ -12,11 +13,19 @@ priv struct Product {
     priv note: Option<str>,
 }
 
+priv struct ShopSetupError {
+    priv message: str,
+}
+
 priv fn shop_extra_css() -> html.Css {
     html.Css.vars(".matron-main", [("--matron-content-max", html.Css.Value.px(80.0))]) ?? html.Css.empty()
 }
 
-priv layer ShopSite: matron.Site {
+priv fn shop_env(name: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(name) ?? ""
+}
+
+priv layer ShopSite: matron.Site needs { std.sys.Env } {
     fn models() -> Vec<matron.Model> {
         let p = Product.c()
         [
@@ -29,6 +38,13 @@ priv layer ShopSite: matron.Site {
                     matron.col(p.note),
                 ],
                 search: [matron.col(p.name), matron.col(p.category), matron.col(p.note)],
+                form: [
+                    matron.input(p.id),
+                    matron.input(p.name),
+                    matron.input(p.category),
+                    matron.widget(p.price, { name, value => html"<input type=\"number\" step=\"0.01\" name=\"$name\" value=\"$value\">" }),
+                    matron.input(p.note),
+                ],
                 page_size: 2u64,
             }),
         ]
@@ -43,20 +59,16 @@ priv layer ShopSite: matron.Site {
     }
 
     fn login_url() -> str {
-        "/login"
+        "/~matron/login"
     }
-}
 
-priv layer ShopIdentity: matron.Identity {
-    fn identify(req: http.Request) -> Option<matron.Principal> {
-        match req.header("x-admin-user") {
-            .Some(user) => if user.len() > 0u64 {
-                .Some(matron.Principal { id: user, label: "Shop admin" })
-            } else {
-                .None
-            },
-            .None => .None,
-        }
+    fn csrf_key() -> str {
+        shop_env("MATRON_CSRF_KEY")
+    }
+
+    fn session_cookie_secure() -> bool {
+        // Production default is Secure. The localhost HTTP demo sets MATRON_COOKIE_SECURE=0.
+        shop_env("MATRON_COOKIE_SECURE") != "0"
     }
 }
 
@@ -74,46 +86,39 @@ priv layer ShopViews: matron.Views needs { matron.Views } {
     }
 
     fn beside_detail(_table: str) -> html.Html {
-        html"<p>Editing arrives in phase 2.</p>"
+        html"<p>Changes are recorded in the Matron change log.</p>"
     }
 
     ..
 }
 
-priv layer ShopLoginApp: http.App needs { http.App } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        http.App.routes(mut b)?
-    }
-
-    fn handle(mut req: http.Request) -> http.Response {
-        let raw_path: [u8] = req.path()
-        if std.bytes.eq(raw_path, "/login") {
-            let page_html = html"""
-<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Shop Admin sign in</title></head>
-<body><main><h1>Shop Admin</h1><p>Send the <code>X-Admin-User</code> header with your request.</p></main></body>
-</html>
-"""
-            let page: str = page_html.into_str()
-            let res = http.Response.text(200u16, page)
-            let res = res.with_content_type("text/html; charset=utf-8")
-            res.with_header("Content-Security-Policy", "default-src 'none'; script-src 'none'; style-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
-        } else {
-            http.App.handle(mut req)
-        }
-    }
-}
-
-priv fn setup_database() needs { sql.Db } fails { sql.Error } {
+priv fn setup_database() needs { sql.Db, std.sys.Random, std.sys.Env } fails { sql.Error, matron.AccountError, ShopSetupError } {
+    let _ = sql.migrate(matron.migrations())?
     sql.exec_script(
-        "CREATE TABLE IF NOT EXISTS products (id BIGINT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, price DOUBLE PRECISION NOT NULL, note TEXT)",
+        "CREATE TABLE IF NOT EXISTS products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, category TEXT NOT NULL, price DOUBLE PRECISION NOT NULL, note TEXT)",
     )?
     let count: i64 = sql.scalar("SELECT COUNT(*) FROM products", [])?
     if count == 0i64 {
         sql.exec_script(
             "INSERT INTO products (id, name, category, price, note) VALUES (1, 'Green Teapot', 'Kitchen', 24.5, 'Hand glazed'), (2, 'Tea Infuser', 'Kitchen', 8.0, NULL), (3, 'Desk Lamp', 'Office', 42.0, 'Warm light'), (4, 'Notebook', 'Office', 6.5, 'Dotted pages'), (5, 'Travel Mug', 'Kitchen', 18.0, 'Leak proof')",
         )?
+    }
+    let accounts: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_accounts", [])?
+    if accounts == 0i64 {
+        let user: str = shop_env("MATRON_ADMIN_USER")
+        let pass: str = shop_env("MATRON_ADMIN_PASSWORD")
+        if user.len() == 0u64 || pass.len() == 0u64 {
+            fail ShopSetupError {
+                message: "set MATRON_ADMIN_USER and MATRON_ADMIN_PASSWORD to create the first admin account",
+            }
+        }
+        matron.create_admin_account(user, pass)?
+    }
+    let key: str = shop_env("MATRON_CSRF_KEY")
+    if key.len() < matron.CSRF_KEY_MIN_BYTES {
+        fail ShopSetupError {
+            message: "set MATRON_CSRF_KEY to at least 32 bytes",
+        }
     }
 }
 
@@ -128,11 +133,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
                 std.sys.Host,
                 sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
                 ShopSite,
-                ShopIdentity,
-                matron.Policy.ReadOnly,
+                matron.Identity.Session,
+                matron.Policy.Full,
                 ShopViews,
                 matron.App,
-                ShopLoginApp,
             } {
                 setup_database()?
                 http.serve(port)?
@@ -142,11 +146,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
                 std.sys.Host,
                 sql.sqlite.Open(sqlite_path, .{}),
                 ShopSite,
-                ShopIdentity,
-                matron.Policy.ReadOnly,
+                matron.Identity.Session,
+                matron.Policy.Full,
                 ShopViews,
                 matron.App,
-                ShopLoginApp,
             } {
                 setup_database()?
                 http.serve(port)?
@@ -168,6 +171,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         | sql.Error.Usage
         | sql.Error.Internal => {
             std.sys.Stdio.eprintln("shop: database error")
+            1u8
+        },
+        matron.AccountError { message } => {
+            std.sys.Stdio.eprintln("shop: ${message}")
+            1u8
+        },
+        ShopSetupError { message } => {
+            std.sys.Stdio.eprintln("shop: ${message}")
             1u8
         },
         std.sys.IoError { .. } => {

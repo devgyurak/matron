@@ -23,9 +23,23 @@ pub enum Action {
     Delete,
 }
 
+/// A newly created session ticket returned by a session-capable identity strategy.
+pub struct SessionTicket {
+    priv token: str,
+    priv principal: Principal,
+}
+
 /// Who is asking. Every request starts here.
 pub service Identity {
     fn identify(req: http.Request) -> Option<Principal> fails { AuthError }
+    /// Session strategies verify credentials and issue a new session token.
+    fn login(username: str, password: str) -> Option<SessionTicket> fails { AuthError } { .None }
+    /// Session strategies invalidate one session token on the server.
+    fn logout(token: str) -> () fails { AuthError } { () }
+    /// Whether this strategy exposes the built-in login and logout screens.
+    fn session_enabled() -> bool { false }
+    /// Tables this strategy needs at startup.
+    fn required_tables() -> Vec<str> { [] }
 }
 
 /// What the principal may do. Every request calls this before the database or custom areas.

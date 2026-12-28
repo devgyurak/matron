@@ -50,7 +50,7 @@ priv fn setup_bad_log() needs { sql.Db } fails { sql.Error } {
 
 test "given a create, when the transaction commits, then the row and one log entry are written" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_log_items()?
         // When
         let result = sql_write_create(
@@ -81,7 +81,7 @@ test "given a create, when the transaction commits, then the row and one log ent
 
 test "given a row, when an update changes one column, then the log names only that column" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_log_items()?
         let _ = sql_write_create(
             "log_items",
@@ -123,7 +123,7 @@ test "given a row, when an update changes one column, then the log names only th
 
 test "given a row, when a delete commits, then the row is gone and the log has an entry" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_log_items()?
         let _ = sql_write_create(
             "log_items",
@@ -153,7 +153,7 @@ test "given a row, when a delete commits, then the row is gone and the log has a
 
 test "given a failing log, when create fails, then the row is rolled back" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_bad_log()?
         // When
         let result = sql_write_create(
@@ -175,7 +175,7 @@ test "given a failing log, when create fails, then the row is rolled back" {
 
 test "given a failing log, when update fails, then the old row remains" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_bad_log()?
         sql.exec("INSERT INTO log_items (id, name, note) VALUES (1, 'Before', 'n')", [])?
         let row = log_item_row()
@@ -201,7 +201,7 @@ test "given a failing log, when update fails, then the old row remains" {
 
 test "given a failing log, when delete fails, then the row remains" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_bad_log()?
         sql.exec("INSERT INTO log_items (id, name, note) VALUES (1, 'Still Here', 'n')", [])?
         // When
@@ -215,7 +215,7 @@ test "given a failing log, when delete fails, then the row remains" {
 
 test "given an outdated version, when update is attempted, then it conflicts without changing the row" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_log_items()?
         sql.exec("INSERT INTO log_items (id, name, note) VALUES (1, 'Current', 'n')", [])?
         // When

@@ -107,3 +107,21 @@ priv fn row_version_token(key: str, table: str, pk_text: str, cols: [str], row: 
     }
     hmac_sha256_hex(key, msg)
 }
+
+priv struct AccountRow {
+    priv label: str,
+    priv salt: str,
+    priv hash: str,
+}
+
+priv struct NewAccount {
+    priv username: str,
+    priv label: str,
+    priv salt: str,
+    priv hash: str,
+}
+
+priv struct SessionRow {
+    priv username: str,
+    priv label: str,
+}

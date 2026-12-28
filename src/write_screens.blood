@@ -92,6 +92,7 @@ priv fn render_form_page(
     global_error: str,
     submit_label: str,
     cancel_url: str,
+    nav: html.Html,
 ) -> html.Html {
     let controls: html.Html = render_form_controls(m, fields, use_initial, initial_values, raw_pairs, errors)
     let version_html: html.Html = match version {
@@ -116,7 +117,7 @@ $controls
 </form>
 </main>
 """
-    page_shell(theme, title, content)
+    page_shell(theme, title, content, nav)
 }
 
 priv fn form_initial_values(fields: Vec<FormField>) -> Vec<DbValue> {
@@ -189,7 +190,7 @@ priv fn form_response(
     global_error: str,
     submit_label: str,
     cancel_url: str,
-) -> http.Response needs { Site, Views, std.sys.Clock } {
+) -> http.Response needs { Site, Views, Identity, std.sys.Clock } {
     let theme: Theme = Site.theme()
     let banner: html.Html = Views.top_banner()
     let csrf_token: str = csrf_token_for(Site.csrf_key(), who, now_wall_u64())
@@ -209,11 +210,12 @@ priv fn form_response(
         global_error,
         submit_label,
         cancel_url,
+        session_nav(who),
     )
     http_html_response(status, body)
 }
 
-priv fn screen_new_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { Site, Views, std.sys.Clock } {
+priv fn screen_new_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { Site, Views, Identity, std.sys.Clock } {
     let _ = req
     let fields = form_fields_for(m, false)
     let initial = form_initial_values(fields)
@@ -236,7 +238,7 @@ priv fn screen_new_get(m: Model, req: http.Request, who: Principal) -> http.Resp
     )
 }
 
-priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, std.sys.Clock } {
+priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
     let csrf_key: str = Site.csrf_key()
     let pairs = match csrf_checked_form(req, who, csrf_key) {
         .Ok(p) => p,
@@ -301,7 +303,7 @@ priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Res
     }
 }
 
-priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, std.sys.Clock } {
+priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
     let raw_id: str = match http_query_value(req, "id") {
         .Some(id) => move id,
         .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
@@ -348,7 +350,7 @@ priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Res
     )
 }
 
-priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, std.sys.Clock } {
+priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
     let csrf_key: str = Site.csrf_key()
     let pairs = match csrf_checked_form(req, who, csrf_key) {
         .Ok(p) => p,
@@ -424,7 +426,7 @@ priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Re
     }
 }
 
-priv fn screen_delete_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, std.sys.Clock } {
+priv fn screen_delete_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
     let raw_id: str = match http_query_value(req, "id") {
         .Some(id) => move id,
         .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
@@ -462,7 +464,7 @@ priv fn screen_delete_get(m: Model, req: http.Request, who: Principal) -> http.R
 </form>
 </main>
 """
-    http_html_response(200u16, page_shell(theme, title, content))
+    http_html_response(200u16, page_shell(theme, title, content, session_nav(who)))
 }
 
 priv fn screen_delete_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, std.sys.Clock } {
