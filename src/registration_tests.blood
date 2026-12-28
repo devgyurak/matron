@@ -91,6 +91,35 @@ test "given a cell with a script value, when it is rendered, then the value is e
     assert out.as_str() == "<b>&lt;script&gt;alert(1)&lt;/script&gt;</b>"
 }
 
+test "given numeric text for an integer cell, when it renders, then valid text works and bad text is invalid" {
+    // Given
+    let u = RegUser.c()
+    let c = matron.cell(u.id, { n => html"<b>$n</b>" })
+    let .Some(r) = c.renderer else { assert false; return }
+    // When
+    let good = render_cell(r, DbValue.Text("42"))
+    let bad = render_cell(r, DbValue.Text("not-a-number"))
+    let huge = render_cell(r, DbValue.Text("999999999999999999999"))
+    // Then
+    assert good.as_str().contains("42")
+    assert !good.as_str().contains("invalid")
+    assert bad.as_str().contains("invalid")
+    assert huge.as_str().contains("invalid")
+}
+
+test "given an out of range float value, when a float cell renders, then it is invalid" {
+    // Given
+    let u = RegUser.c()
+    let c = matron.cell(u.price, { price => html"<b>$price</b>" })
+    let .Some(r) = c.renderer else { assert false; return }
+    // When
+    let overflow = render_cell(r, DbValue.Text("1e400"))
+    let huge_int = render_cell(r, DbValue.Int(9007199254740993i64))
+    // Then
+    assert overflow.as_str().contains("invalid")
+    assert huge_int.as_str().contains("invalid")
+}
+
 test "given a numeric text value, when a float cell renders, then it parses the value" {
     // Given
     let u = RegUser.c()

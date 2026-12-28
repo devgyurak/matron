@@ -529,11 +529,13 @@ test "given text keys the path route cannot carry, when linked and opened, then 
         let d3 = screen_get("/screen_codes/row?id=v1.")
         let d4 = screen_get("/screen_codes/row?id=row")
         let d5 = screen_get("/screen_codes/a+b")
+        let d6 = screen_get("/screen_codes/row?id=a%2Bb")
         let b1 = screen_body(d1)
         let b2 = screen_body(d2)
         let b3 = screen_body(d3)
         let b4 = screen_body(d4)
         let b5 = screen_body(d5)
+        let b6 = screen_body(d6)
         // Then
         assert list_res.status == 200u16
         assert link.contains("/screen_codes/row?id=a%2Fb%25c")
@@ -545,6 +547,8 @@ test "given text keys the path route cannot carry, when linked and opened, then 
         assert link.contains("/screen_codes/row?id=row")
         assert d4.status == 200u16 && b4.contains("Row key")
         assert d5.status == 200u16 && b5.contains("Plus key")
+        assert link.contains("/screen_codes/row?id=a%2Bb")
+        assert d6.status == 200u16 && b6.contains("Plus key")
     }
 }
 

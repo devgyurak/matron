@@ -75,6 +75,10 @@ priv fn http_query_value(req: http.Request, name: str) -> Option<str> {
     .None
 }
 
+priv fn http_host(req: http.Request) -> str {
+    req.header("host") ?? ""
+}
+
 /// The request path as text for comparing with the app's login URL.
 priv fn http_path_text(req: http.Request) -> str {
     let raw: [u8] = req.path()

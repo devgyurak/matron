@@ -328,3 +328,28 @@ test "given policy allows one model, when the index is requested, then only that
         assert sql.RecorderCtrl.call_count() == 0u64
     }
 }
+
+test "given an absolute login url on the same host, when its path arrives without identity, then it is 401" {
+    // Given
+    // When
+    provide { GateSite("https://admin.example.test/login"), GateNoIdentity, GatePolicy(.Allow), GateViewsSpy, sql.Recorder(.Sqlite), App } {
+        let res = http.call_req(http.TestReq.get("/login").host("admin.example.test"))
+        // Then
+        assert res.status == 401u16
+        assert res.header("location") is .None
+        assert GatePolicyCtrl.calls() == 0u64
+    }
+}
+
+test "given login urls, when they are validated, then only origin relative or absolute http urls pass" {
+    // Given
+    // When
+    // Then
+    assert valid_login_url("/login")
+    assert valid_login_url("/login?next=%2F")
+    assert valid_login_url("https://sso.example.com/login")
+    assert !valid_login_url("")
+    assert !valid_login_url("?login=1")
+    assert !valid_login_url("login")
+    assert !valid_login_url("//sso.example.com/login")
+}

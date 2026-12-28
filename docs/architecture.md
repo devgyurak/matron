@@ -25,10 +25,11 @@ A folder does not create a namespace in Blood; each file declares its own.
 principles](spec.md#request-flow-and-security-principles), the [security
 rule](../.agents/rules/security.md) the consequences for code.
 
-- No identity: `302` redirect to `Site.login_url()` (default `/login`). If `login_url` is
-  origin-relative (starts with one `/`) and the request path already equals its path part (query
-  and fragment ignored), Matron returns `401` instead of redirecting to itself; an app serves its
-  login page outside Matron or wraps `http.App`. Absolute login URLs always redirect.
+- No identity: `302` redirect to `Site.login_url()` (default `/login`). Startup requires
+  `login_url` to start with one `/` or be an absolute `http://`/`https://` URL. If the request
+  already points at that login page on the same origin (path and, for absolute URLs, host and
+  port match), Matron returns `401` instead of redirecting to itself; an app serves its login page
+  outside Matron or wraps `http.App`.
 - Identity or Policy fails to decide: `503`.
 - Policy denies: `403`.
 - Registered table screens and custom `Views` areas are reached only after both strategies
