@@ -1,0 +1,142 @@
+/// Registration tests: model metadata, cell erasure, and startup column checks.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "reg_users")
+priv struct RegUser {
+    priv id: i64,
+    priv email: str,
+    priv role: str,
+    priv nick: Option<str>,
+}
+
+@derive(Copy, sql.Table)
+@sql.Table(name: "reg_orders")
+priv struct RegOrder {
+    priv id: i64,
+    priv total: i64,
+}
+
+priv layer RegBadSite: Site {
+    fn models() -> Vec<Model> {
+        let u = RegUser.c()
+        let o = RegOrder.c()
+        [
+            matron.model<RegUser>(.{
+                list: [matron.col(u.id), matron.col(o.id)],
+            }),
+        ]
+    }
+}
+
+priv layer RegIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .None
+    }
+}
+
+test "given registered columns, when a model is built, then table label search and alignment are kept" {
+    // Given
+    let u = RegUser.c()
+    // When
+    let m = matron.model<RegUser>(.{
+        list: [
+            matron.col(u.email).label("Email").align(.Right),
+        ],
+        search: [matron.col(u.role)],
+    })
+    // Then
+    assert m.meta.table == "reg_users"
+    assert m.list.len() == 1u64
+    assert m.list[0].name == "email"
+    assert m.list[0].label is .Some("Email")
+    assert m.list[0].align == .Right
+    assert m.search.len() == 1u64
+    assert m.search[0].name == "role"
+    assert m.meta.pk is .Some("id")
+    assert model_page_size(m) == DEFAULT_PAGE_SIZE
+}
+
+test "given a page size outside the range, when it is resolved, then it is clamped to the cap" {
+    // Given
+    let u = RegUser.c()
+    // When
+    let big = matron.model<RegUser>(.{ list: [matron.col(u.id)], page_size: 5000u64 })
+    let zero = matron.model<RegUser>(.{ list: [matron.col(u.id)], page_size: 0u64 })
+    // Then
+    assert model_page_size(big) == MAX_PAGE_SIZE
+    assert model_page_size(zero) == 1u64
+}
+
+test "given a typed cell, when its value is rendered, then the runtime type is decoded" {
+    // Given
+    let u = RegUser.c()
+    let c = matron.cell(u.id, { n => html"<b>$n</b>" })
+    // When
+    let .Some(r) = c.renderer else { assert false; return }
+    let out = render_cell(r, DbValue.Int(42i64))
+    // Then
+    assert out.as_str() == "<b>42</b>"
+}
+
+test "given a cell with a script value, when it is rendered, then the value is escaped" {
+    // Given
+    let u = RegUser.c()
+    let c = matron.cell(u.role, { role => html"<b>$role</b>" })
+    // When
+    let .Some(r) = c.renderer else { assert false; return }
+    let out = render_cell(r, DbValue.Text("<script>alert(1)</script>"))
+    // Then
+    assert out.as_str() == "<b>&lt;script&gt;alert(1)&lt;/script&gt;</b>"
+}
+
+test "given an optional cell, when NULL is rendered, then the function receives None" {
+    // Given
+    let u = RegUser.c()
+    let c = matron.cell(u.nick, { v: Option<str> => if v is .Some(s) { html"$s" } else { html"NULL" } })
+    // When
+    let .Some(r) = c.renderer else { assert false; return }
+    let out = render_cell(r, DbValue.Null)
+    // Then
+    assert out.as_str() == "NULL"
+}
+
+test "given a column from another table, when the model is validated, then the column is named" {
+    // Given
+    let u = RegUser.c()
+    let o = RegOrder.c()
+    let m = matron.model<RegUser>(.{ list: [matron.col(u.id), matron.col(o.id)] })
+    // When
+    let err = validate_models([m])
+    // Then
+    let message: str = match err {
+        .Some(m) => move m,
+        .None => { assert false; "" },
+    }
+    assert message.contains("id")
+    assert message.contains("reg_orders")
+    assert message.contains("reg_users")
+}
+
+test "given a column from another table, when app routes compile, then startup fails naming the column" {
+    // Given
+    // When
+    let result = try {
+        provide { RegBadSite, RegIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+            let _ = http.compile_app()?
+            false
+        }
+    } catch {
+        http.RouteConflict.InvalidPattern { reason, .. } => {
+            reason.contains("id") && reason.contains("reg_orders")
+        },
+        http.RouteConflict.Duplicate { .. } => { assert false; false },
+        http.RouteConflict.AmbiguousParam { .. } => { assert false; false },
+        http.RouteConflict.AmbiguousAffix { .. } => { assert false; false },
+        http.RouteConflict.DuplicateRouteId { .. } => { assert false; false },
+        http.RouteConflict.BacktrackLimitExceeded { .. } => { assert false; false },
+        _ => ?,
+    }
+    // Then
+    assert result
+}

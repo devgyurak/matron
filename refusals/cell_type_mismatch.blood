@@ -1,0 +1,16 @@
+/// A cell function with the wrong parameter type: type_mismatch.
+/// expect: expected
+/// expect: i64
+namespace matron.refusals
+
+@derive(sql.Table)
+@sql.Table(name: "refusal_users_cell")
+priv struct RefusalUserCell {
+    priv id: i64,
+    priv email: str,
+}
+
+priv fn bad() -> matron.Column {
+    let u = RefusalUserCell.c()
+    matron.cell(u.email, { n: i64 => html"$n" })
+}

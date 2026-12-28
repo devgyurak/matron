@@ -1,0 +1,179 @@
+/// Model registration: `Site.models()` returns `matron.model<T>(...)` values.
+namespace matron
+
+/// Default rows per page.
+pub const DEFAULT_PAGE_SIZE: u64 = 20u64
+
+/// Largest accepted page size, whatever the model configures.
+pub const MAX_PAGE_SIZE: u64 = 100u64
+
+/// Column alignment in the list screen.
+@derive(Copy, Eq, Show)
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// A column registered in a model's `list` or `search` list.
+pub struct Column {
+    priv table: str,
+    priv name: str,
+    priv label: Option<str>,
+    priv align: Align,
+    priv renderer: Option<Renderer>,
+}
+
+/// Named-field options accepted by `matron.model<T>(.{ ... })`.
+pub struct ModelOptions {
+    pub list: Vec<Column>,
+    pub search: Vec<Column> = [],
+    pub page_size: u64 = DEFAULT_PAGE_SIZE,
+}
+
+/// One registered model, with the metadata needed by the list, search and detail screens.
+pub struct Model {
+    priv meta: TableMeta,
+    priv list: Vec<Column>,
+    priv search: Vec<Column>,
+    priv page_size: u64,
+    priv invalid: Option<str>,
+}
+
+/// Set a readable header label for a column.
+pub fn Column.label(move c: Column, text: str) -> Column {
+    Column { label: .Some(text.clone()), ..c }
+}
+
+/// Set the list cell alignment for a column.
+pub fn Column.align(move c: Column, a: Align) -> Column {
+    Column { align: a, ..c }
+}
+
+/// Register a column with default rendering.
+pub fn col<T>(c: sql.Col<T>) -> Column {
+    Column {
+        table: sql_col_table(c),
+        name: sql_col_name(c),
+        label: .None,
+        align: Align.Left,
+        renderer: .None,
+    }
+}
+
+/// Register a column with a custom cell function for its type.
+pub fn cell<T: Cell>(c: sql.Col<T>, f: fn(T) -> html.Html) -> Column {
+    Column {
+        table: sql_col_table(c),
+        name: sql_col_name(c),
+        label: .None,
+        align: Align.Left,
+        renderer: .Some(T.make_renderer(f)),
+    }
+}
+
+priv fn column_error(meta: TableMeta, c: Column) -> Option<str> {
+    if c.table != meta.table {
+        return .Some("column `${c.name}` belongs to table `${c.table}`, not `${meta.table}`")
+    }
+    for i in 0u64..meta.columns.len() {
+        if meta.columns[i].name == c.name {
+            return .None
+        }
+    }
+    .Some("column `${c.name}` is not a column of table `${meta.table}`")
+}
+
+priv fn first_column_error(meta: TableMeta, cols: Vec<Column>, start: Option<str>) -> Option<str> {
+    let found: Option<str> = start.clone()
+    if found is .Some { .. } {
+        return found
+    }
+    for i in 0u64..cols.len() {
+        if found is .None {
+            let err = column_error(meta, cols[i])
+            if err is .Some { .. } {
+                found = err
+            }
+        }
+    }
+    found
+}
+
+/// Build a model from a `sql.Table` struct and its column options.
+/// A column belonging to another table is recorded and stops the app at start.
+pub fn model<T: sql.Table>(move options: ModelOptions) -> Model {
+    let meta: TableMeta = sql_table_meta<T>()
+    let invalid: Option<str> = first_column_error(meta, options.list, .None)
+    let invalid2: Option<str> = first_column_error(meta, options.search, invalid)
+    Model {
+        meta,
+        list: options.list,
+        search: options.search,
+        page_size: options.page_size,
+        invalid: invalid2,
+    }
+}
+
+/// First startup validation error among the registered models, naming the offending column.
+priv fn validate_models(models: Vec<Model>) -> Option<str> {
+    for i in 0u64..models.len() {
+        if models[i].invalid is .Some(msg) {
+            return .Some(msg.clone())
+        }
+    }
+    .None
+}
+
+/// Effective page size for a model, clamped to `1..=MAX_PAGE_SIZE`.
+priv fn model_page_size(m: Model) -> u64 {
+    if m.page_size < 1u64 {
+        1u64
+    } else if m.page_size > MAX_PAGE_SIZE {
+        MAX_PAGE_SIZE
+    } else {
+        m.page_size
+    }
+}
+
+priv fn model_columns_csv(m: Model) -> Vec<str> {
+    let names: Vec<str> = Vec.with_capacity<str>(m.meta.columns.len())
+    for i in 0u64..m.meta.columns.len() {
+        names.push(m.meta.columns[i].name.clone())
+    }
+    names
+}
+
+priv fn model_search_names(m: Model) -> Vec<str> {
+    let names: Vec<str> = Vec.with_capacity<str>(m.search.len())
+    for i in 0u64..m.search.len() {
+        names.push(m.search[i].name.clone())
+    }
+    names
+}
+
+priv fn model_list_names(m: Model) -> Vec<str> {
+    let names: Vec<str> = Vec.with_capacity<str>(m.list.len())
+    for i in 0u64..m.list.len() {
+        names.push(m.list[i].name.clone())
+    }
+    names
+}
+
+priv fn model_column_index(m: Model, name: str) -> Option<u64> {
+    for i in 0u64..m.meta.columns.len() {
+        if m.meta.columns[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn model_list_index(m: Model, name: str) -> Option<u64> {
+    for i in 0u64..m.list.len() {
+        if m.list[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}

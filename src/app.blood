@@ -1,0 +1,26 @@
+/// The `matron.App` bundle: the HTTP application layer and the default views.
+namespace matron
+
+priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let models: Vec<Model> = Site.models()
+        if validate_models(models) is .Some(message) {
+            fail http.RouteConflict.InvalidPattern {
+                index: 0u64,
+                path: "",
+                reason: move message,
+            }
+        }
+        http_add_get(mut b, "/", 0u32)?
+        http_add_get(mut b, "/{table}", 1u32)?
+        http_add_get(mut b, "/{table}/{id}", 2u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        http_html_response(500u16, html"<p>Matron is not ready</p>")
+    }
+}
+
+/// Provide this bundle to mount the admin screens. Add a wrapping `matron.Views` layer
+/// beside it to customize extra areas.
+pub bundle App = { AppLayer, Views.Default }

@@ -271,6 +271,16 @@ class Review(Project):
 
 @unittest.skipUnless(HAS_BLOOD, "the pinned Blood compiler is not installed")
 class Compiler(Project):
+    def setUp(self):
+        super().setUp()
+        # These fixtures are a standalone package, not the repository's package with its dependencies.
+        (self.root / "package.lock").unlink(missing_ok=True)
+        for folder in ("src", "refusals"):
+            shutil.rmtree(self.root / folder, ignore_errors=True)
+        (self.root / "package.blood").write_text('Package {\n    name: "matron"\n    caps: []\n}\n', encoding="utf-8")
+        (self.root / "workspace.blood").write_text(
+            'Workspace {\n    members: ["."]\n    toolchain: "0.0.25"\n}\n', encoding="utf-8")
+
     SERVICE = """namespace matron
 pub service Identity { fn who() -> str }
 pub fn enter() -> str needs { Identity } { Identity.who() }

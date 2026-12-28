@@ -1,0 +1,81 @@
+/// Every call to the official `http` package lives in this file.
+namespace matron
+
+/// Block browser scripting and framing on every response Matron returns.
+priv const CONTENT_SECURITY_POLICY: str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'none'; connect-src 'none'; object-src 'none'; media-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+priv fn http_secure(move res: http.Response) -> http.Response {
+    let r = res.with_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+    let r = r.with_header("X-Content-Type-Options", "nosniff")
+    let r = r.with_header("Referrer-Policy", "no-referrer")
+    let r = r.with_header("X-Frame-Options", "DENY")
+    let r = r.with_header("Cache-Control", "no-store")
+    r
+}
+
+priv fn http_html_response(status: u16, move body: html.Html) -> http.Response {
+    let text: str = body.into_str()
+    let res = http.Response.text(status, move text)
+    let res = res.with_content_type("text/html; charset=utf-8")
+    http_secure(move res)
+}
+
+priv fn http_redirect_response(location: str) -> http.Response {
+    let res = http.Response.empty(302u16)
+    let res = res.with_header("Location", location)
+    http_secure(move res)
+}
+
+priv fn http_add_get(mut b: http.RouterBuilder, pattern: str, id: u32) fails { http.RouteConflict } {
+    b.add(http.Method.Get, pattern, id)?
+}
+
+priv fn http_unmatched(mut req: http.Request) -> Option<http.Response> {
+    http.unmatched_response(req)
+}
+
+priv fn http_route_id(req: http.Request) -> u32 {
+    req.route_id()
+}
+
+priv fn http_param(req: http.Request, idx: u64) -> Option<str> {
+    req.param(idx)
+}
+
+/// Parsed query pairs, or `None` for a malformed query.
+priv fn http_query_pairs(req: http.Request) -> Option<Vec<(str, str)>> {
+    let raw: [u8] = req.query()
+    let text: str = try {
+        std.bytes.to_str(raw)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    try {
+        .Some(http.parse_query_pairs(text)?)
+    } catch {
+        http.QueryError.MalformedQuery { .. }
+        | http.QueryError.MissingField { .. }
+        | http.QueryError.DuplicateField { .. }
+        | http.QueryError.InvalidField { .. } => .None,
+    }
+}
+
+priv fn http_method_name(req: http.Request) -> str {
+    match req.method() {
+        http.Method.Get => "GET",
+        http.Method.Head => "HEAD",
+        http.Method.Post => "POST",
+        http.Method.Put => "PUT",
+        http.Method.Patch => "PATCH",
+        http.Method.Delete => "DELETE",
+        http.Method.Options => "OPTIONS",
+        http.Method.Connect => "CONNECT",
+        http.Method.Trace => "TRACE",
+        _ => "OTHER",
+    }
+}
+
+/// Apply Matron's security headers to a response produced by the HTTP layer itself.
+priv fn http_secure_existing(move res: http.Response) -> http.Response {
+    http_secure(move res)
+}
