@@ -1,6 +1,8 @@
 /// Form registration, input types, validation and default input widgets.
 namespace matron
 
+priv const EMPTY_TEXT_MARKER_SUFFIX: str = "__matron_empty"
+
 /// A writable column registered in a model's `form` list.
 pub struct FormField {
     priv table: str,
@@ -307,8 +309,35 @@ priv fn parse_f64_db(raw: str) -> Option<DbValue> {
     }
 }
 
+priv fn normalize_newlines(raw: str) -> str {
+    if !raw.contains("\r") {
+        return raw.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let bs: [u8] = raw
+    let i: u64 = 0u64
+    while i < bs.len() {
+        if bs[i] == '\r' {
+            out.push_byte('\n')
+            if i + 1u64 < bs.len() && bs[i + 1u64] == '\n' {
+                i += 2u64
+            } else {
+                i += 1u64
+            }
+        } else {
+            out.push_byte(bs[i])
+            i += 1u64
+        }
+    }
+    out.into_str_lossy()
+}
+
 priv fn parse_str_db(raw: str) -> Option<DbValue> {
-    .Some(DbValue.Text(raw.clone()))
+    .Some(DbValue.Text(normalize_newlines(raw)))
+}
+
+priv fn empty_text_marker_name(field_name: str) -> str {
+    "${field_name}${EMPTY_TEXT_MARKER_SUFFIX}"
 }
 
 priv fn parse_typed(kind: InputType, present: bool, raw: str) -> Result<DbValue, FieldInvalid> {
@@ -354,7 +383,10 @@ priv fn parse_typed(kind: InputType, present: bool, raw: str) -> Result<DbValue,
     }
 }
 
-priv fn parse_field(field: FormField, present: bool, raw: str) -> Result<DbValue, FieldInvalid> {
+priv fn parse_field(field: FormField, present: bool, raw: str, empty_marker: bool) -> Result<DbValue, FieldInvalid> {
+    if field.input is .OptStr && empty_marker && raw.len() == 0u64 {
+        return .Ok(DbValue.Text(""))
+    }
     parse_typed(field.input, present, raw)
 }
 
@@ -388,10 +420,11 @@ priv fn render_bool_widget(name: str, checked: bool) -> html.Html {
 }
 
 priv fn render_opt_bool_widget(name: str, state: Option<bool>) -> html.Html {
-    let none_sel: html.Html = match state { .None => html" selected", _ => html"" }
-    let true_sel: html.Html = match state { .Some(true) => html" selected", _ => html"" }
-    let false_sel: html.Html = match state { .Some(false) => html" selected", _ => html"" }
-    html"<select name=\"$name\"><option value=\"\"$none_sel>NULL</option><option value=\"true\"$true_sel>true</option><option value=\"false\"$false_sel>false</option></select>"
+    match state {
+        .None => html"<select name=\"$name\"><option value=\"\" selected>NULL</option><option value=\"true\">true</option><option value=\"false\">false</option></select>",
+        .Some(true) => html"<select name=\"$name\"><option value=\"\">NULL</option><option value=\"true\" selected>true</option><option value=\"false\">false</option></select>",
+        .Some(false) => html"<select name=\"$name\"><option value=\"\">NULL</option><option value=\"true\">true</option><option value=\"false\" selected>false</option></select>",
+    }
 }
 
 priv fn render_text_widget(kind: InputType, name: str, text: str) -> html.Html {
@@ -399,7 +432,17 @@ priv fn render_text_widget(kind: InputType, name: str, text: str) -> html.Html {
         .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 | .OptI8 | .OptI16 | .OptI32 | .OptI64
         | .OptU8 | .OptU16 | .OptU32 | .OptU64 => html"<input type=\"number\" step=\"1\" name=\"$name\" value=\"$text\">",
         .F32 | .F64 | .OptF32 | .OptF64 => html"<input type=\"number\" step=\"any\" name=\"$name\" value=\"$text\">",
+        .Str | .OptStr => html"<textarea name=\"$name\" rows=\"3\">$text</textarea>",
         _ => html"<input type=\"text\" name=\"$name\" value=\"$text\">",
+    }
+}
+
+priv fn render_opt_str_widget(name: str, text: str, marker_checked: bool) -> html.Html {
+    let marker_name: str = empty_text_marker_name(name)
+    if marker_checked {
+        html"<textarea name=\"$name\" rows=\"3\">$text</textarea><label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\" checked> empty string</label>"
+    } else {
+        html"<textarea name=\"$name\" rows=\"3\">$text</textarea><label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\"> empty string</label>"
     }
 }
 
@@ -520,6 +563,17 @@ priv fn render_widget_value(field: FormField, v: DbValue) -> html.Html {
             DbValue.Int(i) => render_opt_bool_widget(field.name, .Some(i != 0i64)),
             _ => render_opt_bool_widget(field.name, Option<bool>.None),
         },
+        .OptStr => {
+            let text: str = match v {
+                DbValue.Text(s) => s.clone(),
+                _ => "",
+            }
+            let empty_marker: bool = match v {
+                DbValue.Text(s) => s.len() == 0u64,
+                _ => false,
+            }
+            render_opt_str_widget(field.name, text, empty_marker)
+        },
         _ => {
             let text: str = db_value_text(v.clone()) ?? ""
             render_text_widget(field.input, field.name, text)
@@ -527,9 +581,9 @@ priv fn render_widget_value(field: FormField, v: DbValue) -> html.Html {
     }
 }
 
-priv fn render_widget_raw(field: FormField, present: bool, raw: str) -> html.Html {
+priv fn render_widget_raw(field: FormField, present: bool, raw: str, empty_marker: bool) -> html.Html {
     if field.renderer is .Some(r) {
-        match parse_field(field, present, raw) {
+        match parse_field(field, present, raw, empty_marker) {
             .Ok(v) => return render_widget_custom(r, field.name, v),
             .Err(_) => {},
         }
@@ -548,6 +602,7 @@ priv fn render_widget_raw(field: FormField, present: bool, raw: str) -> html.Htm
             }
             render_opt_bool_widget(field.name, state)
         },
+        .OptStr => render_opt_str_widget(field.name, raw, empty_marker),
         _ => render_text_widget(field.input, field.name, raw),
     }
 }

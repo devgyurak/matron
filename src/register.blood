@@ -103,7 +103,7 @@ priv fn first_column_error(meta: TableMeta, cols: Vec<Column>, start: Option<str
 }
 
 priv fn form_field_error(meta: TableMeta, f: FormField) -> Option<str> {
-    if f.name == CSRF_FIELD || f.name == "version" {
+    if f.name == CSRF_FIELD || f.name == "version" || std.text.ends_with(f.name, EMPTY_TEXT_MARKER_SUFFIX) {
         return .Some("form column name `${f.name}` is reserved")
     }
     if f.table != meta.table {

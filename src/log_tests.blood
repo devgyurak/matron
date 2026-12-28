@@ -40,7 +40,7 @@ priv fn log_item_row() -> DbRow needs { sql.Db } {
 
 priv fn setup_log_items() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE log_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, note TEXT)")?
-    let _ = sql.migrate(migrations())?
+    let _ = sql.migrate(migrations(1i64))?
 }
 
 priv fn setup_bad_log() needs { sql.Db } fails { sql.Error } {
@@ -137,8 +137,13 @@ test "given a row, when a delete commits, then the row is gone and the log has a
         )?
         let draft = log_draft("delete")
         draft.at = 3000i64
+        let row = match sql_detail_row("log_items", ["id", "name", "note"], "id", DbValue.Int(7i64)) {
+            .Ok(.Some(r)) => r,
+            _ => DbRow { vals: [] },
+        }
+        let version = row_version_token(LOG_VERSION_KEY, "log_items", "7", ["id", "name", "note"], row)
         // When
-        let result = sql_write_delete("log_items", "id", DbValue.Int(7i64), draft)
+        let result = sql_write_delete("log_items", ["id", "name", "note"], "id", DbValue.Int(7i64), LOG_VERSION_KEY, version, draft)
         let entries = log_entries()?
         let count: i64 = sql.scalar("SELECT COUNT(*) FROM log_items", [])?
         // Then
@@ -204,8 +209,10 @@ test "given a failing log, when delete fails, then the row remains" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_bad_log()?
         sql.exec("INSERT INTO log_items (id, name, note) VALUES (1, 'Still Here', 'n')", [])?
+        let row = log_item_row()
+        let version = row_version_token(LOG_VERSION_KEY, "log_items", "1", ["id", "name", "note"], row)
         // When
-        let result = sql_write_delete("log_items", "id", DbValue.Int(1i64), log_draft("delete"))
+        let result = sql_write_delete("log_items", ["id", "name", "note"], "id", DbValue.Int(1i64), LOG_VERSION_KEY, version, log_draft("delete"))
         let count: i64 = sql.scalar("SELECT COUNT(*) FROM log_items", [])?
         // Then
         assert result is .Err(.Constraint)

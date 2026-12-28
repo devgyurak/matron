@@ -54,6 +54,9 @@ priv fn form_allowed_keys(fields: Vec<FormField>, for_update: bool) -> Vec<str> 
     }
     for i in 0u64..fields.len() {
         keys.push(fields[i].name.clone())
+        if fields[i].input is .OptStr {
+            keys.push(empty_text_marker_name(fields[i].name))
+        }
     }
     keys
 }
@@ -100,8 +103,13 @@ priv fn validate_form(
     for i in 0u64..fields.len() {
         let f = fields[i]
         let (present, raw) = raw_field(pairs, f.name)
+        let marker: bool = if f.input is .OptStr {
+            raw_field(pairs, empty_text_marker_name(f.name)).0
+        } else {
+            false
+        }
         names.push(f.name.clone())
-        match parse_field(f, present, raw) {
+        match parse_field(f, present, raw, marker) {
             .Ok(v) => values.push(v),
             .Err(_) => errors.push((f.name.clone(), "Invalid value")),
         }
@@ -189,9 +197,20 @@ priv fn write_delete_record(
     m: Model,
     who: Principal,
     pk_val: DbValue,
+    version_token: str,
     now_ns: i64,
+    scope_key: str,
 ) -> Result<WriteResult, WriteFailure> needs { sql.Db } {
     let .Some(pk_name) = m.meta.pk else { return .Err(WriteFailure.Database) }
+    let all_cols = model_columns_csv(m)
     let draft: ChangeLogDraft = change_draft(who, "delete", m.meta.table, now_ns)
-    sql_write_delete(m.meta.table, pk_name, pk_val, draft)
+    sql_write_delete(
+        m.meta.table,
+        all_cols.view_of(),
+        pk_name,
+        pk_val,
+        scope_key,
+        version_token,
+        draft,
+    )
 }

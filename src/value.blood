@@ -89,6 +89,8 @@ priv fn db_values_equal(a: DbValue, b: DbValue) -> bool {
     match (a, b) {
         (DbValue.Null, DbValue.Null) => true,
         (DbValue.Bool(x), DbValue.Bool(y)) => x == y,
+        (DbValue.Bool(x), DbValue.Int(y)) => (if x { 1i64 } else { 0i64 }) == y,
+        (DbValue.Int(x), DbValue.Bool(y)) => x == (if y { 1i64 } else { 0i64 }),
         (DbValue.Int(x), DbValue.Int(y)) => x == y,
         (DbValue.Real(x), DbValue.Real(y)) => x == y,
         (DbValue.Text(x), DbValue.Text(y)) => x == y,

@@ -105,13 +105,16 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   enabled. CSRF tokens are stateless HMAC-SHA256 values bound to the principal id with a
   two-hour lifetime (`CSRF_TOKEN_TTL_NS`). Login forms bind their token to a short-lived nonce
   cookie instead of a principal.
-- Default form widgets follow the column type: text, number, checkbox, and optional variants.
-  `matron.widget(column, f)` replaces one input with a typed function `fn(str, T) -> html.Html`;
-  a wrong function type is a compile error, like `matron.cell`.
+- Default form widgets follow the column type: `textarea` for text, number inputs, checkboxes,
+  and optional variants. `Option<str>` adds an `empty string` checkbox so an empty string stays
+  distinct from `NULL`, and submitted CRLF newlines normalize to LF. `matron.widget(column, f)`
+  replaces one input with a typed function `fn(str, T) -> html.Html`; a wrong function type is a
+  compile error, like `matron.cell`.
 - A failed validation re-renders the form with `400`, keeps the entered values (escaped) and
   marks the field. Missing required fields and unknown or duplicate form fields are rejected.
-- Row versions are HMAC fingerprints of all table columns, keyed by the CSRF key. An edit form
-  sends its version; a mismatched version returns `409` and never overwrites.
+- Row versions are HMAC fingerprints of all table columns, keyed by the CSRF key. Edit and delete
+  forms send their version; a mismatched version returns `409` and never overwrites or deletes a
+  changed row. Edit and delete screens require both their action and `Read` from `Policy`.
 - Successful create, update and delete return `303`. Unique and foreign-key violations are
   readable `400` responses on create/update; deleting a referenced row is `409`. Database
   failures are `500` without SQL or row values in the page.
@@ -122,25 +125,33 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 
 ## Matron tables and session accounts
 
-- Apps create Matron tables explicitly with `matron.migrations()`. Versions start at
-  `MIGRATION_BASE = 900_000_000` (reserved for Matron) so app migrations do not collide. Matron
-  never creates tables at request time. Missing required tables or columns fail app startup with
-  a `http.RouteConflict.InvalidPattern` reason naming the table.
+- Apps create Matron tables explicitly with `matron.migrations(start_version)`, passing the next
+  free version in the app's own migration sequence. Matron returns three migrations starting at
+  `start_version`; the app owns the numbers, so `sql.migrate` never sees a pending Matron version
+  below an already applied app migration. Matron never creates tables at request time. Missing
+  required tables or columns fail app startup with a `http.RouteConflict.InvalidPattern` reason
+  naming the table.
 - `matron_admin_accounts` stores `username` (primary key), `label`, random `password_salt` and
   `password_hash` (Argon2id, 19 MiB, two iterations, one lane, 32-byte output). `password_hash`
   is compared with `std.crypto.ct_eq`.
 - `matron_admin_sessions` stores only a SHA-256 hash of the random 32-byte session token,
-  username, label and expiry. Login issues a new token, deletes earlier sessions for that
-  username, and sets `matron_session` as `HttpOnly`, `SameSite=Lax`, `Path=/`, with `Secure`
-  unless `Site.session_cookie_secure()` returns false for local HTTP development. Sessions live
-  12 hours; logout deletes the row and clears the cookie; expiry is checked on lookup.
+  username, label, expiry and the account password hash (`credential_hash`). Session lookup joins
+  the current admin account and requires the same password hash, so deleting an account, changing
+  its password hash, or `revoke_admin_sessions(username)` invalidates its sessions. Login issues a
+  new token, deletes earlier sessions for that username, and sets `matron_session` as `HttpOnly`,
+  `SameSite=Lax`, `Path=/`, with `Secure` unless `Site.session_cookie_secure()` returns false for
+  explicit local HTTP development. Sessions live 12 hours; logout deletes the row and clears the
+  cookie; expiry is checked on lookup.
 - Login failures for a missing account and a wrong password do the same Argon2id work and return
-  the same `401` page. Failed attempts are limited per username to five inside a 15-minute
-  window per process. There is no web signup and no default account:
-  `matron.create_admin_account(username, password)` is run from app code or a command.
-- `Identity.Session` exposes `required_tables()` and reports `session_enabled() = true`; apps
-  keep their own `Site.csrf_key()`, and override `Site.session_cookie_secure()` only for an
-  explicit localhost HTTP development setup.
+  the same `401` page. Attempts are reserved before hashing and limited per username to five
+  inside a 15-minute window per process. Expired entries are purged and the bounded map evicts
+  its oldest entry instead of refusing new usernames. There is no web signup and no default
+  account: `matron.create_admin_account(username, password)` is run from app code or a command.
+- `Identity.Session` exposes `required_tables()` and reports `session_enabled() = true`. When
+  `Site.login_url()` is left at its default `/login`, session mode redirects to `LOGIN_PATH`
+  (`/~matron/login`); an app can still set a custom login URL. Apps keep their own
+  `Site.csrf_key()`, and override `Site.session_cookie_secure()` only for an explicit localhost
+  HTTP development setup.
 
 ## Public app surface
 
@@ -154,8 +165,9 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 - `Action` has `Read`, `Create`, `Update`, `Delete`. `Policy.ReadOnly` allows `Read` only;
   `Policy.Full` allows every action. `Identity` has optional session operations with defaults
   that keep phase 1 strategies working: `login`, `logout`, `session_enabled`, `required_tables`.
-- `Identity.Session`, `create_admin_account`, `AccountError`, `SessionTicket`, `migrations()`,
-  `MIGRATION_BASE`, `CHANGE_LOG_TABLE`, `ADMIN_ACCOUNTS_TABLE`, `ADMIN_SESSIONS_TABLE`,
+- `Identity.Session`, `create_admin_account`, `revoke_admin_sessions`, `AccountError`,
+  `SessionTicket`, `migrations(start_version)`, `CHANGE_LOG_TABLE`, `ADMIN_ACCOUNTS_TABLE`,
+  `ADMIN_SESSIONS_TABLE`,
   `CSRF_KEY_MIN_BYTES`, `CSRF_TOKEN_TTL_NS`, `MAX_FORM_BODY_BYTES`, `LOGIN_PATH`, `LOGOUT_PATH`,
   `SESSION_TTL_SECS`, `ARGON_MEM_KIB`, `ARGON_ITERATIONS`, `ARGON_PARALLELISM`,
   `LOGIN_MAX_ATTEMPTS`, `LOGIN_WINDOW_NS`.

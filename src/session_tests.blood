@@ -104,7 +104,7 @@ priv fn session_login(username: str, password: str) -> http.TestRes needs { App 
 }
 
 priv fn session_setup(create_account: bool) needs { sql.Db, std.sys.Random } fails { sql.Error, AccountError } {
-    let _ = sql.migrate(migrations())?
+    let _ = sql.migrate(migrations(1i64))?
     if create_account {
         create_admin_account("alice", "secret-pass")?
     }
@@ -266,7 +266,7 @@ test "given an expired session, when the cookie is presented, then the request r
         let res = session_get_cookie("/", cookie)
         // Then
         assert res.status == 302u16
-        assert res.header("location") == Option<view str>.Some("/login")
+        assert res.header("location") == Option<view str>.Some(LOGIN_PATH)
     }
 }
 
@@ -367,4 +367,74 @@ test "given session login without a CSRF key, when routes compile, then startup 
         // Then
         assert refused
     }
+}
+
+test "given sessions are enabled with the default login URL, when nobody is signed in, then the redirect opens the built-in login" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(false)?
+        // When
+        let res = session_get("/")
+        // Then
+        assert res.status == 302u16
+        assert res.header("location") == Option<view str>.Some(LOGIN_PATH)
+    }
+}
+
+test "given a signed-in session, when its admin account is deleted, then the session stops working" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        let _ = sql.exec("DELETE FROM matron_admin_accounts WHERE username = 'alice'", [])?
+        // When
+        let res = session_get_cookie("/", cookie)
+        // Then
+        assert res.status == 302u16
+    }
+}
+
+test "given a signed-in session, when the account password hash changes, then the session stops working" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        let _ = sql.exec("UPDATE matron_admin_accounts SET password_hash = 'changed' WHERE username = 'alice'", [])?
+        // When
+        let res = session_get_cookie("/", cookie)
+        // Then
+        assert res.status == 302u16
+    }
+}
+
+test "given a signed-in session, when sessions are revoked for the account, then the row is gone and the cookie stops working" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        // When
+        revoke_admin_sessions("alice")?
+        let res = session_get_cookie("/", cookie)
+        // Then
+        assert session_count()? == 0i64
+        assert res.status == 302u16
+    }
+}
+
+test "given a full attempt table, when a new username tries, then an old entry is evicted and is not permanently blocked" {
+    // Given
+    let m = Map.new<str, LoginAttempt>()
+    m.insert("alice", LoginAttempt { count: 5u64, start_ns: 1u64 })
+    m.insert("bob", LoginAttempt { count: 1u64, start_ns: 2u64 })
+    let attempts = std.sync.Mutex.new<Map<str, LoginAttempt>>(m)
+    // When
+    let new_ok = reserve_login_attempt(attempts, "carol", 3u64, 2u64)
+    let alice_ok = reserve_login_attempt(attempts, "alice", 4u64, 2u64)
+    // Then
+    assert new_ok
+    assert alice_ok
+    let _ = std.sync.Mutex.into_inner(attempts)
 }

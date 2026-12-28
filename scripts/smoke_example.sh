@@ -84,8 +84,11 @@ code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/conflict.html" -w '%{http_code}' \
 code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/delete.html" -w '%{http_code}' "$BASE_URL/~matron/products/delete?id=6")"
 [ "$code" = "200" ] || fail "delete confirmation returned $code"
 token="$(csrf "$TMP/delete.html")"
+delver="$(version "$TMP/delete.html")"
+[ -n "$delver" ] || fail "delete confirmation has no version"
 code="$(curl -sS -b "$JAR" -c "$JAR" -o /dev/null -w '%{http_code}' \
   --data-urlencode "csrf_token=$token" \
+  --data-urlencode "version=$delver" \
   "$BASE_URL/~matron/products/delete?id=6")"
 [ "$code" = "303" ] || fail "delete returned $code"
 code="$(curl -sS -b "$JAR" -c "$JAR" -o /dev/null -w '%{http_code}' "$BASE_URL/products/6")"

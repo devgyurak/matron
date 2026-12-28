@@ -34,7 +34,7 @@ PORT=8080 MATRON_SQLITE=/tmp/matron-shop.db \
 ```
 
 Open `http://127.0.0.1:8080/` and sign in at `/~matron/login`. The start creates the Matron
-tables with `matron.migrations()`, creates the first admin account from the environment when
+tables with `matron.migrations(1i64)`, creates the first admin account from the environment when
 there are no accounts, creates `products` if needed and seeds five sample rows.
 
 The same flow is checked by a script that logs in, creates, edits, hits a stale `409`, deletes
@@ -75,10 +75,12 @@ PostgreSQL 17 service and runs `scripts/smoke_example.sh` against both database 
 ### Upgrading a phase 1 database
 
 An existing phase 1 database already has the `products` table. Run the new binary with the
-variables above: startup calls `matron.migrations()` to add `matron_admin_accounts`,
+variables above: startup calls `matron.migrations(1i64)` to add `matron_admin_accounts`,
 `matron_admin_sessions` and `matron_change_log`, then creates the first admin account when the
 accounts table is empty. Existing product rows stay. The old `products` table keeps its own
-schema; a fresh database also adds the `UNIQUE` constraint on `products.name`.
+schema; a fresh database also adds the `UNIQUE` constraint on `products.name`. An app with its
+own `sql.migrate` migrations passes the next free version to `matron.migrations(next_version)`
+instead of `1i64`.
 
 ## Driver capabilities and grants
 

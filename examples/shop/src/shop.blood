@@ -93,7 +93,7 @@ priv layer ShopViews: matron.Views needs { matron.Views } {
 }
 
 priv fn setup_database() needs { sql.Db, std.sys.Random, std.sys.Env } fails { sql.Error, matron.AccountError, ShopSetupError } {
-    let _ = sql.migrate(matron.migrations())?
+    let _ = sql.migrate(matron.migrations(1i64))?
     sql.exec_script(
         "CREATE TABLE IF NOT EXISTS products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, category TEXT NOT NULL, price DOUBLE PRECISION NOT NULL, note TEXT)",
     )?

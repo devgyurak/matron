@@ -81,6 +81,15 @@ pub fn create_admin_account(username: str, password: str) needs { sql.Db, std.sy
     }
 }
 
+/// Delete every active session of one admin account. Call it after changing or removing an account;
+/// a changed password hash or removed account also invalidates sessions on the next request.
+pub fn revoke_admin_sessions(username: str) needs { sql.Db } fails { AuthError } {
+    match sql_session_delete_user(username) {
+        .Ok(_) => {},
+        .Err(_) => fail AuthError { message: "session store unavailable" },
+    }
+}
+
 @derive(Copy)
 priv struct LoginAttempt {
     priv count: u64,
@@ -111,19 +120,7 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
     fn login(username: str, password: str) -> Option<SessionTicket> fails { AuthError } {
         let map_key: str = sha256_hex(username)
         let now_mono: u64 = std.sys.Clock.now()
-        let allowed: bool = attempts.with(|mut m: Map<str, LoginAttempt>| -> bool {
-            match m.get_view(map_key) {
-                .Some(entry) => {
-                    if now_mono >= entry.start_ns && now_mono - entry.start_ns >= LOGIN_WINDOW_NS {
-                        true
-                    } else {
-                        entry.count < LOGIN_MAX_ATTEMPTS
-                    }
-                },
-                .None => m.len() < MAX_LOGIN_TRACKED,
-            }
-        })
-        if !allowed {
+        if !reserve_login_attempt(attempts, map_key, now_mono, MAX_LOGIN_TRACKED) {
             return .None
         }
         let account: Option<AccountRow> = match sql_account_lookup(username) {
@@ -145,14 +142,10 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
         }
         let computed: str = match password_hash_hex(password, salt) {
             .Some(h) => h,
-            .None => {
-                record_login_failure(attempts, map_key, now_mono)
-                return .None
-            },
+            .None => return .None,
         }
         let valid: bool = exists && ct_eq_str(computed, stored_hash)
         if !valid {
-            record_login_failure(attempts, map_key, now_mono)
             return .None
         }
         attempts.with(|mut m: Map<str, LoginAttempt>| -> () {
@@ -169,7 +162,7 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
         } else {
             now_ns + SESSION_TTL_NS
         }
-        match sql_session_create(username, label, token_hash, expires_at) {
+        match sql_session_create(username, label, token_hash, expires_at, stored_hash) {
             .Ok(_) => {},
             .Err(_) => fail AuthError { message: "session store unavailable" },
         }
@@ -202,24 +195,63 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
     }
 }
 
-priv fn record_login_failure(
+priv fn reserve_login_attempt(
     attempts: std.sync.Mutex<Map<str, LoginAttempt>>,
     key: str,
     now_mono: u64,
-) {
-    attempts.with(|mut m: Map<str, LoginAttempt>| -> () {
-        match m.get_view(key) {
+    max_tracked: u64,
+) -> bool {
+    attempts.with(|mut m: Map<str, LoginAttempt>| -> bool {
+        let expired: Vec<str> = []
+        let keys = m.keys_view()
+        for i in 0u64..keys.len() {
+            let k: str = keys[i].clone()
+            match m.get_view(k.clone()) {
+                .Some(entry) => {
+                    if now_mono >= entry.start_ns && now_mono - entry.start_ns >= LOGIN_WINDOW_NS {
+                        expired.push(k)
+                    }
+                },
+                .None => {},
+            }
+        }
+        for i in 0u64..expired.len() {
+            let _ = m.remove(expired[i].clone())
+        }
+        match m.get_view(key.clone()) {
             .Some(entry) => {
-                if now_mono >= entry.start_ns && now_mono - entry.start_ns >= LOGIN_WINDOW_NS {
-                    m.insert(key.clone(), LoginAttempt { count: 1u64, start_ns: now_mono })
-                } else {
-                    m.insert(key.clone(), LoginAttempt { count: entry.count + 1u64, start_ns: entry.start_ns })
+                if entry.count >= LOGIN_MAX_ATTEMPTS {
+                    return false
                 }
+                m.insert(key.clone(), LoginAttempt { count: entry.count + 1u64, start_ns: entry.start_ns })
+                true
             },
             .None => {
-                if m.len() < MAX_LOGIN_TRACKED {
-                    m.insert(key.clone(), LoginAttempt { count: 1u64, start_ns: now_mono })
+                if m.len() >= max_tracked {
+                    let keys2 = m.keys_view()
+                    let victim: str = keys2[0].clone()
+                    let oldest: u64 = match m.get_view(victim.clone()) {
+                        .Some(entry) => entry.start_ns,
+                        .None => std.u64.MAX,
+                    }
+                    let oldest_key: str = victim.clone()
+                    let best_ns: u64 = oldest
+                    for i in 0u64..keys2.len() {
+                        let k: str = keys2[i].clone()
+                        match m.get_view(k.clone()) {
+                            .Some(entry) => {
+                                if entry.start_ns < best_ns {
+                                    best_ns = entry.start_ns
+                                    oldest_key = k.clone()
+                                }
+                            },
+                            .None => {},
+                        }
+                    }
+                    let _ = m.remove(oldest_key)
                 }
+                m.insert(key.clone(), LoginAttempt { count: 1u64, start_ns: now_mono })
+                true
             },
         }
     })
