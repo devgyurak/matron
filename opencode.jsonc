@@ -1,0 +1,10 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Hooks: .opencode/plugins/matron.js. Skills: .agents/skills/. Instructions: AGENTS.md.
+  // Only the two subagents of AGENTS.md start without a question. The last matching rule wins.
+  "permissions": [
+    { "action": "subagent", "resource": "*", "effect": "ask" },
+    { "action": "subagent", "resource": "adversarial-reviewer", "effect": "allow" },
+    { "action": "subagent", "resource": "blood-scout", "effect": "allow" },
+  ],
+}

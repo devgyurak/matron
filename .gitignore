@@ -1,0 +1,17 @@
+.blood/
+.env
+.env.*
+!.env.example
+.netrc
+.pgpass
+*.pem
+*.p12
+*.key
+.DS_Store
+__pycache__/
+
+# A global gitignore may hide .claude/. This repository commits its agent settings.
+!.claude/
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md

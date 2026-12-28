@@ -1,0 +1,78 @@
+# Agentic workflow
+
+Claude Code, Codex and opencode follow the same instructions, the same hook program and the same gate. The structure comes from killerwhale, reduced to what this repository needs.
+
+## Where things are
+
+| Content | Source | Claude Code | Codex | opencode |
+| --- | --- | --- | --- | --- |
+| Instructions | `AGENTS.md` | through `CLAUDE.md` | directly | directly |
+| Skills | `.agents/skills/` | link `.claude/skills` | directly | directly |
+| Rules by path | `.agents/rules/` | edit hook | edit hook | edit hook |
+| Subagents | `.agents/subagents/` | `.claude/agents/` (generated) | `.codex/agents/` (generated) | `.opencode/agents/` (generated) |
+| Hooks | `scripts/agentic/hook.py` | `.claude/settings.json` | `.codex/hooks.json` | `.opencode/plugins/matron.js` |
+| Subagent limits | `scripts/agentic/guard.py` | asks the user | refuses; threads limited in `.codex/config.toml` | `opencode.jsonc` asks the user |
+
+Only the subagent files are generated, because each tool wants its own format. `gen_agents.py` writes them and the gate compares them.
+
+## First use
+
+1. `scripts/setup_blood.sh`. Needs Python 3.11 or later, git, curl, clang, and Node for the tests of the opencode plugin.
+2. `pre-commit install`
+3. Claude Code: accept the trust question for the folder. Codex: trust the project, then review and trust the hooks with `/hooks`; Codex asks again whenever `.codex/hooks.json` changes. opencode: nothing; it loads the plugin by itself.
+
+Without the trust in Codex no hook runs there. The commit hooks and CI still apply.
+
+## Hooks
+
+`hook.py <tool> <event>` reads and writes the JSON format of Claude Code and Codex. The opencode plugin translates.
+
+| Event | What it does |
+| --- | --- |
+| `start` | Records the state of all files, so the gate later knows what this session changed. Says when the compiler or the commit hooks are missing |
+| `guard` | Before a tool runs. Refuses secrets, destructive git commands, deleting the repository, bypassing commit hooks, and edits of generated files; limits subagents |
+| `edit` | After an edit or a shell command that changed files. Delivers the rules for that path once per session, and reports what `blood check` and the source rules find |
+| `stop` | The gate. Runs the groups of `checks.py` whose files this session changed and that have not passed in this state. On failure the agent continues with the output |
+
+The gate gives up after the same failure three times in a row or eight failures in total, and asks the agent to tell the user. When it passes, it reminds once of documents that `docs/doc-map.toml` maps to changed files.
+
+The guard catches accidents. It reads command lines, not what programs do, so it is not a security boundary. A hook that crashes reports itself and lets the tool continue; if the gate crashes, the agent is held once and told to report it.
+
+State is in `.git/agentic/`. Deleting that folder is safe.
+
+## Gate
+
+`python3 scripts/agentic/checks.py` has three groups, which run side by side. The Stop hook, pre-commit and CI all use it.
+
+| Group | Fails when |
+| --- | --- |
+| `static` | A generated subagent differs from its source, a link in a document is broken, text is not in English, a file may hold secrets and is not ignored, or Blood source outside `refusals/` breaks a rule: `raw_trusted`, `sql` or `http` calls outside `src/official/`, test names and parts, `@skip`. This is a text search and can miss unusual code |
+| `blood` | `blood check`, `lint` or `test` fails, fewer tests ran than the files hold, or a file in `refusals/` compiles or is refused for another or an additional reason |
+| `selftest` | The tests of hooks, guard, checks or the opencode plugin fail |
+
+### Tests that need PostgreSQL
+
+They carry `@tag("live_pg")` and the gate leaves them out. None exists yet. Whoever adds the first one also adds a job with a PostgreSQL service to `.github/workflows/ci.yml`.
+
+## Subagents
+
+The main session does the work. A subagent starts without the context, and its report drops details, so it is used only where that separation is the point:
+
+- `adversarial-reviewer`: must not know what the author thinks.
+- `blood-scout`: reads far more than its answer is worth in the main context.
+
+Any other subagent is a question to the user in Claude Code and opencode, and is refused in Codex, whose hooks cannot ask. Without someone to answer, Claude Code (`-p`) refuses too, while `opencode run --auto` approves. `MATRON_ALLOW_SUBAGENTS=1` in the environment of Claude Code or Codex lifts the limit for one session.
+
+## Reviews
+
+`review.py <claude|codex|opencode> [BASE]` commits the working tree to a temporary object, without touching branch, index or files, clones it into a temporary folder, and runs the other CLI there. The reviewer gets the diff range and its instructions, nothing else. Reports are kept in `.git/agentic/reviews/`. Output without a verdict line is a failed review.
+
+| Reviewer | Confinement |
+| --- | --- |
+| `claude` | Read, Grep, Glob and Bash in its own sandbox; only project settings |
+| `codex` | `--sandbox workspace-write` on the copy |
+| `opencode` | The copy only. opencode has no system sandbox, so its commands can reach other files |
+
+`MATRON_REVIEW=1` marks the reviewer process, which switches the Stop hook off there.
+
+The skill `adversarial-review` says when one reviewer is enough.

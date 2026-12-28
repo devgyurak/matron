@@ -1,0 +1,22 @@
+# The same gate as the Stop hook, for commits by people and other tools. Install: pre-commit install
+repos:
+  - repo: local
+    hooks:
+      - id: static
+        name: Generated files, links, English, source rules
+        entry: python3 scripts/agentic/checks.py static
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: blood
+        name: Blood check, lint, tests, refusals
+        entry: python3 scripts/agentic/checks.py blood
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: selftest
+        name: Tests of the hooks and checks
+        entry: python3 scripts/agentic/checks.py selftest
+        language: system
+        pass_filenames: false
+        files: ^(scripts/|\.agents/|\.claude/|\.codex/|\.opencode/|opencode\.jsonc$|(package|workspace)\.blood$)

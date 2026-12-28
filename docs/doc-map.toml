@@ -1,0 +1,9 @@
+# Which document describes which files. The Stop hook reminds once when the files changed but the document did not.
+
+[[map]]
+doc = "docs/architecture.md"
+paths = ["src/**", "examples/**", "package.blood", "workspace.blood"]
+
+[[map]]
+doc = "docs/agentic-workflow.md"
+paths = ["scripts/**", ".agents/subagents/**", ".claude/settings.json", ".codex/*", ".opencode/plugins/**", "opencode.jsonc", ".pre-commit-config.yaml", ".github/workflows/**"]

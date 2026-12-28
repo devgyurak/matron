@@ -1,0 +1,6 @@
+/// `matron`: an admin for any Blood app. See docs/spec.md.
+Package {
+    name: "matron"
+    version: "0.0.0"
+    caps: []
+}
