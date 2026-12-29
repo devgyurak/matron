@@ -45,7 +45,7 @@ priv fn gate_login_external(login: str) -> bool {
     login.starts_with("http://") || login.starts_with("https://")
 }
 
-priv fn gate_external_login_page(login: str) -> http.Response {
+priv fn gate_external_login_page(status: u16, login: str) -> http.Response {
     let body = html"""
 <!doctype html>
 <html lang="en">
@@ -62,7 +62,7 @@ priv fn gate_external_login_page(login: str) -> http.Response {
 </body>
 </html>
 """
-    http_html_response(200u16, body)
+    http_html_response(status, body)
 }
 
 priv fn gate_not_allowed_status(who: Principal, action: Action, table: str) -> Option<http.Response> needs { Policy } {
@@ -387,7 +387,7 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
                     return gate_error_page(401u16, "Sign in required", "The login page is not part of Matron.")
                 }
                 if http_method_name(req) == "POST" && gate_login_external(login) {
-                    return gate_external_login_page(login)
+                    return gate_external_login_page(401u16, login)
                 }
                 return http_redirect_response(login)
             },

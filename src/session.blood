@@ -142,6 +142,17 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
     fn authenticate(username: str, password: str) -> Option<LoginGrant> fails { AuthError } {
         let map_key: str = sha256_hex(username)
         let now_mono: u64 = std.sys.Clock.now()
+        let username_bytes: [u8] = username
+        let mut_has_nul: bool = false
+        for i in 0u64..username_bytes.len() {
+            if username_bytes[i] == 0u8 {
+                mut_has_nul = true
+            }
+        }
+        if mut_has_nul || username.len() > 128u64 {
+            let _ = password_hash_hex(password, DUMMY_SALT)
+            return .None
+        }
         let account: Option<AccountRow> = match sql_account_lookup(username) {
             .Ok(a) => a,
             .Err(_) => fail AuthError { message: "session store unavailable" },

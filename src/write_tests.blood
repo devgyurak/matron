@@ -993,7 +993,7 @@ test "given a numeric integer column, when edit changes only text, then the exac
         let csrf = extract_hidden(html, "csrf_token")
         let version = extract_hidden(html, "version")
         // When
-        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=n&price=9007199254740993&active=1")
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=n&active=1")
         let price: i64 = sql.scalar("SELECT price FROM write_products WHERE id = 1", [])?
         let logs = write_logs()?
         // Then
@@ -1571,5 +1571,46 @@ test "given a custom widget field unchanged and another invalid field, when edit
         // Then
         assert res.status == 400u16
         assert body.contains("data-widget=\"price\"")
+    }
+}
+
+test "given a stored exact f64 with 16 significant digits, when it is changed and restored, then the original value is accepted" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', 3.141592653589793, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let _ = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Old&note=n&price=3&active=1")
+        let form2 = write_get("/~matron/write_products/edit?id=1")
+        let html2 = write_body(form2)
+        let csrf2 = extract_hidden(html2, "csrf_token")
+        let version2 = extract_hidden(html2, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf2}&version=${version2}&name=Old&note=n&price=3.141592653589793&active=1")
+        let price: f64 = sql.scalar("SELECT price FROM write_products WHERE id = 1", [])?
+        // Then
+        assert res.status == 303u16
+        assert price == 3.141592653589793f64
+    }
+}
+
+test "given a read-only stored value, when a client posts a value for it, then the save is refused" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', x'ff00', 1.0, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=typed&price=1&active=1")
+        let kind: str = sql.scalar("SELECT typeof(note) FROM write_products WHERE id = 1", [])?
+        // Then
+        assert res.status == 400u16
+        assert kind == "blob"
     }
 }

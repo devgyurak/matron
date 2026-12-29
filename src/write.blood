@@ -104,10 +104,14 @@ priv fn validate_form(
     for i in 0u64..fields.len() {
         let f = fields[i]
         let has_prev: bool = i < prev.len()
+        let (present, raw) = raw_field(pairs, f.name)
         if has_prev && !form_value_supported(f.input, prev[i].clone()) {
+            if present {
+                names.push(f.name.clone())
+                errors.push((f.name.clone(), "Invalid value"))
+            }
             continue
         }
-        let (present, raw) = raw_field(pairs, f.name)
         let marker: bool = if f.input is .OptStr {
             raw_field(pairs, empty_text_marker_name(f.name)).0
         } else {
@@ -130,6 +134,12 @@ priv fn validate_form(
         if unchanged {
             values.push(prev[i].clone())
         } else {
+            let too_precise: bool = (f.input is .F64 || f.input is .OptF64) && has_prev
+                && prev[i] is DbValue.Text && decimal_significant_digits(raw) > 15u64
+            if too_precise {
+                errors.push((f.name.clone(), "Invalid value"))
+                continue
+            }
             match parse_field(f, present, raw, marker) {
                 .Ok(v) => values.push(v),
                 .Err(_) => errors.push((f.name.clone(), "Invalid value")),

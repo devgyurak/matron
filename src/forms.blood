@@ -295,6 +295,36 @@ priv fn parse_u64_db(raw: str) -> Option<DbValue> {
     }
 }
 
+priv fn decimal_significant_digits(raw: str) -> u64 {
+    let a: str = match decimal_normalize(raw) {
+        .Some(text) => text,
+        .None => return 0u64,
+    }
+    let normalized_bytes: [u8] = a
+    let first_nz: i64 = -1i64
+    let last_nz: i64 = -1i64
+    for i in 0u64..normalized_bytes.len() {
+        let c: u8 = normalized_bytes[i]
+        if c >= '1' && c <= '9' {
+            if first_nz < 0i64 {
+                first_nz = i.to_i64()
+            }
+            last_nz = i.to_i64()
+        }
+    }
+    if first_nz < 0i64 {
+        return 0u64
+    }
+    let count: u64 = 0u64
+    for i in first_nz.to_u64()..last_nz.to_u64() + 1u64 {
+        let c: u8 = normalized_bytes[i]
+        if c >= '0' && c <= '9' {
+            count += 1u64
+        }
+    }
+    count
+}
+
 priv fn f32_text(v: f32) -> str {
     "${v}"
 }
@@ -434,30 +464,6 @@ priv fn parse_f64_db(raw: str) -> Option<DbValue> {
             let a: str = match decimal_normalize(raw) {
                 .Some(text) => text,
                 .None => return .None,
-            }
-            let normalized_bytes: [u8] = a
-            let first_nz: i64 = -1i64
-            let last_nz: i64 = -1i64
-            let mut_digits: u64 = 0u64
-            for i in 0u64..normalized_bytes.len() {
-                let c: u8 = normalized_bytes[i]
-                if c >= '1' && c <= '9' {
-                    if first_nz < 0i64 {
-                        first_nz = i.to_i64()
-                    }
-                    last_nz = i.to_i64()
-                }
-            }
-            if first_nz >= 0i64 {
-                for i in first_nz.to_u64()..last_nz.to_u64() + 1u64 {
-                    let c: u8 = normalized_bytes[i]
-                    if c >= '0' && c <= '9' {
-                        mut_digits += 1u64
-                    }
-                }
-            }
-            if mut_digits > 15u64 {
-                return .None
             }
             let canonical: str = match db_value_text(DbValue.Real(v)) {
                 .Some(text) => text,

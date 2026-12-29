@@ -222,7 +222,7 @@ priv fn screen_logout_post(who: Principal, req: http.Request) -> http.Response n
     }
     let destination: str = gate_login_url()
     let res: http.Response = if gate_login_external(destination) {
-        gate_external_login_page(destination)
+        gate_external_login_page(200u16, destination)
     } else {
         http_see_other(destination)
     }

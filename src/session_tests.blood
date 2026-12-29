@@ -735,3 +735,28 @@ test "given an Identity wrapper that fails for outsiders, when login is posted f
         assert session_count()? == 1i64
     }
 }
+
+test "given an external login URL, when an anonymous POST arrives, then it gets a 401 link page" {
+    // Given
+    provide { SessionExternalSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(false)?
+        // When
+        let res = http.call_req(http.TestReq.post("/"))
+        // Then
+        assert res.status == 401u16
+        assert session_body(res).contains("https://sso.example.test/login")
+    }
+}
+
+test "given a username containing a NUL byte, when login is posted, then it is an ordinary 401 and no session is made" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let (token, nonce) = session_login_form()
+        // When
+        let res = session_post(LOGIN_PATH, nonce, "csrf_token=${token}&username=%00alice&password=secret-pass")
+        // Then
+        assert res.status == 401u16
+        assert session_count()? == 0i64
+    }
+}
