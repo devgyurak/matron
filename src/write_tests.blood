@@ -203,6 +203,27 @@ priv layer WriteAutoSite: Site {
     fn login_url() -> str { "/login" }
 }
 
+@derive(sql.Table)
+@sql.Table(name: "write_codes")
+priv struct WriteCode {
+    @sql.Table(pk: true) priv code: str,
+    priv name: str,
+}
+
+priv layer WriteCodeSite: Site {
+    fn models() -> Vec<Model> {
+        let c = WriteCode.c()
+        [
+            matron.model<WriteCode>(.{
+                list: [matron.col(c.code), matron.col(c.name)],
+                form: [matron.input(c.code), matron.input(c.name)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
 priv fn write_setup() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL)")?
     sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
@@ -1078,5 +1099,71 @@ test "given a form without the primary key, when create is posted, then the data
         assert entries.len() == 1u64
         assert entries[0].row_key == "1"
         assert entries[0].columns == "name"
+    }
+}
+
+test "given a custom numeric widget on stored decimal text, when only the name changes, then the exact stored text stays" {
+    // Given
+    provide { WriteWidgetSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price TEXT NOT NULL, active BOOLEAN NOT NULL)")?
+        sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', '12345678901234567.89', 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let shown_price = extract_hidden(html, "price")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=n&price=${shown_price}&active=1")
+        let price: str = sql.scalar("SELECT price FROM write_products WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert res.status == 303u16
+        assert price == "12345678901234567.89"
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+test "given a stored boolean integer other than zero or one, when only the name changes, then the stored integer stays" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', 1.0, 5)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=n&price=1&active=1")
+        let active: i64 = sql.scalar("SELECT active FROM write_products WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert res.status == 303u16
+        assert active == 5i64
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+test "given a case insensitive text primary key, when delete uses different case, then the log keeps the stored key" {
+    // Given
+    provide { WriteCodeSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_codes (code TEXT PRIMARY KEY COLLATE NOCASE, name TEXT NOT NULL)")?
+        sql.exec("INSERT INTO write_codes (code, name) VALUES ('abc', 'Stored')", [])?
+        let confirm = write_get("/~matron/write_codes/delete?id=ABC")
+        let html = write_body(confirm)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_codes/delete?id=ABC", "csrf_token=${csrf}&version=${version}")
+        let logs = write_logs()?
+        // Then
+        assert confirm.status == 200u16
+        assert res.status == 303u16
+        assert logs.len() == 1u64
+        assert logs[0].row_key == "abc"
     }
 }

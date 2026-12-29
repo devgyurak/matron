@@ -330,13 +330,19 @@ priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Res
     let .Some(pk_name) = m.meta.pk else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
-    let canonical_id: str = db_value_text(pk_val.clone()) ?? raw_id.clone()
     let row: Option<DbRow> = match sql_detail_row(m.meta.table, all_cols.view_of(), pk_name, pk_val) {
         .Ok(r) => r,
         .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
     }
     let .Some(found) = row else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let canonical_id: str = match model_column_index(m, pk_name) {
+        .Some(pk_idx) => match db_value_text(found.vals[pk_idx].clone()) {
+            .Some(text) => text,
+            .None => raw_id.clone(),
+        },
+        .None => raw_id.clone(),
     }
     let revision: i64 = match sql_read_row_revision(m.meta.table, canonical_id) {
         .Ok(r) => r,
@@ -475,13 +481,19 @@ priv fn screen_delete_get(m: Model, req: http.Request, who: Principal) -> http.R
         .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
     }
     let all_cols = model_columns_csv(m)
-    let canonical_id: str = db_value_text(pk_val.clone()) ?? raw_id.clone()
     let row: Option<DbRow> = match sql_detail_row(m.meta.table, all_cols.view_of(), pk_name, pk_val) {
         .Ok(r) => r,
         .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
     }
     let .Some(found) = row else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let canonical_id: str = match model_column_index(m, pk_name) {
+        .Some(pk_idx) => match db_value_text(found.vals[pk_idx].clone()) {
+            .Some(text) => text,
+            .None => raw_id.clone(),
+        },
+        .None => raw_id.clone(),
     }
     let revision: i64 = match sql_read_row_revision(m.meta.table, canonical_id) {
         .Ok(r) => r,

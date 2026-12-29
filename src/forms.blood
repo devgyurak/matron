@@ -446,9 +446,22 @@ priv fn form_raw_unchanged(kind: InputType, move prev: DbValue, raw: str, empty_
             _ => false,
         },
         .Bool | .OptBool => false,
-        .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 | .F32 | .F64
-        | .OptI8 | .OptI16 | .OptI32 | .OptI64 | .OptU8 | .OptU16 | .OptU32 | .OptU64
-        | .OptF32 | .OptF64 => match db_value_text(prev) {
+        .F32 | .OptF32 => match FromDb.from_db<f32>(prev.clone()) {
+            .Some(before) => match parse_f32_db(raw) {
+                .Some(DbValue.Real(after)) => before.to_f64() == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .F64 | .OptF64 => match FromDb.from_db<f64>(prev.clone()) {
+            .Some(before) => match parse_f64_db(raw) {
+                .Some(DbValue.Real(after)) => before == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64
+        | .OptI8 | .OptI16 | .OptI32 | .OptI64 | .OptU8 | .OptU16 | .OptU32 | .OptU64 => match db_value_text(prev.clone()) {
             .Some(text) => raw == text,
             .None => false,
         },

@@ -11,6 +11,15 @@ priv fn sql_col_name<T>(c: sql.Col<T>) -> str {
     c.name()
 }
 
+priv fn row_pk_text(cols: [str], pk_col: str, row: DbRow) -> Option<str> {
+    for i in 0u64..cols.len() {
+        if cols[i] == pk_col && i < row.vals.len() {
+            return db_value_text(row.vals[i].clone())
+        }
+    }
+    .None
+}
+
 /// Runtime table metadata of a `sql.Table` struct.
 priv fn sql_table_meta<T: sql.Table>() -> TableMeta {
     let defs: Vec<sql.ColumnDef> = T.column_defs()
@@ -509,10 +518,6 @@ priv fn sql_write_update(
     expected_version: str,
     draft: ChangeLogDraft,
 ) -> Result<WriteResult, WriteFailure> needs { sql.Db } {
-    let pk_text: str = match db_value_text(pk_val.clone()) {
-        .Some(text) => text,
-        .None => return .Err(WriteFailure.Database),
-    }
     let sel = sql.begin(4u64, 120u64)
     sel.lit("SELECT ")
     for i in 0u64..all_cols.len() {
@@ -543,11 +548,15 @@ priv fn sql_write_update(
             if rows.len() > 1u64 {
                 fail WriteFailure.Conflict
             }
-            let revision = tx_row_revision(tx, table, pk_text.clone())?
+            let stored_key: str = match row_pk_text(all_cols, pk_col, rows[0].clone()) {
+                .Some(text) => text,
+                .None => fail WriteFailure.Database,
+            }
+            let revision = tx_row_revision(tx, table, stored_key)?
             let current: str = row_version_token(
                 version_key,
                 table,
-                pk_text.clone(),
+                stored_key,
                 revision,
                 all_cols,
                 rows[0].clone(),
@@ -580,7 +589,7 @@ priv fn sql_write_update(
                 }
             }
             if set_cols.len() == 0u64 {
-                return WriteResult { row_key: pk_text, changed: "" }
+                return WriteResult { row_key: stored_key, changed: "" }
             }
             let up = sql.begin(8u64 + set_cols.len() * 2u64, 120u64)
             up.lit("UPDATE ")
@@ -605,13 +614,13 @@ priv fn sql_write_update(
             if affected != 1i64 {
                 fail WriteFailure.Database
             }
-            let _ = tx_bump_row_revision(tx, table, pk_text.clone(), revision)?
-            let log_q = build_log_insert(draft, pk_text.clone(), changed)
+            let _ = tx_bump_row_revision(tx, table, stored_key, revision)?
+            let log_q = build_log_insert(draft, stored_key, changed)
             let logged = sql.Tx.exec(tx, log_q)?
             if logged != 1i64 {
                 fail WriteFailure.Database
             }
-            WriteResult { row_key: pk_text, changed }
+            WriteResult { row_key: stored_key, changed }
         })?
     } catch {
         WriteFailure.Unique => return .Err(WriteFailure.Unique),
@@ -646,10 +655,6 @@ priv fn sql_write_delete(
     expected_version: str,
     draft: ChangeLogDraft,
 ) -> Result<WriteResult, WriteFailure> needs { sql.Db } {
-    let pk_text: str = match db_value_text(pk_val.clone()) {
-        .Some(text) => text,
-        .None => return .Err(WriteFailure.Database),
-    }
     let sel = sql.begin(4u64, 120u64)
     sel.lit("SELECT ")
     for i in 0u64..all_cols.len() {
@@ -688,11 +693,15 @@ priv fn sql_write_delete(
             if rows.len() > 1u64 {
                 fail WriteFailure.Conflict
             }
-            let revision = tx_row_revision(tx, table, pk_text.clone())?
+            let stored_key: str = match row_pk_text(all_cols, pk_col, rows[0].clone()) {
+                .Some(text) => text,
+                .None => fail WriteFailure.Database,
+            }
+            let revision = tx_row_revision(tx, table, stored_key)?
             let current: str = row_version_token(
                 version_key,
                 table,
-                pk_text.clone(),
+                stored_key,
                 revision,
                 all_cols,
                 rows[0].clone(),
@@ -704,13 +713,13 @@ priv fn sql_write_delete(
             if affected != 1i64 {
                 fail WriteFailure.Database
             }
-            let _ = tx_bump_row_revision(tx, table, pk_text.clone(), revision)?
-            let log_q = build_log_insert(draft, pk_text.clone(), "")
+            let _ = tx_bump_row_revision(tx, table, stored_key, revision)?
+            let log_q = build_log_insert(draft, stored_key, "")
             let logged = sql.Tx.exec(tx, log_q)?
             if logged != 1i64 {
                 fail WriteFailure.Database
             }
-            WriteResult { row_key: pk_text, changed: "" }
+            WriteResult { row_key: stored_key, changed: "" }
         })?
     } catch {
         WriteFailure.Unique => return .Err(WriteFailure.Unique),

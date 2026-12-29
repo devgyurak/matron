@@ -117,14 +117,17 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 - A failed validation re-renders the form with `400`, keeps the entered values (escaped) and
   marks the field. Missing required fields and unknown or duplicate form fields are rejected.
 - Row versions are HMAC fingerprints of all columns of the registered `sql.Table` struct plus a
-  per-row `matron_row_versions` counter, keyed by the CSRF key. Matron bumps that counter in the
-  same transaction on every create, update and delete, so a stale delete form conflicts even when
-  a row with the same key and values was recreated. Edit and delete forms send their version; a
-  mismatched version returns `409` and never overwrites or deletes a changed row. Every data
-  statement and audit insert must affect exactly one row, otherwise the transaction rolls back.
-  Edit and delete screens require both their action and `Read` from `Policy`. An edit whose
-  submitted text is identical to the rendered stored value keeps the exact stored value, so
-  unrelated saves do not rewrite numeric or CRLF data or log that column.
+  per-row `matron_row_versions` counter, keyed by the CSRF key. The key text comes from the stored
+  row read inside the transaction, not the request spelling, so case-insensitive or collated
+  keys log and version the stored key. Matron bumps that counter in the same transaction on every
+  create, update and delete, so a stale delete form conflicts even when a row with the same key
+  and values was recreated. Edit and delete forms send their version; a mismatched version
+  returns `409` and never overwrites or deletes a changed row. Every data statement and audit
+  insert must affect exactly one row, otherwise the transaction rolls back. Edit and delete
+  screens require both their action and `Read` from `Policy`. An edit whose submitted text is
+  identical to the rendered stored value, or parses to the same typed value a custom numeric
+  widget was given, keeps the exact stored value, so unrelated saves do not rewrite numeric,
+  boolean or CRLF data or log that column.
 - Successful create, update and delete return `303`. Unique and foreign-key violations are
   readable `400` responses on create/update; deleting a referenced row is `409`. Database
   failures are `500` without SQL or row values in the page.
@@ -156,9 +159,10 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   cookie; expiry is checked on lookup.
 - Login failures for a missing account and a wrong password do the same Argon2id work and return
   the same `401` page. Attempts are reserved before hashing and limited per username to five
-  inside a 15-minute window per process. Expired entries are purged and the bounded map evicts
-  the entry with the fewest attempts (newest among ties), so a flood of new usernames does not
-  reset an account that is already blocked. Credential verification (`Identity.authenticate`) is
+  inside a 15-minute window per process. Expired entries are purged; when the bounded map is full
+  of live entries, new usernames are refused until entries expire instead of evicting a live
+  entry, so a flood of unknown usernames cannot reset a blocked account. Credential verification
+  (`Identity.authenticate`) is
   separate from session creation (`Identity.open_session`); after verification, login asks
   `Policy.allows(who, Read, "")` and creates no session when the policy denies (`403`) or fails
   (`503`). Logout asks the same policy decision before deleting the token. There is no web signup
@@ -185,7 +189,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   that keep phase 1 strategies working: `authenticate`, `open_session`, `logout`,
   `session_enabled`, `required_tables`.
 - `Identity.Session`, `create_admin_account`, `revoke_admin_sessions`, `AccountError`,
-  `SessionTicket`, `migrations(start_version)`, `CHANGE_LOG_TABLE`, `ADMIN_ACCOUNTS_TABLE`,
+  `SessionTicket { token, principal }` (public fields so app-written session strategies can
+  return a ticket), `migrations(start_version)`, `CHANGE_LOG_TABLE`, `ADMIN_ACCOUNTS_TABLE`,
   `ADMIN_SESSIONS_TABLE`, `ROW_VERSIONS_TABLE`,
   `CSRF_KEY_MIN_BYTES`, `CSRF_TOKEN_TTL_NS`, `MAX_FORM_BODY_BYTES`, `LOGIN_PATH`, `LOGOUT_PATH`,
   `SESSION_TTL_SECS`, `ARGON_MEM_KIB`, `ARGON_ITERATIONS`, `ARGON_PARALLELISM`,

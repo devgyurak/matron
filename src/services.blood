@@ -25,8 +25,8 @@ pub enum Action {
 
 /// A newly created session ticket returned by a session-capable identity strategy.
 pub struct SessionTicket {
-    priv token: str,
-    priv principal: Principal,
+    pub token: str,
+    pub principal: Principal,
 }
 
 /// Who is asking. Every request starts here.

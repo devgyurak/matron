@@ -39,6 +39,13 @@ code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/list.html" -w '%{http_code}' "$BAS
 grep -q 'Green Teapot' "$TMP/list.html" || fail "list is missing the seeded product"
 grep -q 'Sign out' "$TMP/list.html" || fail "list has no sign-out form"
 
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/search.html" -w '%{http_code}' "$BASE_URL/products?q=Tea&page=1")"
+[ "$code" = "200" ] || fail "search returned $code"
+grep -q 'Tea Infuser' "$TMP/search.html" || fail "search did not find Tea Infuser"
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/page2.html" -w '%{http_code}' "$BASE_URL/products?page=2")"
+[ "$code" = "200" ] || fail "second page returned $code"
+grep -q 'Desk Lamp' "$TMP/page2.html" || fail "second page did not show Desk Lamp"
+
 code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/new.html" -w '%{http_code}' "$BASE_URL/~matron/products/new")"
 [ "$code" = "200" ] || fail "new form returned $code"
 token="$(csrf "$TMP/new.html")"
