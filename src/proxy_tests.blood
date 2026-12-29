@@ -13,6 +13,12 @@ priv struct ProxyItem {
     priv name: str,
 }
 
+priv layer ProxyNoForwardIdentity: Identity needs { Identity } {
+    fn identify(req: http.Request) -> Option<Principal> fails { AuthError } {
+        Identity.identify(req)?
+    }
+}
+
 priv layer ProxySite: Site {
     fn models() -> Vec<Model> {
         let p = ProxyItem.c()
@@ -480,5 +486,26 @@ test "given a roles claim with non-string or empty entries, when requested, then
         // Then
         assert r1.status == 503u16
         assert r2.status == 503u16
+    }
+}
+
+test "given an Identity wrapper without forwarding and an invalid proxy config, when a request arrives, then identify fails closed" {
+    // Given
+    let cfg = ProxyConfig {
+        algorithm: .Hs256,
+        key: "short-secret",
+        issuer: PROXY_TEST_ISSUER,
+        audience: PROXY_TEST_AUDIENCE,
+    }
+    provide { ProxySite, Identity.ProxyHeader(cfg), ProxyNoForwardIdentity, Policy.Full, ProxyPages, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        proxy_setup()?
+        let now = proxy_now_secs()
+        let token = proxy_hs_token(PROXY_TEST_HEADER, proxy_payload(PROXY_TEST_ISSUER, "\"${PROXY_TEST_AUDIENCE}\"", now + 300i64, "alice", "Alice"), "short-secret")
+        // When
+        let with_token = proxy_get("/proxy_items", "x-matron-proxy-token", token)
+        let without_token = write_get("/proxy_items")
+        // Then
+        assert with_token.status == 503u16
+        assert without_token.status == 503u16
     }
 }

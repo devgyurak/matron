@@ -341,6 +341,13 @@ priv fn shop_account_exists(username: str) -> bool needs { sql.Db } fails { sql.
 
 priv fn setup_database() needs { sql.Db, std.sys.Random, std.sys.Env } fails { sql.Error, matron.AccountError, ShopSetupError } {
     let _ = sql.migrate(matron.migrations(1i64))?
+    let roles_existed: bool = try {
+        let _: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles", [])?
+        true
+    } catch {
+        sql.Error.NotFound | sql.Error.Syntax { .. } => false,
+        e => fail e,
+    }
     let _ = sql.migrate(matron.role_migrations(5i64))?
     let _ = sql.migrate([matron.role_fk_migration(6i64)])?
     sql.exec_script(
@@ -394,6 +401,7 @@ priv fn setup_database() needs { sql.Db, std.sys.Random, std.sys.Env } fails { s
     let accounts: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_accounts", [])?
     let admin_user: str = shop_env("MATRON_ADMIN_USER")
     let admin_pass: str = shop_env("MATRON_ADMIN_PASSWORD")
+    let admin_created: bool = accounts == 0i64
     if accounts == 0i64 {
         if admin_user.len() == 0u64 || admin_pass.len() == 0u64 {
             fail ShopSetupError {
@@ -402,10 +410,9 @@ priv fn setup_database() needs { sql.Db, std.sys.Random, std.sys.Env } fails { s
         }
         matron.create_admin_account(admin_user, admin_pass)?
     }
-    let role_count: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles", [])?
-    if admin_user.len() > 0u64 && shop_account_exists(admin_user.clone())? {
+    if admin_created || (!roles_existed && admin_user.len() > 0u64 && shop_account_exists(admin_user.clone())?) {
         matron.assign_admin_role(admin_user, "admin")?
-    } else if role_count == 0i64 {
+    } else if !roles_existed {
         fail ShopSetupError {
             message: "set MATRON_ADMIN_USER to an existing account to assign the first admin role",
         }
@@ -418,10 +425,13 @@ priv fn setup_database() needs { sql.Db, std.sys.Random, std.sys.Env } fails { s
                 message: "set both MATRON_CLERK_USER and MATRON_CLERK_PASSWORD",
             }
         }
-        if !shop_account_exists(clerk_user.clone())? {
+        let clerk_existed: bool = shop_account_exists(clerk_user.clone())?
+        if !clerk_existed {
             matron.create_admin_account(clerk_user, clerk_pass)?
         }
-        matron.assign_admin_role(clerk_user, "east")?
+        if !clerk_existed || !roles_existed {
+            matron.assign_admin_role(clerk_user, "east")?
+        }
     }
     let key: str = shop_env("MATRON_CSRF_KEY")
     if key.len() < matron.CSRF_KEY_MIN_BYTES {

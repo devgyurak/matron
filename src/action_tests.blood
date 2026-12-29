@@ -33,6 +33,24 @@ impl sql.Table for ActionNoPk {
     fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
 }
 
+@derive(Copy)
+priv struct ActionBlobPk {}
+
+impl sql.Table for ActionBlobPk {
+    fn table_name() -> str { "action_blob_pk" }
+    fn pk_column() -> str { "key" }
+    fn table() -> sql.Query { sql.frag("action_blob_pk") }
+    fn cols() -> sql.Query { sql.frag("key, label") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("key, label") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "key", sql_type: "BLOB", nullable: false, primary_key: true, unique: true, default_expr: .None },
+            sql.ColumnDef { name: "label", sql_type: "TEXT", nullable: false, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
 priv layer ActionSite: Site {
     fn models() -> Vec<Model> {
         let a = ActionItem.c()
@@ -528,18 +546,25 @@ test "given invalid action registrations, when models validate, then each reason
         list: [matron.col(no_pk_col)],
         actions: [matron.action(no_pk_col, "archive", "Archive")],
     })
+    let blob_key = sql.internal.derive_col<Vec<u8>>("action_blob_pk", "key")
+    let blob_pk = matron.model<ActionBlobPk>(.{
+        list: [matron.col(blob_key)],
+        actions: [matron.action(blob_key, "archive", "Archive")],
+    })
     // When
     let e1 = validate_models([wrong_table])
     let e2 = validate_models([non_pk])
     let e3 = validate_models([bad_name])
     let e4 = validate_models([duplicate])
     let e5 = validate_models([no_pk])
+    let e6 = validate_models([blob_pk])
     // Then
     assert e1 is .Some { .. }
     assert e2 is .Some { .. }
     assert e3 is .Some { .. }
     assert e4 is .Some { .. }
     assert e5 is .Some { .. }
+    assert e6 is .Some { .. }
     match e1 {
         .Some(msg) => assert msg.contains("belongs to table"),
         .None => assert false,
@@ -558,6 +583,10 @@ test "given invalid action registrations, when models validate, then each reason
     }
     match e5 {
         .Some(msg) => assert msg.contains("needs a primary key"),
+        .None => assert false,
+    }
+    match e6 {
+        .Some(msg) => assert msg.contains("text or numeric primary key"),
         .None => assert false,
     }
 }

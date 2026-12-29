@@ -249,6 +249,11 @@ priv fn proxy_verify(cfg: ProxyConfig, token: str) -> Option<Principal> needs { 
 /// expired, wrong-issuer, wrong-audience or wrongly signed header raises `AuthError`.
 pub layer Identity.ProxyHeader(move config: ProxyConfig): Identity needs { std.sys.Clock } {
     fn identify(req: http.Request) -> Option<Principal> fails { AuthError } {
+        if proxy_config_valid(config.clone()) is .Some {
+            // Even if a wrapping Identity layer omits `..` and never calls validate(), an invalid
+            // configuration must fail closed instead of verifying with an empty or short key.
+            fail AuthError { message: "proxy identity configuration is invalid" }
+        }
         let token: str = match http_unique_header(req, config.header.clone()) {
             HeaderLookup.Absent => return .None,
             HeaderLookup.Duplicate => fail AuthError { message: "proxy token rejected" },

@@ -48,8 +48,9 @@ PORT=8080 MATRON_SQLITE=/tmp/matron-shop.db \
 Open `http://127.0.0.1:8080/` and sign in at `/~matron/login`. The start creates the Matron
 tables with `matron.migrations(1i64)`, `matron.role_migrations(5i64)` and
 `matron.role_fk_migration(6i64)`, creates the first admin account and optional clerk account from
-the environment, assigns their `admin` and `east` roles, creates the shop tables if needed and
-seeds five products, 60 warehouses, three tickets and related demo rows on a fresh database. The
+the environment, assigns their `admin` and `east` roles (only when an account is first created or the role table is
+first created, so operator revocations persist across restarts), creates the shop tables if needed
+and seeds five products, 60 warehouses, three tickets and related demo rows on a fresh database. The
 admin sees all three tickets, the Branch summary page and the Escalate action; the clerk sees only
 `East Open`, can edit that row but has no New/Delete/action/page buttons and receives `404`/`403`
 for hidden rows, the page and the action.

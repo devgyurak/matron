@@ -342,6 +342,9 @@ Every query that reads or writes an application table is listed here. Phase 4 ap
 | Delete token fallback | `delete_token_for_impact` | Root row when the impact snapshot cannot map model columns | `sql_tx_select_where` |
 | Delete execution | `delete_impact_run` | Delete the root row by primary key | `sql_tx_delete_where` |
 | Delete verification | `delete_impact_run` | Confirm cascaded rows are gone and updated rows changed | `sql_tx_select_where` |
+| Detail action buttons | `detail_pk_in_action_scope` | Test one row against the Update/Delete scope before rendering a button | `sql_detail_row` |
+| Custom action confirmation | `screen_action_get` | One row and its revision under the Update scope | `sql_detail_row_revision` |
+| Custom action execution | `sql_action_transaction` | Lock/read target under Update scope, verify existence/scope after handler | `sql_action_transaction` |
 
 Schema and catalog reads (`sql_table_exists`, `sql_table_has_columns` and the catalog loaders in
 `src/relations.blood`) read metadata, not application rows. `matron_*` tables are Matron internals
@@ -370,8 +373,8 @@ casts plus the catalog column collation, and the derived row is aliased with the
 The preview blocks when that result would leave scope. SQLite affinity follows `INT`, `TEXT`,
 `BLOB`/none, `REAL` and `NUMERIC` rules, including `NUMERIC` conversion for non-standard declared
 types such as `UUID` or `DATE`, integers stored from text defaults and exact-integer REAL values.
-A child table with generated columns is left unresolved for these updates instead of assuming the
-original generated values remain.
+A child table with generated columns is left unresolved for these updates when its Update scope
+has a condition instead of assuming the original generated values remain.
 
 ## Custom actions
 
@@ -383,7 +386,7 @@ actions are `404` after policy, denied actions are `403`. The confirmation `GET`
 layout and page menu, shows the row using the list columns, a CSRF token and row version. The
 `POST` checks CSRF before reading other fields, then runs one Matron transaction: schema/scope row
 lookup with `FOR UPDATE` on PostgreSQL, version check (`409` on change), `Actions.run` on the row
-key, a post-handler check that the target row still exists and remains inside the Read scope,
+key, a post-handler check that the target row still exists and remains inside the Update scope,
 revision bump, and change-log insert with action `action:<name>` and empty columns. `Actions` is a
 service whose default layer refuses; an app supplies a wrapping layer
 (`needs { sql.Db, matron.Actions }`, `..`) that receives `mut tx: sql.Tx` and performs its writes
@@ -395,8 +398,10 @@ and the target row's Update scope before and after the handler, but it cannot re
 SQL inside `Actions.run`. Any other rows or tables a handler reads or writes are outside Matron's
 row-scope enforcement unless the handler applies `Policy.scope` and `Policy.allows` itself.
 Custom actions use the Update row scope (which already includes the Read scope) and require
-`allows_action`; models with actions require the CSRF key and change-log/version tables at startup
-even without form columns.
+`allows_action`; under `Policy.ByRole` this also requires an Update rule granting the row (and an
+Update rule in `ByRole` also allows edit forms where the model has a form), so `allows_action`
+alone does not open an action without Update scope. Models with actions require the CSRF key and
+change-log/version tables at startup even without form columns.
 `Policy.Full` allows actions and `Policy.ReadOnly`/the default deny them.
 
 ## Custom pages
@@ -568,7 +573,9 @@ key.
   `--matron-content-max`. Only area names and these variables are public; the internal HTML
   structure may change.
 - `Identity` and `Policy` are app-provided services; `Policy.ReadOnly` is built in. No default
-  `Identity` or `Policy` provider exists. `matron.App` needs `sql.Db`, `std.sys.Clock` and
+  `Identity` or `Policy` provider exists. A wrapping `Identity` layer must end with `..` so
+  `validate` and session hooks delegate; `Identity.ProxyHeader` also validates its key and header
+  on every request so an omitted forwarding does not verify with an empty key. `matron.App` needs `sql.Db`, `std.sys.Clock` and
   `std.sys.Random` (usually provided together with `std.sys.Host`).
 
 ## Official calls

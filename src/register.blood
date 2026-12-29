@@ -209,6 +209,9 @@ priv fn action_error(meta: TableMeta, a: ModelAction) -> Option<str> {
     }
     for i in 0u64..meta.columns.len() {
         if meta.columns[i].name == a.column {
+            if meta.columns[i].sql_type.contains("BLOB") || meta.columns[i].sql_type.contains("BYTEA") {
+                return .Some("model `${meta.table}` needs a text or numeric primary key for actions")
+            }
             return .None
         }
     }
