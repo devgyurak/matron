@@ -1,0 +1,15 @@
+/// Enum choices registered on a misspelt column: unknown_field.
+/// expect: statuss
+namespace matron.refusals
+
+@derive(sql.Table)
+@sql.Table(name: "refusal_choice_items")
+priv struct RefusalChoiceItem {
+    priv id: i64,
+    priv status: str,
+}
+
+priv fn bad() -> matron.FormField {
+    let i = RefusalChoiceItem.c()
+    matron.choices(i.statuss, [matron.choice("draft", "Draft")])
+}

@@ -66,7 +66,7 @@ priv fn render_form_controls(
     let items: Vec<html.Html> = []
     for i in 0u64..fields.len() {
         let f = fields[i]
-        let unsupported: bool = i < prev_values.len() && !form_value_supported(f.input, prev_values[i].clone())
+        let unsupported: bool = i < prev_values.len() && !form_field_value_supported(f.clone(), prev_values[i].clone())
         let widget: html.Html = if unsupported {
             render_readonly_value(prev_values[i].clone())
         } else if use_initial {
@@ -145,7 +145,7 @@ $controls
 priv fn form_initial_values(fields: Vec<FormField>) -> Vec<DbValue> {
     let vals: Vec<DbValue> = Vec.with_capacity<DbValue>(fields.len())
     for i in 0u64..fields.len() {
-        vals.push(default_db_value(fields[i].input))
+        vals.push(field_default_value(fields[i].clone()))
     }
     vals
 }

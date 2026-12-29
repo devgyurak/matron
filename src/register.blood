@@ -102,6 +102,32 @@ priv fn first_column_error(meta: TableMeta, cols: Vec<Column>, start: Option<str
     found
 }
 
+priv fn choice_field_error(f: FormField) -> Option<str> {
+    if f.invalid is .Some(msg) {
+        return .Some(msg.clone())
+    }
+    match f.choice.clone() {
+        .None => .None,
+        .Enum(spec) => {
+            if spec.items.len() == 0u64 {
+                return .Some("choices for column `${f.name}` must not be empty")
+            }
+            for i in 0u64..spec.items.len() {
+                if spec.items[i].key.len() == 0u64 {
+                    return .Some("choices for column `${f.name}` must not use an empty value")
+                }
+                for j in 0u64..i {
+                    if spec.items[j].key == spec.items[i].key {
+                        return .Some("choices for column `${f.name}` contain the same value twice")
+                    }
+                }
+            }
+            .None
+        },
+        .ForeignKey(_) => .None,
+    }
+}
+
 priv fn form_field_error(meta: TableMeta, f: FormField) -> Option<str> {
     if f.name == CSRF_FIELD || f.name == "version" || std.text.ends_with(f.name, EMPTY_TEXT_MARKER_SUFFIX) {
         return .Some("form column name `${f.name}` is reserved")
@@ -118,7 +144,7 @@ priv fn form_field_error(meta: TableMeta, f: FormField) -> Option<str> {
     if !seen {
         return .Some("form column `${f.name}` is not a column of table `${meta.table}`")
     }
-    .None
+    choice_field_error(f)
 }
 
 priv fn first_form_error(meta: TableMeta, fields: Vec<FormField>, start: Option<str>) -> Option<str> {

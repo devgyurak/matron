@@ -37,6 +37,34 @@ priv struct TableMeta {
     priv columns: Vec<ColInfo>,
 }
 
+/// One allowed enum choice: form key, database value and display label.
+priv struct ChoiceEntry {
+    priv key: str,
+    priv value: DbValue,
+    priv label: str,
+}
+
+/// Registered enum choices for one form column.
+priv struct EnumChoiceSpec {
+    priv optional: bool,
+    priv items: Vec<ChoiceEntry>,
+}
+
+/// Registered foreign-key choice configuration for one form column.
+priv struct ForeignKeySpec {
+    priv optional: bool,
+    priv target_table: str,
+    priv key_col: str,
+    priv label_col: str,
+}
+
+/// How a form column gets its value.
+priv enum FieldChoice {
+    None,
+    Enum(EnumChoiceSpec),
+    ForeignKey(ForeignKeySpec),
+}
+
 /// Failure of a Matron query. The message is fixed and never contains SQL or values.
 @derive(Copy, Eq, Show)
 priv struct DbFailure {}

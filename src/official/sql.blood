@@ -42,6 +42,14 @@ priv fn sql_table_meta<T: sql.Table>() -> TableMeta {
     }
 }
 
+/// Encode a registered choice value through the official `sql.ToVal` trait.
+priv fn sql_choice_db<T: sql.ToVal>(move v: T) -> Result<DbValue, DbFailure> {
+    match (try sql.ToVal.to_val(v)) {
+        .Ok(val) => .Ok(sql_value_of(val)),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
 priv fn sql_value_of(v: sql.Val) -> DbValue {
     match v {
         sql.Val.Null => DbValue.Null,

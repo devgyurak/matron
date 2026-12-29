@@ -105,7 +105,7 @@ priv fn validate_form(
         let f = fields[i]
         let has_prev: bool = i < prev.len()
         let (present, raw) = raw_field(pairs, f.name)
-        if has_prev && !form_value_supported(f.input, prev[i].clone()) {
+        if has_prev && !form_field_value_supported(f.clone(), prev[i].clone()) {
             if present {
                 names.push(f.name.clone())
                 errors.push((f.name.clone(), "Invalid value"))
@@ -118,9 +118,12 @@ priv fn validate_form(
             false
         }
         names.push(f.name.clone())
-        let requires_present: bool = match f.input {
-            .Bool | .OptBool => false,
-            _ => true,
+        let requires_present: bool = match f.choice.clone() {
+            .Enum(_) | .ForeignKey(_) => true,
+            .None => match f.input {
+                .Bool | .OptBool => false,
+                _ => true,
+            },
         }
         if requires_present && !present {
             errors.push((f.name.clone(), "Invalid value"))
@@ -143,15 +146,29 @@ priv fn validate_form(
         if unchanged {
             values.push(prev[i].clone())
         } else {
-            let too_precise: bool = (f.input is .F64 || f.input is .OptF64)
-                && decimal_significant_digits(raw) > 15u64
-            if too_precise {
-                errors.push((f.name.clone(), "At most 15 significant digits"))
-                continue
-            }
-            match parse_field(f, present, raw, marker) {
-                .Ok(v) => values.push(v),
-                .Err(_) => errors.push((f.name.clone(), "Invalid value")),
+            match f.choice.clone() {
+                .Enum(spec) => match parse_enum_choice(spec, present, raw.clone()) {
+                    .Ok(v) => values.push(v),
+                    .Err(_) => errors.push((f.name.clone(), "Invalid value")),
+                },
+                .ForeignKey(_) => {
+                    match parse_choice_key(f, present, raw.clone()) {
+                        .Ok(v) => values.push(v),
+                        .Err(_) => errors.push((f.name.clone(), "Invalid value")),
+                    }
+                },
+                .None => {
+                    let too_precise: bool = (f.input is .F64 || f.input is .OptF64)
+                        && decimal_significant_digits(raw) > 15u64
+                    if too_precise {
+                        errors.push((f.name.clone(), "At most 15 significant digits"))
+                        continue
+                    }
+                    match parse_field(f, present, raw, marker) {
+                        .Ok(v) => values.push(v),
+                        .Err(_) => errors.push((f.name.clone(), "Invalid value")),
+                    }
+                },
             }
         }
     }

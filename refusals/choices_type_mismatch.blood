@@ -1,0 +1,16 @@
+/// Enum choices whose value type does not match the column: type_mismatch.
+/// expect: expected `str`
+/// expect: found `i64`
+namespace matron.refusals
+
+@derive(sql.Table)
+@sql.Table(name: "refusal_choice_items")
+priv struct RefusalChoiceItem {
+    priv id: i64,
+    priv status: str,
+}
+
+priv fn bad() -> matron.FormField {
+    let i = RefusalChoiceItem.c()
+    matron.choices(i.status, [matron.choice(1i64, "One")])
+}
