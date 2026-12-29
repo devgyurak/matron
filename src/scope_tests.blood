@@ -80,6 +80,60 @@ priv struct ScopeGenCode {
     priv code: str,
 }
 
+@derive(sql.Table)
+@sql.Table(name: "scope_def_parents")
+priv struct ScopeDefParent {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "scope_def_children")
+priv struct ScopeDefChild {
+    priv id: i64,
+    priv parent_id: i64,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "scope_def_code_parents")
+priv struct ScopeDefCodeParent {
+    priv id: i64,
+    priv code: str,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "scope_def_code_children")
+priv struct ScopeDefCodeChild {
+    priv id: i64,
+    priv parent_code: str,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "scope_coll_code_parents")
+priv struct ScopeCollCodeParent {
+    priv id: i64,
+    priv code: str,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "scope_coll_code_children")
+priv struct ScopeCollCodeChild {
+    priv id: i64,
+    priv parent_code: str,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "scope_gen_del_parents")
+priv struct ScopeGenDelParent {
+    priv id: i64,
+    priv name: str,
+}
+
 priv layer ScopeSite: Site {
     fn models() -> Vec<Model> {
         let i = ScopeItem.c()
@@ -133,6 +187,22 @@ priv layer ScopeSite: Site {
                 list: [matron.col(ScopeGenCode.c().id), matron.col(ScopeGenCode.c().source), matron.col(ScopeGenCode.c().code)],
                 form: [matron.input(ScopeGenCode.c().id), matron.input(ScopeGenCode.c().source)],
             }),
+            matron.model<ScopeDefParent>(.{
+                list: [matron.col(ScopeDefParent.c().id), matron.col(ScopeDefParent.c().name)],
+                form: [matron.input(ScopeDefParent.c().id), matron.input(ScopeDefParent.c().name)],
+            }),
+            matron.model<ScopeDefCodeParent>(.{
+                list: [matron.col(ScopeDefCodeParent.c().id), matron.col(ScopeDefCodeParent.c().code), matron.col(ScopeDefCodeParent.c().name)],
+                form: [matron.input(ScopeDefCodeParent.c().id), matron.input(ScopeDefCodeParent.c().code), matron.input(ScopeDefCodeParent.c().name)],
+            }),
+            matron.model<ScopeCollCodeParent>(.{
+                list: [matron.col(ScopeCollCodeParent.c().id), matron.col(ScopeCollCodeParent.c().code), matron.col(ScopeCollCodeParent.c().name)],
+                form: [matron.input(ScopeCollCodeParent.c().id), matron.input(ScopeCollCodeParent.c().code), matron.input(ScopeCollCodeParent.c().name)],
+            }),
+            matron.model<ScopeGenDelParent>(.{
+                list: [matron.col(ScopeGenDelParent.c().id), matron.col(ScopeGenDelParent.c().name)],
+                form: [matron.input(ScopeGenDelParent.c().id), matron.input(ScopeGenDelParent.c().name)],
+            }),
         ]
     }
     fn csrf_key() -> str { WRITE_KEY }
@@ -181,6 +251,15 @@ priv layer ScopePolicy: Policy {
         }
         if table == "scope_coll" {
             return .Some(sql.eq(ScopeColl.c().branch, "east"))
+        }
+        if table == "scope_def_children" {
+            return .Some(sql.le(ScopeDefChild.c().parent_id, 2i64))
+        }
+        if table == "scope_def_code_children" {
+            return .Some(sql.ge(ScopeDefCodeChild.c().parent_code, "1.0"))
+        }
+        if table == "scope_coll_code_children" {
+            return .Some(sql.ge(ScopeCollCodeChild.c().parent_code, "a"))
         }
         .None
     }
@@ -234,6 +313,14 @@ priv fn scope_setup() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE scope_coll (id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES scope_coll_parents(id) ON DELETE SET NULL, branch TEXT COLLATE NOCASE NOT NULL)")?
     sql.exec_script("CREATE TABLE scope_gen_codes (id BIGINT PRIMARY KEY, source TEXT NOT NULL, code TEXT GENERATED ALWAYS AS (upper(source)) STORED UNIQUE)")?
     sql.exec_script("CREATE TABLE scope_gen_children (id BIGINT PRIMARY KEY, parent_code TEXT NOT NULL REFERENCES scope_gen_codes(code) ON UPDATE CASCADE)")?
+    sql.exec_script("CREATE TABLE scope_def_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_def_children (id BIGINT PRIMARY KEY, parent_id UUID NOT NULL DEFAULT '2' REFERENCES scope_def_parents(id) ON DELETE SET DEFAULT, label TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_def_code_parents (id BIGINT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_def_code_children (id BIGINT PRIMARY KEY, parent_code TEXT NOT NULL DEFAULT '1.0' REFERENCES scope_def_code_parents(code) ON DELETE SET DEFAULT, label TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_coll_code_parents (id BIGINT PRIMARY KEY, code TEXT COLLATE NOCASE NOT NULL UNIQUE, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_coll_code_children (id BIGINT PRIMARY KEY, parent_code TEXT NOT NULL DEFAULT 'EAST' /* collate binary */ COLLATE NOCASE REFERENCES scope_coll_code_parents(code) ON DELETE SET DEFAULT, label TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_gen_del_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_gen_del_children (id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES scope_gen_del_parents(id) ON DELETE SET NULL, source TEXT NOT NULL, derived TEXT GENERATED ALWAYS AS (upper(source)) STORED)")?
     let _ = sql.migrate(migrations(1i64))?
 }
 
@@ -249,6 +336,14 @@ priv fn scope_seed() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("INSERT INTO scope_coll (id, parent_id, branch) VALUES (60, 1, 'EAST')")?
     sql.exec_script("INSERT INTO scope_gen_codes (id, source) VALUES (1, 'a')")?
     sql.exec_script("INSERT INTO scope_gen_children (id, parent_code) VALUES (70, 'A')")?
+    sql.exec_script("INSERT INTO scope_def_parents (id, name) VALUES (1, 'Default One'), (2, 'Default Two')")?
+    sql.exec_script("INSERT INTO scope_def_children (id, parent_id, label) VALUES (1, 1, 'Default Child')")?
+    sql.exec_script("INSERT INTO scope_def_code_parents (id, code, name) VALUES (1, 'other', 'Other'), (2, '1.0', 'Number')")?
+    sql.exec_script("INSERT INTO scope_def_code_children (id, parent_code, label) VALUES (1, 'other', 'Text Child')")?
+    sql.exec_script("INSERT INTO scope_coll_code_parents (id, code, name) VALUES (1, 'other', 'Other'), (2, 'east', 'East')")?
+    sql.exec_script("INSERT INTO scope_coll_code_children (id, parent_code, label) VALUES (1, 'other', 'Coll Child')")?
+    sql.exec_script("INSERT INTO scope_gen_del_parents (id, name) VALUES (1, 'Generated Parent')")?
+    sql.exec_script("INSERT INTO scope_gen_del_children (id, parent_id, source) VALUES (1, 1, 'A')")?
 }
 
 priv fn scope_seed_many(n: u64) needs { sql.Db } fails { sql.Error } {
@@ -759,5 +854,112 @@ test "given a generated key referenced by a cascade, when its source column is e
         assert source == "a"
         assert child == "A"
         assert scope_log_count()? == 0i64
+    }
+}
+
+test "given a SET DEFAULT into a numeric typed column, when delete previews and posts, then SQLite affinity keeps the planned row in scope" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        let preview = write_get("/~matron/scope_def_parents/delete?id=1")
+        let body = write_body(preview)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let posted = write_post_form("/~matron/scope_def_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent: i64 = sql.scalar("SELECT COUNT(*) FROM scope_def_parents WHERE id = 1", [])?
+        let child: i64 = sql.scalar("SELECT parent_id FROM scope_def_children WHERE id = 1", [])?
+        // Then
+        assert preview.status == 200u16
+        assert body.contains("type=\"submit\">Delete</button>")
+        assert posted.status == 303u16
+        assert parent == 0i64
+        assert child == 2i64
+    }
+}
+
+test "given a numeric default into a text column, when delete previews and posts, then the stored text form stays in scope" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        let preview = write_get("/~matron/scope_def_code_parents/delete?id=1")
+        let body = write_body(preview)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let posted = write_post_form("/~matron/scope_def_code_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent: i64 = sql.scalar("SELECT COUNT(*) FROM scope_def_code_parents WHERE id = 1", [])?
+        let child: str = sql.scalar("SELECT parent_code FROM scope_def_code_children WHERE id = 1", [])?
+        // Then
+        assert preview.status == 200u16
+        assert body.contains("type=\"submit\">Delete</button>")
+        assert posted.status == 303u16
+        assert parent == 0i64
+        assert child == "1.0"
+    }
+}
+
+test "given a collated SET DEFAULT with comments in the table SQL, when delete previews and posts, then the parsed column collation keeps the planned row in scope" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        let preview = write_get("/~matron/scope_coll_code_parents/delete?id=1")
+        let body = write_body(preview)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let posted = write_post_form("/~matron/scope_coll_code_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent: i64 = sql.scalar("SELECT COUNT(*) FROM scope_coll_code_parents WHERE id = 1", [])?
+        let child: str = sql.scalar("SELECT parent_code FROM scope_coll_code_children WHERE id = 1", [])?
+        // Then
+        assert preview.status == 200u16
+        assert body.contains("type=\"submit\">Delete</button>")
+        assert posted.status == 303u16
+        assert parent == 0i64
+        assert child == "EAST"
+    }
+}
+
+test "given a child table with generated columns, when delete previews a SET NULL, then the preview is conservatively unresolved" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        // When
+        let preview = write_get("/~matron/scope_gen_del_parents/delete?id=1")
+        let body = write_body(preview)
+        // Then
+        assert preview.status == 200u16
+        assert body.contains("related data could not be determined")
+        assert !body.contains("type=\"submit\">Delete</button>")
+    }
+}
+
+test "given tricky SQLite table SQL with comments, strings and quoted names, when collations are parsed, then only the real column collation is returned" {
+    // Given
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE scope_coll_parse (id BIGINT PRIMARY KEY, note TEXT DEFAULT ' collate binary ' NOT NULL, -- comment, with comma and collate binary\n\tbranch TEXT /* collate binary , ) */\n\tCOLLATE NOCASE NOT NULL, \"odd collate\" TEXT, other TEXT CHECK (other <> 'collate binary'))")?
+        // When
+        let pairs: Vec<(str, str)> = sql.tx_with(sql.TxMode.ReadOnly, |mut tx: sql.Tx| -> Vec<(str, str)> {
+            match sql_tx_sqlite_table_collations(tx, "scope_coll_parse") {
+                .Ok(v) => v,
+                .Err(_) => [],
+            }
+        })?
+        let found_name: str = ""
+        let found_coll: str = ""
+        for i in 0u64..pairs.len() {
+            if pairs[i].0 == "branch" {
+                found_name = pairs[i].0.clone()
+                found_coll = pairs[i].1.clone()
+            }
+        }
+        // Then
+        assert pairs.len() == 1u64
+        assert found_name == "branch"
+        assert std.text.eq_ignore_ascii_case(found_coll, "NOCASE")
     }
 }

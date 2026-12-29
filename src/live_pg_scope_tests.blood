@@ -536,3 +536,50 @@ test "given PostgreSQL scope, when set null would move a child out of update sco
         assert lp_scope_log_count()? == 0i64
     }
 }
+
+@tag("live_pg")
+test "given PostgreSQL column with an explicit collation, when the catalog loads, then the collation is recorded" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_coll")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_coll"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpScopeSite,
+        LpScopeIdentity,
+        LpScopePolicy,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_scope_coll_items (id BIGINT PRIMARY KEY, label TEXT COLLATE \"C\" NOT NULL)")?
+        // When
+        let found: str = sql.tx_with(sql.TxMode.ReadOnly, |mut tx: sql.Tx| -> str {
+            match sql_tx_pg_columns(tx) {
+                .Ok(rows) => {
+                    let out: str = ""
+                    for i in 0u64..rows.len() {
+                        let table_name: str = row_text(rows[i].clone(), 0u64) ?? ""
+                        let col_name: str = row_text(rows[i].clone(), 1u64) ?? ""
+                        if table_name == "lp_scope_coll_items" && col_name == "label" {
+                            out = row_text(rows[i].clone(), 7u64) ?? ""
+                        }
+                    }
+                    out
+                },
+                .Err(_) => "",
+            }
+        })?
+        // Then
+        assert found == "C"
+    }
+}

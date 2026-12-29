@@ -324,6 +324,15 @@ priv fn catalog_column_names(table: CatalogTable) -> Vec<str> {
     out
 }
 
+priv fn catalog_table_has_generated(table: CatalogTable) -> bool {
+    for i in 0u64..table.columns.len() {
+        if table.columns[i].generated {
+            return true
+        }
+    }
+    false
+}
+
 priv fn catalog_sort_pk(move parts: Vec<PkPart>) -> Vec<str> {
     if parts.len() > 1u64 {
         let _ = std.Vec.sort_by_key<PkPart, i64>(mut parts, { p: PkPart => p.ord })
@@ -641,6 +650,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
             }
             let sql_type: str = if 5u64 < cols[i].vals.len() { row_text(cols[i].clone(), 5u64) ?? "" } else { "" }
             let generated: bool = if 6u64 < cols[i].vals.len() { db_true_value(cols[i].vals[6].clone()) } else { false }
+            let collation: str = if 7u64 < cols[i].vals.len() { row_text(cols[i].clone(), 7u64) ?? "" } else { "" }
             let nullable: bool = if 2u64 < cols[i].vals.len() { !db_true_value(cols[i].vals[2].clone()) } else { true }
             let has_default: bool = if 3u64 < cols[i].vals.len() { db_true_value(cols[i].vals[3].clone()) } else { false }
             let default_expr: Option<str> = if has_default {
@@ -651,7 +661,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
             } else {
                 Option<str>.None
             }
-            tables = catalog_add_column(move tables, table_name.clone(), col_name.clone(), sql_type, nullable, default_expr, generated, "", case_insensitive_names)
+            tables = catalog_add_column(move tables, table_name.clone(), col_name.clone(), sql_type, nullable, default_expr, generated, collation, case_insensitive_names)
         }
         let pks = match sql_tx_pg_pks(tx) {
             .Ok(v) => v,
@@ -1431,6 +1441,13 @@ priv fn compute_impact(
                 .DbFailed => return .DbFailed,
             }
             if rows.len() > 0u64 && child_meta.pk.len() == 0u64 {
+                unresolved = true
+                break
+            }
+            if rows.len() > 0u64 && (fk.on_delete is .SetNull || fk.on_delete is .SetDefault)
+                && catalog_table_has_generated(child_meta.clone()) {
+                // Planned post-update values cannot recompute generated columns without evaluating
+                // their expressions; refuse to preview a delete whose scope could change.
                 unresolved = true
                 break
             }

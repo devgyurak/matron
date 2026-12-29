@@ -45,3 +45,71 @@ test "given PostgreSQL old role table, when role migrations run, then grants sur
         assert after == 0i64
     }
 }
+
+@tag("live_pg")
+test "given PostgreSQL search_path with an empty first schema, when table lookup runs, then a table in a later schema is found" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_roles_reset_schema(url.clone(), "matron_lp_lookup_first")?
+        lp_roles_reset_schema(url.clone(), "matron_lp_lookup_second")?
+        let admin_cfg: pg.Config = pg.Config.from_url(url.clone())?
+        let admin = pg.connect(admin_cfg)?
+        defer pg.Conn.close(move admin)
+        let _ = pg.Conn.exec(mut admin, "CREATE TABLE matron_lp_lookup_second.matron_admin_roles (username TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (username, role))", [], 0u64, pg.PrepareMode.Auto)?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_lookup_first,matron_lp_lookup_second"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+    } {
+        // When
+        let found: Result<bool, DbFailure> = sql_table_exists_checked(ADMIN_ROLES_TABLE)
+        // Then
+        match found {
+            .Ok(b) => assert b,
+            .Err(_) => assert false,
+        }
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL role foreign key with only delete cascade, when checked, then update cascade is required" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_roles_reset_schema(url.clone(), "matron_lp_roles_fk")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_roles_fk"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+    } {
+        sql.exec_script("CREATE TABLE matron_admin_accounts (username TEXT PRIMARY KEY, label TEXT NOT NULL, password_salt TEXT NOT NULL, password_hash TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE matron_admin_roles (username TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (username, role), FOREIGN KEY (username) REFERENCES matron_admin_accounts(username) ON DELETE CASCADE ON UPDATE NO ACTION)")?
+        // When
+        let wrong: bool = sql_roles_account_fk_present()
+        sql.exec_script("DROP TABLE matron_admin_roles")?
+        sql.exec_script("CREATE TABLE matron_admin_roles (username TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (username, role), FOREIGN KEY (username) REFERENCES matron_admin_accounts(username) ON DELETE CASCADE ON UPDATE CASCADE)")?
+        let right: bool = sql_roles_account_fk_present()
+        // Then
+        assert !wrong
+        assert right
+    }
+}

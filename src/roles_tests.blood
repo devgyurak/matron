@@ -104,6 +104,10 @@ priv layer RoleTenantPolicy: Policy needs { Policy } {
     ..
 }
 
+priv layer RoleForwardPolicy: Policy needs { Policy } {
+    ..
+}
+
 priv fn role_setup() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE role_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, branch TEXT NOT NULL, tenant TEXT NOT NULL)")?
     sql.exec_script("INSERT INTO role_items (id, name, branch, tenant) VALUES (1, 'East Acme', 'east', 'acme'), (2, 'East Other', 'east', 'other'), (3, 'West Acme', 'west', 'acme')")?
@@ -346,6 +350,7 @@ test "given an old role table without the account foreign key, when role migrati
         let _ = sql.migrate([app_mig])?
         // When
         let _ = sql.migrate([role_fk_migration(7i64)])?
+        assert sql_roles_account_fk_present()
         let preserved: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice' AND role = 'reader'", [])?
         let _ = sql.exec("DELETE FROM matron_admin_accounts WHERE username = 'alice'", [])?
         let after: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice'", [])?
@@ -475,5 +480,40 @@ test "given read and update roles with different row scopes, when edit is reques
         assert !write_body(list).contains("West Acme")
         assert edit.status == 404u16
         assert edit_east.status == 404u16
+    }
+}
+
+test "given a role foreign key that cascades only on delete, when checked, then it is not accepted without update cascade" {
+    // Given
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE matron_admin_accounts (username TEXT PRIMARY KEY, label TEXT NOT NULL, password_salt TEXT NOT NULL, password_hash TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE matron_admin_roles (username TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (username, role), FOREIGN KEY (username) REFERENCES matron_admin_accounts(username) ON DELETE CASCADE ON UPDATE NO ACTION)")?
+        // When
+        let wrong: bool = sql_roles_account_fk_present()
+        sql.exec_script("DROP TABLE matron_admin_roles")?
+        sql.exec_script("CREATE TABLE matron_admin_roles (username TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (username, role), FOREIGN KEY (username) REFERENCES matron_admin_accounts(username) ON DELETE CASCADE ON UPDATE CASCADE)")?
+        let right: bool = sql_roles_account_fk_present()
+        // Then
+        assert !wrong
+        assert right
+    }
+}
+
+test "given a policy wrapper ending with dots, when roles and rule validation are queried, then forwarding keeps role requirements and startup checks" {
+    // Given
+    let rules: Vec<RoleRule> = [matron.role_rule("reader", RoleItem.c().id, [])]
+    // When
+    provide { RoleReadSite, RoleReaderIdentity, Policy.ByRole(rules), RoleForwardPolicy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let roles_required: bool = Policy.roles_required()
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("role rule"),
+            _ => ?,
+        }
+        // Then
+        assert roles_required
+        assert refused
     }
 }

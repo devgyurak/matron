@@ -213,7 +213,8 @@ live in `src/relations.blood` so phase 4 row scope has one place to add its cond
 
 The delete preview reads the actual catalog, not registration metadata. SQLite loads
 `sqlite_master`, `PRAGMA table_xinfo` (including generated columns) and `PRAGMA foreign_key_list`;
-PostgreSQL loads table columns with default expressions, primary keys and `pg_constraint` foreign
+PostgreSQL loads table columns with default expressions and collations from `pg_collation`,
+primary keys and `pg_constraint` foreign
 keys with `unnest(conkey, confkey) WITH ORDINALITY`, `confdeltype`/`confupdtype`/`confmatchtype`,
 `confdelsetcols` (column-list `SET NULL`/`SET DEFAULT`), `pg_attribute`, `pg_class` and namespace
 names. Constraints whose child or parent is outside the current schema are recorded as unresolved
@@ -246,7 +247,10 @@ delete in the app. Composite primary-key log and revision keys length-prefix eac
 different key tuples cannot collide.
 Any catalog entry that cannot be interpreted (missing table or column, unknown action or match
 kind, an affected row in a table without a primary key) or an `ON UPDATE` action that would react
-to a `SET NULL`/`SET DEFAULT` column change blocks the delete instead of being ignored. A `SET
+to a `SET NULL`/`SET DEFAULT` column change blocks the delete instead of being ignored. A
+`SET NULL`/`SET DEFAULT` update to a child table with generated columns is left unresolved and
+blocks the preview because the planned row cannot recompute generated values without evaluating
+their expressions. A `SET
 NULL` on a non-nullable column, a `SET DEFAULT` on a non-nullable column without a default, or a
 `SET DEFAULT` whose evaluated default tuple violates a non-nullable column, fails `MATCH FULL`, or
 points at no remaining parent row are blocking rows; a column-list `SET NULL` that would leave a
@@ -321,6 +325,7 @@ Every query that reads or writes an application table is listed here. Phase 4 ap
 | Delete impact (root) | `load_delete_impact`, `delete_impact_run` | Root row by primary key inside the transaction | `sql_tx_select_where` |
 | Delete impact (related rows) | `relation_fk_children` | Child rows joined to the parent row for cascade, update and blocking edges | `sql_tx_select_fk_children` |
 | Delete impact (SET DEFAULT check) | `compute_impact` | Remaining parent row matching the default tuple | `sql_tx_select_where` |
+| Delete impact (planned child scope) | `compute_impact` | Synthetic final child row evaluated against its update scope | `sql_tx_row_matches_scope` |
 | Delete token fallback | `delete_token_for_impact` | Root row when the impact snapshot cannot map model columns | `sql_tx_select_where` |
 | Delete execution | `delete_impact_run` | Delete the root row by primary key | `sql_tx_delete_where` |
 | Delete verification | `delete_impact_run` | Confirm cascaded rows are gone and updated rows changed | `sql_tx_select_where` |
@@ -344,9 +349,16 @@ changing related rows without their own checks and audit entries. Related rows i
 are read with the child action scope and an explicit unrestricted scope on the already-authorized
 parent row; an out-of-scope related row blocks the delete and shows only "There is related data
 you cannot view." without fetching or naming the row. `SET NULL`/`SET DEFAULT` previews merge all
-planned changes per child and evaluate the final row against the child's update scope, using the
-real row for unchanged columns so collation rules match, and block when that result would leave
-scope.
+planned changes per child and evaluate the final row against the child's update scope: unchanged
+columns come from the real table row, changed SQLite columns are converted with SQLite's column
+affinity rules (TEXT affinity uses `CAST(? AS TEXT)`, and parsed column collations are appended
+from a comment/quote-aware scan of `sqlite_master.sql`), changed PostgreSQL columns use typed
+casts plus the catalog column collation, and the derived row is aliased with the real table name.
+The preview blocks when that result would leave scope. SQLite affinity follows `INT`, `TEXT`,
+`BLOB`/none, `REAL` and `NUMERIC` rules, including `NUMERIC` conversion for non-standard declared
+types such as `UUID` or `DATE`, integers stored from text defaults and exact-integer REAL values.
+A child table with generated columns is left unresolved for these updates instead of assuming the
+original generated values remain.
 
 ## Custom actions
 
@@ -403,8 +415,9 @@ Startup validates the configuration, including a 64-hex-character Ed25519 public
   `matron_row_versions`); the app owns the numbers, so `sql.migrate` never sees a pending Matron
   version below an already applied app migration. Matron never creates tables at request time.
   Missing required tables or columns fail app startup with a `http.RouteConflict.InvalidPattern`
-  reason naming the table (and startup also verifies the account foreign key on
-  `matron_admin_roles`). Apps combining `Identity.Session` and `Policy.ByRole` also run the
+  reason naming the table (and startup also verifies the `ON DELETE CASCADE ON UPDATE CASCADE`
+  account foreign key on `matron_admin_roles`; PostgreSQL table lookup uses `to_regclass` through
+  the same `search_path` as role queries). Apps combining `Identity.Session` and `Policy.ByRole` also run the
   separate `matron.role_migrations(start_version)` for `matron_admin_roles`; apps also run
   `matron.role_fk_migration(version)` with a free version from their own sequence (new apps and
   upgrades): it rebuilds the table with a foreign key to `matron_admin_accounts(username)`
