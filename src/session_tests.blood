@@ -651,3 +651,24 @@ test "given a signed-in session, when the account label changes, then requests u
         assert session_body(res).contains("Alice Updated")
     }
 }
+
+test "given repeated failures around a success, when the second login uses the right password, then the success clears the counter" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let _ = session_login("alice", "bad")
+        let _ = session_login("alice", "bad")
+        let _ = session_login("alice", "bad")
+        let _ = session_login("alice", "bad")
+        let first = session_login("alice", "secret-pass")
+        let _ = session_login("alice", "bad")
+        let _ = session_login("alice", "bad")
+        let _ = session_login("alice", "bad")
+        let _ = session_login("alice", "bad")
+        // When
+        let second = session_login("alice", "secret-pass")
+        // Then
+        assert first.status == 303u16
+        assert second.status == 303u16
+    }
+}

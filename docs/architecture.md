@@ -128,7 +128,9 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   marks the field. Missing required fields and unknown or duplicate form fields are rejected.
 - Row versions are HMAC fingerprints of all columns of the registered `sql.Table` struct plus a
   per-row `matron_row_versions` counter, keyed by the CSRF key. Forms read the row and its
-  revision in one read-only transaction without locking, and create resolves the persisted key
+  revision in one `TxMode.ReadOnly` transaction without locking (on PostgreSQL READ COMMITTED the
+  two statements may see different commits, producing a conservative `409`), and create resolves
+  the persisted key
   from the insert's `RETURNING` value, then verifies that row still exists by that key inside the
   transaction and rolls back otherwise. The key text comes from the stored row read inside the transaction, not the request
   spelling, so case-insensitive or collated keys log and version the stored key. Matron bumps that counter in the same transaction on every

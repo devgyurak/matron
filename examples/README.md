@@ -62,11 +62,17 @@ MATRON_PG_URL='postgres://postgres:postgres@127.0.0.1:55432/matron_test?sslmode=
 ```
 
 Use the same smoke script against `http://127.0.0.1:8080`. Search ignores ASCII case on both
-databases. The live PostgreSQL tests use the same connection string:
+databases. The live PostgreSQL tests create and drop their own test tables and Matron tables, so do not
+point them at a running demo database. Start a separate disposable container for them:
 
 ```bash
-MATRON_TEST_PG_URL='postgres://postgres:postgres@127.0.0.1:55432/matron_test?sslmode=disable' \
+docker run --rm -d --name matron-live-pg \
+  -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=matron_live \
+  -p 127.0.0.1:55433:5432 postgres:17
+
+MATRON_TEST_PG_URL='postgres://postgres:postgres@127.0.0.1:55433/matron_live?sslmode=disable' \
   scripts/blood test --tag live_pg
+docker rm -f matron-live-pg
 ```
 
 The local gate skips tests tagged `live_pg`. CI runs them in the `postgres` job with a

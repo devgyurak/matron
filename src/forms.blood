@@ -432,6 +432,17 @@ priv fn parse_f64_db(raw: str) -> Option<DbValue> {
                 .Some(text) => text,
                 .None => return .None,
             }
+            let mut_ab: [u8] = a
+            let mut_digits: u64 = 0u64
+            for i in 0u64..mut_ab.len() {
+                let c: u8 = mut_ab[i]
+                if c >= '0' && c <= '9' {
+                    mut_digits += 1u64
+                }
+            }
+            if mut_digits > 15u64 {
+                return .None
+            }
             let canonical: str = match db_value_text(DbValue.Real(v)) {
                 .Some(text) => text,
                 .None => return .None,
@@ -592,12 +603,12 @@ priv fn form_raw_unchanged(field: FormField, move prev: DbValue, raw: str, empty
                 true
             } else if field.renderer is .Some { .. } {
                 match FromDb.from_db<f32>(prev.clone()) {
-                    .Some(before) => match parse_f32_db(raw) {
-                        .Some(DbValue.Real(after)) => {
+                    .Some(before) => match FromDb.from_db<f32>(DbValue.Text(raw.clone())) {
+                        .Some(after) => {
                             let rendered: str = f32_text(before)
-                            before.to_f64() == after && raw == rendered
+                            before.to_f64() == after.to_f64() && raw == rendered
                         },
-                        _ => false,
+                        .None => false,
                     },
                     .None => false,
                 }
@@ -611,12 +622,12 @@ priv fn form_raw_unchanged(field: FormField, move prev: DbValue, raw: str, empty
                 true
             } else if field.renderer is .Some { .. } {
                 match FromDb.from_db<f64>(prev.clone()) {
-                    .Some(before) => match parse_f64_db(raw) {
-                        .Some(DbValue.Real(after)) => {
+                    .Some(before) => match FromDb.from_db<f64>(DbValue.Text(raw.clone())) {
+                        .Some(after) => {
                             let rendered: str = db_value_text(DbValue.Real(before)) ?? ""
                             before == after && raw == rendered
                         },
-                        _ => false,
+                        .None => false,
                     },
                     .None => false,
                 }

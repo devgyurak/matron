@@ -254,7 +254,7 @@ priv fn sql_detail_row_revision(
     sel.lit(" LIMIT 2")
     let sel_q = sel.finish()
     let result: Result<Option<RevisionedRow>, DbFailure> = try {
-        let loaded: Option<RevisionedRow> = sql.tx_with(sql.TxMode.Deferred, |mut tx: sql.Tx| -> Option<RevisionedRow> {
+        let loaded: Option<RevisionedRow> = sql.tx_with(sql.TxMode.ReadOnly, |mut tx: sql.Tx| -> Option<RevisionedRow> {
             let rows = tx_run_rows(tx, sel_q.clone())?
             if rows.len() == 0u64 {
                 return Option<RevisionedRow>.None

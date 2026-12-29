@@ -103,6 +103,21 @@ priv layer WriteWidgetSite: Site {
     fn login_url() -> str { "/login" }
 }
 
+priv layer WriteSmallFormSite: Site {
+    fn models() -> Vec<Model> {
+        let p = WriteItem.c()
+        [
+            matron.model<WriteItem>(.{
+                list: [matron.col(p.id), matron.col(p.name)],
+                form: [matron.input(p.id), matron.input(p.name), matron.input(p.note), matron.input(p.price), matron.input(p.active)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+    fn max_form_bytes() -> u64 { 512u64 }
+}
+
 priv layer WriteChildSite: Site {
     fn models() -> Vec<Model> {
         let c = WriteChild.c()
@@ -1384,4 +1399,62 @@ test "given a custom checkbox boolean value on, when it is parsed, then it is tr
     let parsed = parse_bool_text("on")
     // Then
     assert parsed is .Some(true)
+}
+
+test "given an edit at A changed to B and back to A, when the first form is posted, then it conflicts" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let form1 = write_get("/~matron/write_products/edit?id=1")
+        let html1 = write_body(form1)
+        let csrf1 = extract_hidden(html1, "csrf_token")
+        let version1 = extract_hidden(html1, "version")
+        let form2 = write_get("/~matron/write_products/edit?id=1")
+        let html2 = write_body(form2)
+        let csrf2 = extract_hidden(html2, "csrf_token")
+        let version2 = extract_hidden(html2, "version")
+        let _ = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf2}&version=${version2}&name=Mid&note=n&price=1&active=1")
+        let form3 = write_get("/~matron/write_products/edit?id=1")
+        let html3 = write_body(form3)
+        let csrf3 = extract_hidden(html3, "csrf_token")
+        let version3 = extract_hidden(html3, "version")
+        let _ = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf3}&version=${version3}&name=Old&note=n&price=1&active=1")
+        // When
+        let stale = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf1}&version=${version1}&name=Stale&note=n&price=1&active=1")
+        let name: str = sql.scalar("SELECT name FROM write_products WHERE id = 1", [])?
+        // Then
+        assert stale.status == 409u16
+        assert name == "Old"
+    }
+}
+
+test "given a model with a missing row revision table, when routes compile, then startup refuses naming it" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE matron_change_log (at BIGINT NOT NULL, actor_id TEXT NOT NULL, actor_label TEXT NOT NULL, action TEXT NOT NULL, table_name TEXT NOT NULL, row_key TEXT NOT NULL, columns TEXT NOT NULL)")?
+        // When
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains(ROW_VERSIONS_TABLE),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given a small configured form limit, when a larger body is posted, then it is 413 with security headers" {
+    // Given
+    provide { WriteSmallFormSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let body = "csrf_token=x&id=1&name=Big&note=${std.text.repeat("a", 600u64)}&price=1&active=1"
+        // When
+        let res = write_post_form("/~matron/write_products/new", body)
+        // Then
+        assert res.status == 413u16
+        assert res.has_header("content-security-policy")
+    }
 }
