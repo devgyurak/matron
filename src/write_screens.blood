@@ -571,7 +571,10 @@ priv fn screen_delete_post(m: Model, req: http.Request, who: Principal) -> http.
             if failure is .NotFound {
                 return gate_error_page(404u16, "Not found", "This row does not exist.")
             }
-            if failure is .ForeignKey || failure is .Conflict {
+            if failure is .ForeignKey || failure is .Constraint {
+                return gate_error_page(409u16, "Conflict", "This change conflicts with a related row.")
+            }
+            if failure is .Conflict {
                 return gate_error_page(409u16, "Conflict", write_failure_message(failure))
             }
             if failure is .Database {

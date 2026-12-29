@@ -432,12 +432,25 @@ priv fn parse_f64_db(raw: str) -> Option<DbValue> {
                 .Some(text) => text,
                 .None => return .None,
             }
-            let mut_ab: [u8] = a
+            let normalized_bytes: [u8] = a
+            let first_nz: i64 = -1i64
+            let last_nz: i64 = -1i64
             let mut_digits: u64 = 0u64
-            for i in 0u64..mut_ab.len() {
-                let c: u8 = mut_ab[i]
-                if c >= '0' && c <= '9' {
-                    mut_digits += 1u64
+            for i in 0u64..normalized_bytes.len() {
+                let c: u8 = normalized_bytes[i]
+                if c >= '1' && c <= '9' {
+                    if first_nz < 0i64 {
+                        first_nz = i.to_i64()
+                    }
+                    last_nz = i.to_i64()
+                }
+            }
+            if first_nz >= 0i64 {
+                for i in first_nz.to_u64()..last_nz.to_u64() + 1u64 {
+                    let c: u8 = normalized_bytes[i]
+                    if c >= '0' && c <= '9' {
+                        mut_digits += 1u64
+                    }
                 }
             }
             if mut_digits > 15u64 {
@@ -601,7 +614,7 @@ priv fn form_raw_unchanged(field: FormField, move prev: DbValue, raw: str, empty
             let previous: str = db_value_text(prev.clone()) ?? ""
             if raw == previous {
                 true
-            } else if field.renderer is .Some { .. } {
+            } else {
                 match FromDb.from_db<f32>(prev.clone()) {
                     .Some(before) => match FromDb.from_db<f32>(DbValue.Text(raw.clone())) {
                         .Some(after) => {
@@ -612,8 +625,6 @@ priv fn form_raw_unchanged(field: FormField, move prev: DbValue, raw: str, empty
                     },
                     .None => false,
                 }
-            } else {
-                false
             }
         },
         .F64 | .OptF64 => {
@@ -909,6 +920,13 @@ priv fn render_widget_value(field: FormField, v: DbValue) -> html.Html {
             DbValue.Bool(b) => render_opt_bool_widget(field.name, .Some(b)),
             DbValue.Int(i) => render_opt_bool_widget(field.name, .Some(i != 0i64)),
             _ => render_opt_bool_widget(field.name, Option<bool>.None),
+        },
+        .F32 | .OptF32 => {
+            let text: str = match FromDb.from_db<f32>(v.clone()) {
+                .Some(x) => f32_text(x),
+                .None => "",
+            }
+            render_text_widget(field.input, field.name, text)
         },
         .OptStr => {
             let text: str = match v {

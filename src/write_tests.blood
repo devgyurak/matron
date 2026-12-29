@@ -291,6 +291,20 @@ priv layer WriteF32Site: Site {
     fn login_url() -> str { "/login" }
 }
 
+priv layer WriteF32DefaultSite: Site {
+    fn models() -> Vec<Model> {
+        let p = WriteF32.c()
+        [
+            matron.model<WriteF32>(.{
+                list: [matron.col(p.id), matron.col(p.price), matron.col(p.name)],
+                form: [matron.input(p.id), matron.input(p.price), matron.input(p.name)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
 priv fn write_setup() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL)")?
     sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
@@ -1456,5 +1470,47 @@ test "given a small configured form limit, when a larger body is posted, then it
         // Then
         assert res.status == 413u16
         assert res.has_header("content-security-policy")
+    }
+}
+
+test "given the default f32 widget, when a form is created and edited, then the displayed f32 text round-trips unchanged" {
+    // Given
+    provide { WriteF32DefaultSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_f32s (id BIGINT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, name TEXT NOT NULL)")?
+        let form = write_get("/~matron/write_f32s/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let created = write_post_form("/~matron/write_f32s/new", "csrf_token=${csrf}&id=1&price=0.1&name=One")
+        let edit = write_get("/~matron/write_f32s/edit?id=1")
+        let html = write_body(edit)
+        let edit_csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let saved = write_post_form("/~matron/write_f32s/edit?id=1", "csrf_token=${edit_csrf}&version=${version}&price=0.1&name=Two")
+        let logs = write_logs()?
+        // Then
+        assert created.status == 303u16
+        assert html.contains("value=\"0.1\"")
+        assert !html.contains("0.10000000149011612")
+        assert saved.status == 303u16
+        assert logs.len() == 2u64
+        assert logs[1].columns == "name"
+    }
+}
+
+test "given exact f64 values with 15 significant digits, when create is posted, then they are accepted" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let a = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=1&name=A&note=n&price=0.123456789012345&active=1")
+        let b = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=2&name=B&note=n&price=0.000000000000001&active=1")
+        let c = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=3&name=C&note=n&price=100000000000000000000&active=1")
+        // Then
+        assert a.status == 303u16
+        assert b.status == 303u16
+        assert c.status == 303u16
     }
 }
