@@ -1,0 +1,15 @@
+/// Action registered with a misspelt column: unknown_field.
+/// expect: idd
+namespace matron.refusals
+
+@derive(sql.Table)
+@sql.Table(name: "refusal_action_items")
+priv struct RefusalActionItem {
+    priv id: i64,
+    priv name: str,
+}
+
+priv fn bad() -> matron.ModelAction {
+    let a = RefusalActionItem.c()
+    matron.action(a.idd, "archive", "Archive")
+}

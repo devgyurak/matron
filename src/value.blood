@@ -97,6 +97,15 @@ priv struct WriteResult {
     priv changed: str,
 }
 
+/// Result of a custom action transaction.
+priv enum ActionExecOutcome {
+    Done(str),
+    NotFound,
+    Conflict,
+    ActionFailed(str),
+    DbFailed,
+}
+
 priv fn db_value_text(move v: DbValue) -> Option<str> {
     match move v {
         DbValue.Int(i) => .Some("$i"),

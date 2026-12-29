@@ -453,7 +453,7 @@ priv fn parse_pk_value(sql_type: str, raw: str) -> Option<DbValue> {
     .Some(DbValue.Text(raw.clone()))
 }
 
-priv fn screen_detail(m: Model, req: http.Request, can_update: bool, can_delete: bool, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
+priv fn screen_detail(m: Model, req: http.Request, can_update: bool, can_delete: bool, actions: Vec<ModelAction>, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
     let .Some(pk_name) = m.meta.pk else {
         return gate_error_page(404u16, "Not found", "This table has no primary key.")
     }
@@ -513,11 +513,20 @@ priv fn screen_detail(m: Model, req: http.Request, can_update: bool, can_delete:
     } else {
         html""
     }
+    let action_links: Vec<html.Html> = []
+    let action_table: str = m.meta.table.clone()
+    let action_row_id: str = raw_id.clone()
+    for ai in 0u64..actions.len() {
+        let act = actions[ai]
+        let href: str = action_url(action_table, act.name, action_row_id)
+        action_links.push(html"<a class=\"matron-button\" href=\"$href\">${act.label}</a>")
+    }
+    let action_buttons: html.Html = html"$action_links"
     let content = html"""
 <div class="matron-banner">$banner</div>
 <main class="matron-main">
 <h1>$title</h1>
-<p><a href="$back_href">Back to list</a> $edit_button $delete_button</p>
+<p><a href="$back_href">Back to list</a> $edit_button $delete_button $action_buttons</p>
 <div class="matron-detail">
 <article><dl>$items</dl></article>
 <aside>$beside</aside>

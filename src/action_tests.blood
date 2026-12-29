@@ -1,0 +1,339 @@
+/// Custom action registration, confirmation, transactional execution and logging.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "action_items")
+priv struct ActionItem {
+    priv id: i64,
+    priv name: str,
+    priv note: str,
+    priv branch: str,
+}
+
+priv layer ActionSite: Site {
+    fn models() -> Vec<Model> {
+        let a = ActionItem.c()
+        [
+            matron.model<ActionItem>(.{
+                list: [matron.col(a.id), matron.col(a.name), matron.col(a.note)],
+                form: [matron.input(a.id), matron.input(a.name), matron.input(a.note), matron.input(a.branch)],
+                actions: [
+                    matron.action(a.id, "archive", "Archive"),
+                    matron.action(a.id, "fail", "Fail"),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer ActionNoKeySite: Site {
+    fn models() -> Vec<Model> {
+        let a = ActionItem.c()
+        [
+            matron.model<ActionItem>(.{
+                list: [matron.col(a.id), matron.col(a.name)],
+                actions: [matron.action(a.id, "archive", "Archive")],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer ActionIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "east", label: "East User" })
+    }
+}
+
+priv layer ActionScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn allows_action(_who: Principal, _action: str, _table: str) -> bool {
+        true
+    }
+
+    fn scope(who: Principal, table: str) -> Option<sql.Query> fails { AuthError } {
+        if table == "action_items" {
+            return .Some(sql.eq(ActionItem.c().branch, who.id.clone()))
+        }
+        .None
+    }
+}
+
+priv layer ActionDenyPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+}
+
+priv layer ActionFailPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn allows_action(_who: Principal, _action: str, _table: str) -> bool fails { AuthError } {
+        fail AuthError { message: "action policy down" }
+    }
+}
+
+priv layer TestActions: Actions needs { sql.Db, Actions } {
+    fn run(name: str, _table: str, key: str, _who: Principal, mut tx: sql.Tx) -> Result<(), ActionError> {
+        if name == "archive" {
+            let q = sql.begin(6u64, 120u64)
+            q.lit("UPDATE action_items SET note = ")
+            q.push_val(sql.Val.Text("archived"))
+            q.lit(" WHERE id = CAST(")
+            q.push_val(sql.Val.Text(key.clone()))
+            q.lit(" AS BIGINT)")
+            match (try sql.Tx.exec(tx, q.finish())) {
+                .Ok(n) => if n == 1i64 { .Ok(()) } else { .Err(ActionError { message: "row vanished" }) },
+                .Err(_) => .Err(ActionError { message: "database failed" }),
+            }
+        } else if name == "fail" {
+            let q = sql.begin(6u64, 120u64)
+            q.lit("UPDATE action_items SET note = ")
+            q.push_val(sql.Val.Text("partial"))
+            q.lit(" WHERE id = CAST(")
+            q.push_val(sql.Val.Text(key.clone()))
+            q.lit(" AS BIGINT)")
+            match (try sql.Tx.exec(tx, q.finish())) {
+                .Ok(_) => {},
+                .Err(_) => {},
+            }
+            .Err(ActionError { message: "handler failed" })
+        } else {
+            .Err(ActionError { message: "unknown action" })
+        }
+    }
+    ..
+}
+
+priv fn action_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE action_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, note TEXT NOT NULL, branch TEXT NOT NULL)")?
+    sql.exec_script("INSERT INTO action_items (id, name, note, branch) VALUES (1, 'First', 'initial', 'east')")?
+    let _ = sql.migrate(migrations(1i64))?
+}
+
+priv fn action_log_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar("SELECT COUNT(*) FROM matron_change_log WHERE action = 'action:archive' AND table_name = 'action_items' AND row_key = '1' AND columns = ''", [])?
+}
+
+test "given Full policy, when detail renders, then the registered action link is visible" {
+    // Given
+    provide { ActionSite, ActionIdentity, Policy.Full, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        // When
+        let detail = write_get("/action_items/1")
+        let body = write_body(detail)
+        // Then
+        assert detail.status == 200u16
+        assert body.contains("Archive")
+        assert body.contains("/~matron/action/action_items/archive?id=1")
+    }
+}
+
+test "given a policy without action permission, when detail and direct action are requested, then the link is hidden and the request is 403" {
+    // Given
+    provide { ActionSite, ActionIdentity, ActionDenyPolicy, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        // When
+        let detail = write_get("/action_items/1")
+        let direct = write_get("/~matron/action/action_items/archive?id=1")
+        let post = write_post_form("/~matron/action/action_items/archive?id=1", "csrf_token=x&version=y")
+        // Then
+        assert detail.status == 200u16
+        assert !write_body(detail).contains("Archive")
+        assert direct.status == 403u16
+        assert post.status == 403u16
+    }
+}
+
+test "given ReadOnly policy, when the action is requested directly, then it is 403" {
+    // Given
+    provide { ActionSite, ActionIdentity, Policy.ReadOnly, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        // When
+        let res = write_get("/~matron/action/action_items/archive?id=1")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given a failing action policy, when the action screen is requested, then it is 503" {
+    // Given
+    provide { ActionSite, ActionIdentity, ActionFailPolicy, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        // When
+        let res = write_get("/~matron/action/action_items/archive?id=1")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given an allowed action, when confirmation renders, then it shows the row and does not change it" {
+    // Given
+    provide { ActionSite, ActionIdentity, Policy.Full, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        // When
+        let res = write_get("/~matron/action/action_items/archive?id=1")
+        let body = write_body(res)
+        let note: str = sql.scalar("SELECT note FROM action_items WHERE id = 1", [])?
+        let logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log", [])?
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Archive")
+        assert body.contains("initial")
+        assert body.contains("name=\"csrf_token\"")
+        assert body.contains("name=\"version\"")
+        assert note == "initial"
+        assert logs == 0i64
+    }
+}
+
+test "given an allowed action, when confirmed, then the handler and log share one transaction" {
+    // Given
+    provide { ActionSite, ActionIdentity, Policy.Full, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        let form = write_get("/~matron/action/action_items/archive?id=1")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let res = write_post_form("/~matron/action/action_items/archive?id=1", "csrf_token=${csrf}&version=${version}")
+        let note: str = sql.scalar("SELECT note FROM action_items WHERE id = 1", [])?
+        let logs = action_log_count()?
+        let revisions: i64 = sql.scalar("SELECT COUNT(*) FROM matron_row_versions WHERE table_name = 'action_items' AND row_key = '1' AND revision = 1", [])?
+        // Then
+        assert res.status == 303u16
+        assert res.header("location") == Option<view str>.Some("/action_items/1")
+        assert note == "archived"
+        assert logs == 1i64
+        assert revisions == 1i64
+    }
+}
+
+test "given a handler failure after a write, when confirmed, then everything rolls back" {
+    // Given
+    provide { ActionSite, ActionIdentity, Policy.Full, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        let form = write_get("/~matron/action/action_items/fail?id=1")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let res = write_post_form("/~matron/action/action_items/fail?id=1", "csrf_token=${csrf}&version=${version}")
+        let note: str = sql.scalar("SELECT note FROM action_items WHERE id = 1", [])?
+        let logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log", [])?
+        let revisions: i64 = sql.scalar("SELECT COUNT(*) FROM matron_row_versions", [])?
+        // Then
+        assert res.status == 400u16
+        assert write_body(res).contains("handler failed")
+        assert note == "initial"
+        assert logs == 0i64
+        assert revisions == 0i64
+    }
+}
+
+test "given a missing CSRF token, when the action is posted, then it is 403 and unchanged" {
+    // Given
+    provide { ActionSite, ActionIdentity, Policy.Full, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        let zeros: str = "0000000000000000000000000000000000000000000000000000000000000000"
+        // When
+        let res = write_post_form("/~matron/action/action_items/archive?id=1", "version=${zeros}")
+        let note: str = sql.scalar("SELECT note FROM action_items WHERE id = 1", [])?
+        // Then
+        assert res.status == 403u16
+        assert note == "initial"
+        assert action_log_count()? == 0i64
+    }
+}
+
+test "given a stale version, when the action is posted, then it is 409 and unchanged" {
+    // Given
+    provide { ActionSite, ActionIdentity, Policy.Full, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        let form = write_get("/~matron/action/action_items/archive?id=1")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        let zeros: str = "0000000000000000000000000000000000000000000000000000000000000000"
+        // When
+        let res = write_post_form("/~matron/action/action_items/archive?id=1", "csrf_token=${csrf}&version=${zeros}")
+        let note: str = sql.scalar("SELECT note FROM action_items WHERE id = 1", [])?
+        // Then
+        assert res.status == 409u16
+        assert note == "initial"
+        assert action_log_count()? == 0i64
+    }
+}
+
+test "given an out-of-scope row, when the action is requested, then it is 404" {
+    // Given
+    provide { ActionSite, ActionIdentity, ActionScopePolicy, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        sql.exec_script("INSERT INTO action_items (id, name, note, branch) VALUES (2, 'Other', 'hidden', 'west')")?
+        let visible = write_get("/~matron/action/action_items/archive?id=1")
+        let csrf = extract_hidden(write_body(visible), "csrf_token")
+        let version = extract_hidden(write_body(visible), "version")
+        // When
+        let get_hidden = write_get("/~matron/action/action_items/archive?id=2")
+        let post_hidden = write_post_form("/~matron/action/action_items/archive?id=2", "csrf_token=${csrf}&version=${version}")
+        let note: str = sql.scalar("SELECT note FROM action_items WHERE id = 2", [])?
+        // Then
+        assert visible.status == 200u16
+        assert get_hidden.status == 404u16
+        assert post_hidden.status == 404u16
+        assert note == "hidden"
+        assert action_log_count()? == 0i64
+    }
+}
+
+test "given a failing change log, when the action is posted, then the change rolls back" {
+    // Given
+    provide { ActionSite, ActionIdentity, Policy.Full, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        let form = write_get("/~matron/action/action_items/archive?id=1")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        sql.exec_script("CREATE TRIGGER ignore_action_log BEFORE INSERT ON matron_change_log BEGIN SELECT RAISE(IGNORE); END")?
+        // When
+        let res = write_post_form("/~matron/action/action_items/archive?id=1", "csrf_token=${csrf}&version=${version}")
+        let note: str = sql.scalar("SELECT note FROM action_items WHERE id = 1", [])?
+        let logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log", [])?
+        // Then
+        assert res.status == 500u16
+        assert note == "initial"
+        assert logs == 0i64
+    }
+}
+
+test "given an unknown action with Full policy, when requested directly, then it is 404" {
+    // Given
+    provide { ActionSite, ActionIdentity, Policy.Full, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        // When
+        let res = write_get("/~matron/action/action_items/unknown?id=1")
+        // Then
+        assert res.status == 404u16
+    }
+}
+
+test "given a model with an action and no CSRF key, when routes compile, then startup refuses" {
+    // Given
+    // When
+    provide { ActionNoKeySite, ActionIdentity, Policy.Full, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("csrf_key"),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}

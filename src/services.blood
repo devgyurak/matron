@@ -15,6 +15,12 @@ pub struct AuthError {
     pub message: str = "",
 }
 
+/// A custom action handler returned an error; Matron rolls the transaction back.
+@derive(Eq, Show)
+pub struct ActionError {
+    pub message: str = "",
+}
+
 /// A kind of action `Policy` may allow.
 @derive(Copy, Eq, Show)
 pub enum Action {
@@ -69,6 +75,8 @@ pub service Policy {
     fn validate() -> Option<str> { Option<str>.None }
     /// Whether this policy reads roles from the session role table.
     fn roles_required() -> bool { false }
+    /// Permission for one registered custom action on `table`; default denies.
+    fn allows_action(who: Principal, action: str, table: str) -> bool fails { AuthError } { false }
 }
 
 /// The built-in read-only policy: every authenticated principal may read, nothing else.
@@ -83,7 +91,21 @@ pub layer Policy.Full: Policy {
     fn allows(_who: Principal, _action: Action, _table: str) -> bool {
         true
     }
+
+    fn allows_action(_who: Principal, _action: str, _table: str) -> bool {
+        true
+    }
 }
+
+/// Custom action handlers run inside Matron's transaction. Apps add a wrapping layer.
+pub service Actions {
+    fn run(name: str, table: str, row_key: str, who: Principal, mut tx: sql.Tx) -> Result<(), ActionError> {
+        .Err(ActionError { message: "Action handler is not configured." })
+    }
+}
+
+/// Default action handler refuses unregistered actions.
+pub layer Actions.Default: Actions {}
 
 /// Brand and stylesheet configuration.
 pub struct Theme {

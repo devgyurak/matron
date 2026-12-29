@@ -2120,6 +2120,130 @@ priv fn sql_tx_read<T>(body: |mut sql.Tx| -> T from { body }) -> Result<T, DbFai
 }
 
 
+@derive(Eq, Show)
+priv struct ActionTxNotFound {}
+@derive(Eq, Show)
+priv struct ActionTxConflict {}
+@derive(Eq, Show)
+priv struct ActionTxRejected {
+    priv message: str,
+}
+@derive(Eq, Show)
+priv struct ActionTxDbFail {}
+
+/// Run one custom action on one row inside Matron's transaction. Scope, version, action handler,
+/// revision bump and change-log insert all share the transaction; any failure rolls everything
+/// back.
+priv fn sql_action_transaction(
+    who: Principal,
+    m: Model,
+    action_name: str,
+    move pk_val: DbValue,
+    submitted_version: str,
+    scope: TableScope,
+    csrf_key: str,
+    now_ns: i64,
+) -> ActionExecOutcome needs { Actions, sql.Db } {
+    let .Some(pk_name) = m.meta.pk else { return .DbFailed }
+    let all_cols: Vec<str> = model_columns_csv(m.clone())
+    let sel = sql.begin(10u64 + all_cols.len() * 2u64, 280u64)
+    sel.lit("SELECT ")
+    for i in 0u64..all_cols.len() {
+        if i > 0u64 {
+            sel.lit(", ")
+        }
+        sel.push_ident(all_cols[i])
+    }
+    sel.lit(" FROM ")
+    sel.push_ident(m.meta.table)
+    sel.lit(" WHERE ")
+    sel.push_ident(pk_name.clone())
+    sel.lit(" = ")
+    sel.push_val(sql_param_of(pk_val))
+    push_scope_and(mut sel, scope)
+    sel.lit(" LIMIT 2")
+    if sql_is_postgres() {
+        sel.lit(" FOR UPDATE")
+    }
+    let sel_q = sel.finish()
+    let table: str = m.meta.table.clone()
+    let who_c: Principal = who.clone()
+    let action_c: str = action_name.clone()
+    let version_c: str = submitted_version.clone()
+    let key_c: str = csrf_key.clone()
+    let result: ActionExecOutcome = try {
+        let out: ActionExecOutcome = sql.tx_write(|mut tx: sql.Tx| -> ActionExecOutcome {
+            let rows = tx_run_rows(tx, sel_q.clone())?
+            if rows.len() == 0u64 {
+                fail ActionTxNotFound {}
+            }
+            if rows.len() > 1u64 {
+                fail ActionTxConflict {}
+            }
+            let stored_key: str = match row_pk_text(all_cols, pk_name, rows[0].clone()) {
+                .Some(text) => text,
+                .None => fail ActionTxDbFail {},
+            }
+            let revision: i64 = match tx_row_revision(tx, table.clone(), stored_key.clone()) {
+                .Ok(n) => n,
+                .Err(_) => fail ActionTxDbFail {},
+            }
+            let current: str = row_version_token(
+                key_c,
+                table.clone(),
+                stored_key.clone(),
+                revision,
+                all_cols,
+                rows[0].clone(),
+            )
+            if !ct_eq_str(current, version_c) {
+                fail ActionTxConflict {}
+            }
+            match Actions.run(action_c, table.clone(), stored_key.clone(), who_c.clone(), mut tx) {
+                .Ok(_) => {},
+                .Err(err) => fail ActionTxRejected { message: err.message.clone() },
+            }
+            let _ = match tx_bump_row_revision(tx, table.clone(), stored_key.clone(), revision) {
+                .Ok(n) => n,
+                .Err(_) => fail ActionTxDbFail {},
+            }
+            let draft = ChangeLogDraft {
+                at: now_ns,
+                actor_id: who_c.id.clone(),
+                actor_label: who_c.label.clone(),
+                action: "action:${action_name}",
+                table_name: table.clone(),
+            }
+            let log_q = build_log_insert(draft, stored_key.clone(), "")
+            let logged = sql.Tx.exec(tx, log_q)?
+            if logged != 1i64 {
+                fail ActionTxDbFail {}
+            }
+            ActionExecOutcome.Done(stored_key)
+        })?
+        out
+    } catch {
+        ActionTxNotFound { .. } => ActionExecOutcome.NotFound,
+        ActionTxConflict { .. } => ActionExecOutcome.Conflict,
+        ActionTxRejected { message } => ActionExecOutcome.ActionFailed(message),
+        ActionTxDbFail { .. } => ActionExecOutcome.DbFailed,
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.UniqueViolation
+        | sql.Error.ForeignKeyViolation
+        | sql.Error.Constraint
+        | sql.Error.Syntax { .. }
+        | sql.Error.NotFound
+        | sql.Error.Decode
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal => ActionExecOutcome.DbFailed,
+    }
+    result
+}
+
 /// Run the delete transaction for one row. Failures roll the whole transaction back.
 priv fn sql_delete_transaction(
     who: Principal,

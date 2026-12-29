@@ -61,6 +61,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 | `POST /~matron/{table}/edit?id=...` | Optimistic update; a stale version is `409` |
 | `GET /~matron/{table}/delete?id=...` | Delete confirmation with affected rows, changed rows and blocking rows |
 | `POST /~matron/{table}/delete?id=...` | Recompute impact in one transaction, delete one row and its verified effects, then `303` to the list |
+| `GET /~matron/action/{table}/{action}?id=...` | Confirmation screen for one registered row action |
+| `POST /~matron/action/{table}/{action}?id=...` | CSRF/version/scope-checked action handler in one transaction with its log entry |
 | `GET /~matron/login` | Built-in login form when `Identity.session_enabled()` is true |
 | `POST /~matron/login` | Session login, then `303` |
 | `POST /~matron/logout` | CSRF-protected logout that deletes the server session |
@@ -102,7 +104,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   buttons render and every write route returns `403`. Form column names must belong to the
   table, be unique and avoid the reserved names `csrf_token`, `version` and the
   `__matron_empty` suffix.
-- Matron routes live under `/~matron/...` so they do not collide with table names or row keys.
+- Matron routes live under `/~matron/...` so they do not collide with table names or row keys;
+  custom actions use four-segment `/~matron/action/{table}/{action}` routes.
 - Every form post has the exact `application/x-www-form-urlencoded` media type (optional `;`
   parameters allowed) and is capped at `Site.max_form_bytes()` (default `MAX_FORM_BODY_BYTES`,
   64 KiB) inside Matron, so oversize posts inside the server limit get Matron's `413` page with
@@ -344,6 +347,24 @@ planned changes per child and evaluate the final row against the child's update 
 real row for unchanged columns so collation rules match, and block when that result would leave
 scope.
 
+## Custom actions
+
+`matron.action(column, name, label)` registers one action on a model's primary key table; a
+misspelt or foreign table name string or misspelt column does not compile, and startup also checks
+that the column is the primary key, names are unique ASCII `[A-Za-z0-9_-]`, and the model has a key.
+The detail screen shows a link only when `Policy.allows_action(who, name, table)` allows it; unknown
+actions are `404` after policy, denied actions are `403`. The confirmation `GET` shows the row using
+the list columns, a CSRF token and row version. The `POST` checks CSRF before reading other fields,
+then runs one Matron transaction: schema/scope row lookup with `FOR UPDATE` on PostgreSQL, version
+check (`409` on change), `Actions.run` on the row key, revision bump, and change-log insert with
+action `action:<name>` and empty columns. `Actions` is a service whose default layer refuses; an
+app supplies a wrapping layer (`needs { sql.Db, matron.Actions }`, `..`) that receives
+`mut tx: sql.Tx` and performs its writes there. Any handler error rolls back the whole transaction
+and returns `400`; a failed log or database statement returns `500` and rolls back. Custom actions
+use the Read row scope and require both Read and `allows_action`; models with actions require the
+CSRF key and change-log/version tables at startup even without form columns. `Policy.Full` allows
+actions and `Policy.ReadOnly`/the default deny them.
+
 ## Matron tables and session accounts
 
 - Apps create Matron tables explicitly with `matron.migrations(start_version)`, passing the next
@@ -415,7 +436,10 @@ scope.
 - `Site`: `models() -> Vec<Model>`, `theme() -> Theme`, `login_url() -> str`,
   `csrf_key() -> str`, `session_cookie_secure() -> bool`, `max_form_bytes() -> u64`; only the
   needed methods are overridden.
-- `Model`, `ModelOptions` (`list`, `search`, `form`, `page_size`), `Column`, `Align`, `col(c)`,
+- `ModelAction`, `action(column, name, label)`, `Actions` service/layer with `Actions.Default`,
+  `ActionError`; `Policy.allows_action(who, action, table)` defaults to deny and `Policy.Full`
+  allows it.
+- `Model`, `ModelOptions` (`list`, `search`, `form`, `actions`, `page_size`), `Column`, `Align`, `col(c)`,
   `cell(c, f)`, `input(c)`, `widget(c, f)`, `FormField`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`.
 - `Choice<T>`, `choice(value, label)`, `choices(c, items)`, `optional_choices(c, items)`,
   `foreign_key(c, target_key, target_label)`, `optional_foreign_key(c, target_key, target_label)`,
