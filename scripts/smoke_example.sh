@@ -5,8 +5,11 @@ set -eu
 BASE_URL="${BASE_URL:-http://127.0.0.1:8080}"
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-smoke-test-pass}"
+CLERK_USER="${CLERK_USER:-eastclerk}"
+CLERK_PASSWORD="${CLERK_PASSWORD:-clerk-test-pass}"
 TMP="$(mktemp -d)"
 JAR="$TMP/cookies"
+CJAR="$TMP/clerk-cookies"
 trap 'rm -rf "$TMP"' EXIT
 
 fail() {
@@ -166,6 +169,77 @@ code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/blocked.html" -w '%{http_code}' "$
 [ "$code" = "200" ] || fail "blocked preview returned $code"
 grep -q 'product_reviews' "$TMP/blocked.html" || fail "blocked preview does not show the blocking table"
 if grep -q 'type="submit">Delete</button>' "$TMP/blocked.html"; then fail "blocked preview has a delete button"; fi
+
+# Phase 4: role-scoped rows, custom action and custom page for the admin account.
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/tickets.html" -w '%{http_code}' "$BASE_URL/tickets")"
+[ "$code" = "200" ] || fail "tickets list returned $code"
+grep -q 'East Open' "$TMP/tickets.html" || fail "admin tickets list is missing East Open"
+grep -q 'East Archived' "$TMP/tickets.html" || fail "admin tickets list is missing East Archived"
+grep -q 'West Delivery' "$TMP/tickets.html" || fail "admin tickets list is missing West Delivery"
+grep -q 'href="/~matron/tickets/new">New' "$TMP/tickets.html" || fail "admin tickets list has no New button"
+grep -q 'href="/~matron/page/branch-summary/show"' "$TMP/tickets.html" || fail "admin menu has no Branch summary link"
+
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/branch_summary.html" -w '%{http_code}' "$BASE_URL/~matron/page/branch-summary/show")"
+[ "$code" = "200" ] || fail "branch summary page returned $code"
+grep -q 'Total tickets: 3' "$TMP/branch_summary.html" || fail "branch summary did not count all tickets"
+grep -q 'Archived tickets: 1' "$TMP/branch_summary.html" || fail "branch summary did not count archived tickets"
+
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/ticket1.html" -w '%{http_code}' "$BASE_URL/tickets/1")"
+[ "$code" = "200" ] || fail "ticket detail returned $code"
+grep -q 'href="/~matron/action/tickets/escalate?id=1"' "$TMP/ticket1.html" || fail "admin ticket detail has no Escalate action"
+before_priority="$(sed -n 's/.*<dt>Priority<\/dt><dd>\([0-9][0-9]*\)<\/dd>.*/\1/p' "$TMP/ticket1.html" | head -n 1)"
+[ -n "$before_priority" ] || fail "ticket detail has no priority value"
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/escalate.html" -w '%{http_code}' "$BASE_URL/~matron/action/tickets/escalate?id=1")"
+[ "$code" = "200" ] || fail "action confirmation returned $code"
+token="$(csrf "$TMP/escalate.html")"
+ver="$(version "$TMP/escalate.html")"
+[ -n "$token" ] || fail "action confirmation has no CSRF token"
+[ -n "$ver" ] || fail "action confirmation has no version"
+result="$(curl -sS -b "$JAR" -c "$JAR" -o /dev/null -w '%{http_code} %{redirect_url}' \
+  --data-urlencode "csrf_token=$token" \
+  --data-urlencode "version=$ver" \
+  "$BASE_URL/~matron/action/tickets/escalate?id=1")"
+[ "$result" = "303 $BASE_URL/tickets/1" ] || fail "action post returned $result"
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/ticket1_after.html" -w '%{http_code}' "$BASE_URL/tickets/1")"
+[ "$code" = "200" ] || fail "ticket detail after action returned $code"
+after_priority="$(sed -n 's/.*<dt>Priority<\/dt><dd>\([0-9][0-9]*\)<\/dd>.*/\1/p' "$TMP/ticket1_after.html" | head -n 1)"
+[ -n "$after_priority" ] || fail "ticket detail after action has no priority value"
+[ "$after_priority" = "$((before_priority + 1))" ] || fail "action did not increment priority ($before_priority -> $after_priority)"
+
+# Phase 4: the clerk role sees only its branch's non-archived row, with no custom action,
+# no page menu link and no create/delete buttons.
+code="$(curl -sS -c "$CJAR" -o "$TMP/clerk_login.html" -w '%{http_code}' "$BASE_URL/~matron/login")"
+[ "$code" = "200" ] || fail "clerk login page returned $code"
+token="$(csrf "$TMP/clerk_login.html")"
+[ -n "$token" ] || fail "clerk login page has no CSRF token"
+code="$(curl -sS -b "$CJAR" -c "$CJAR" -o /dev/null -w '%{http_code}' \
+  --data-urlencode "csrf_token=$token" \
+  --data-urlencode "username=$CLERK_USER" \
+  --data-urlencode "password=$CLERK_PASSWORD" \
+  "$BASE_URL/~matron/login")"
+[ "$code" = "303" ] || fail "clerk login returned $code"
+code="$(curl -sS -b "$CJAR" -c "$CJAR" -o "$TMP/clerk_tickets.html" -w '%{http_code}' "$BASE_URL/tickets")"
+[ "$code" = "200" ] || fail "clerk tickets list returned $code"
+grep -q 'East Open' "$TMP/clerk_tickets.html" || fail "clerk cannot see East Open"
+if grep -q 'East Archived' "$TMP/clerk_tickets.html"; then fail "clerk sees the archived ticket hidden by the policy wrapper"; fi
+if grep -q 'West Delivery' "$TMP/clerk_tickets.html"; then fail "clerk sees the other branch ticket"; fi
+if grep -q 'href="/~matron/tickets/new">New' "$TMP/clerk_tickets.html"; then fail "clerk has a New button"; fi
+if grep -q 'href="/~matron/page/branch-summary/show"' "$TMP/clerk_tickets.html"; then fail "clerk menu exposes the admin page"; fi
+code="$(curl -sS -b "$CJAR" -c "$CJAR" -o "$TMP/clerk_ticket1.html" -w '%{http_code}' "$BASE_URL/tickets/1")"
+[ "$code" = "200" ] || fail "clerk ticket detail returned $code"
+grep -q 'href="/~matron/tickets/edit?id=1"' "$TMP/clerk_ticket1.html" || fail "clerk has no edit link on its row"
+if grep -q 'href="/~matron/action/tickets/escalate?id=1"' "$TMP/clerk_ticket1.html"; then fail "clerk detail exposes the admin action"; fi
+if grep -q 'href="/~matron/tickets/delete?id=1"' "$TMP/clerk_ticket1.html"; then fail "clerk detail exposes delete"; fi
+code="$(curl -sS -b "$CJAR" -c "$CJAR" -o /dev/null -w '%{http_code}' "$BASE_URL/tickets/2")"
+[ "$code" = "404" ] || fail "clerk archived row returned $code"
+code="$(curl -sS -b "$CJAR" -c "$CJAR" -o /dev/null -w '%{http_code}' "$BASE_URL/tickets/3")"
+[ "$code" = "404" ] || fail "clerk other-branch row returned $code"
+code="$(curl -sS -b "$CJAR" -c "$CJAR" -o /dev/null -w '%{http_code}' "$BASE_URL/products")"
+[ "$code" = "403" ] || fail "clerk products route returned $code"
+code="$(curl -sS -b "$CJAR" -c "$CJAR" -o /dev/null -w '%{http_code}' "$BASE_URL/~matron/page/branch-summary/show")"
+[ "$code" = "403" ] || fail "clerk direct page request returned $code"
+code="$(curl -sS -b "$CJAR" -c "$CJAR" -o /dev/null -w '%{http_code}' "$BASE_URL/~matron/action/tickets/escalate?id=1")"
+[ "$code" = "403" ] || fail "clerk direct action request returned $code"
 
 code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/home.html" -w '%{http_code}' "$BASE_URL/products")"
 [ "$code" = "200" ] || fail "list before logout returned $code"

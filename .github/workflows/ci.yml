@@ -40,6 +40,7 @@ jobs:
           PORT=38180 MATRON_SQLITE=/tmp/matron-shop.db \
             MATRON_CSRF_KEY=0123456789abcdef0123456789abcdef \
             MATRON_ADMIN_USER=admin MATRON_ADMIN_PASSWORD=smoke-test-pass \
+            MATRON_CLERK_USER=eastclerk MATRON_CLERK_PASSWORD=clerk-test-pass \
             MATRON_COOKIE_SECURE=0 /tmp/matron-shop &
           pid=$!
           trap 'kill $pid 2>/dev/null || true' EXIT
@@ -86,6 +87,7 @@ jobs:
           PORT=38181 \
             MATRON_CSRF_KEY=0123456789abcdef0123456789abcdef \
             MATRON_ADMIN_USER=admin MATRON_ADMIN_PASSWORD=smoke-test-pass \
+            MATRON_CLERK_USER=eastclerk MATRON_CLERK_PASSWORD=clerk-test-pass \
             MATRON_COOKIE_SECURE=0 /tmp/matron-shop &
           pid=$!
           trap 'kill $pid 2>/dev/null || true' EXIT

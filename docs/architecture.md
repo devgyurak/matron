@@ -1,9 +1,10 @@
 # Architecture
 
 Matron is a library package and the workspace member `"."`. Phase 1 read screens, phase 2 write
-screens, CSRF protection, change log and built-in session accounts, and phase 3 relations (enum
-choices, foreign-key selection, delete impact preview and execution) are implemented in `src/`;
-the shop app in `examples/shop` is a separate workspace member. See [spec.md](spec.md) for the
+screens, CSRF protection, change log and built-in session accounts, phase 3 relations (enum
+choices, foreign-key selection, delete impact preview and execution), and phase 4 extensions
+(custom actions, custom pages, role policies with row scope, and signed proxy-header identity)
+are implemented in `src/`; the shop app in `examples/shop` is a separate workspace member. See [spec.md](spec.md) for the
 product scope and [decisions.md](decisions.md) for choices made along the way.
 
 ## Layout
