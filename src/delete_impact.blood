@@ -1,0 +1,460 @@
+/// Delete impact policy evaluation, preview loading and transactional execution.
+namespace matron
+
+priv struct TableGate {
+    priv table: str,
+    priv read_allowed: bool,
+    priv delete_allowed: bool,
+    priv update_allowed: bool,
+}
+
+priv struct ImpactEvaluation {
+    priv policy_failed: bool,
+    priv policy_denied: bool,
+    priv unresolved: bool,
+    priv limit_exceeded: bool,
+    priv has_blocking: bool,
+    priv allow_delete: bool,
+    priv gates: Vec<TableGate>,
+}
+
+priv enum PreviewLoadOutcome {
+    Ok(DeleteImpact, str),
+    NotFound,
+    DbFailed,
+}
+
+priv enum DeleteExecOutcome {
+    Deleted,
+    NotFound,
+    Conflict(DeleteImpact, str),
+    Blocked(DeleteImpact, str, bool),
+    PolicyFailed,
+    DbFailed,
+}
+
+priv fn gate_find(list: Vec<TableGate>, table: str) -> Option<TableGate> {
+    for i in 0u64..list.len() {
+        if list[i].table == table {
+            return .Some(list[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn impact_table_gate(eval: ImpactEvaluation, table: str) -> TableGate {
+    match gate_find(eval.gates.clone(), table) {
+        .Some(g) => g,
+        .None => TableGate { table: table.clone(), read_allowed: false, delete_allowed: false, update_allowed: false },
+    }
+}
+
+priv fn impact_has_deleted_table(impact: DeleteImpact, table: str) -> bool {
+    for i in 0u64..impact.deleted.len() {
+        if impact.deleted[i].table == table {
+            return true
+        }
+    }
+    false
+}
+
+priv fn impact_has_updated_table(impact: DeleteImpact, table: str) -> bool {
+    for i in 0u64..impact.updated.len() {
+        if impact.updated[i].row.table == table {
+            return true
+        }
+    }
+    false
+}
+
+priv fn impact_collect_tables(impact: DeleteImpact) -> Vec<str> {
+    let tables: Vec<str> = []
+    for i in 0u64..impact.deleted.len() {
+        push_unique_str(mut tables, impact.deleted[i].table.clone())
+    }
+    for i in 0u64..impact.updated.len() {
+        push_unique_str(mut tables, impact.updated[i].row.table.clone())
+    }
+    for i in 0u64..impact.blocking.len() {
+        push_unique_str(mut tables, impact.blocking[i].row.table.clone())
+    }
+    tables
+}
+
+/// Ask Policy for Read on every affected table, Delete on cascaded tables and Update on
+/// SET NULL/SET DEFAULT tables. Unregistered tables are asked by name as well.
+priv fn evaluate_impact(who: Principal, impact: DeleteImpact) -> ImpactEvaluation needs { Policy } {
+    if impact.unresolved || impact.limit_exceeded {
+        return ImpactEvaluation {
+            policy_failed: false,
+            policy_denied: false,
+            unresolved: impact.unresolved,
+            limit_exceeded: impact.limit_exceeded,
+            has_blocking: impact.blocking.len() > 0u64,
+            allow_delete: false,
+            gates: [],
+        }
+    }
+    let tables: Vec<str> = impact_collect_tables(impact.clone())
+    let gates: Vec<TableGate> = []
+    let policy_denied: bool = false
+    for i in 0u64..tables.len() {
+        let table: str = tables[i].clone()
+        let read_allowed: bool = match gate_policy(who, Action.Read, table) {
+            GateDecision.Allowed => true,
+            GateDecision.Denied => false,
+            GateDecision.Failed => return ImpactEvaluation {
+                policy_failed: true,
+                policy_denied: false,
+                unresolved: false,
+                limit_exceeded: false,
+                has_blocking: false,
+                allow_delete: false,
+                gates: [],
+            },
+        }
+        let delete_allowed: bool = true
+        if impact_has_deleted_table(impact, table.clone()) {
+            match gate_policy(who, Action.Delete, table) {
+                GateDecision.Allowed => {},
+                GateDecision.Denied => {
+                    delete_allowed = false
+                    policy_denied = true
+                },
+                GateDecision.Failed => return ImpactEvaluation {
+                    policy_failed: true,
+                    policy_denied: false,
+                    unresolved: false,
+                    limit_exceeded: false,
+                    has_blocking: false,
+                    allow_delete: false,
+                    gates: [],
+                },
+            }
+        }
+        let update_allowed: bool = true
+        if impact_has_updated_table(impact, table.clone()) {
+            match gate_policy(who, Action.Update, table) {
+                GateDecision.Allowed => {},
+                GateDecision.Denied => {
+                    update_allowed = false
+                    policy_denied = true
+                },
+                GateDecision.Failed => return ImpactEvaluation {
+                    policy_failed: true,
+                    policy_denied: false,
+                    unresolved: false,
+                    limit_exceeded: false,
+                    has_blocking: false,
+                    allow_delete: false,
+                    gates: [],
+                },
+            }
+        }
+        gates.push(TableGate { table, read_allowed, delete_allowed, update_allowed })
+    }
+    let has_blocking: bool = impact.blocking.len() > 0u64
+    let allow_delete: bool = !policy_denied && !has_blocking && !impact.unresolved && !impact.limit_exceeded
+    ImpactEvaluation {
+        policy_failed: false,
+        policy_denied,
+        unresolved: impact.unresolved,
+        limit_exceeded: impact.limit_exceeded,
+        has_blocking,
+        allow_delete,
+        gates,
+    }
+}
+
+priv fn impact_root_model_row(m: Model, impact: DeleteImpact) -> Option<DbRow> {
+    if impact.deleted.len() == 0u64 || !impact.deleted[0].is_root {
+        return .None
+    }
+    let root: ImpactRow = impact.deleted[0].clone()
+    let cols: Vec<str> = model_columns_csv(m.clone())
+    let vals: Vec<DbValue> = []
+    for i in 0u64..cols.len() {
+        match impact_row_by_col(root, cols[i].clone()) {
+            .Some(v) => vals.push(v),
+            .None => return .None,
+        }
+    }
+    .Some(DbRow { vals })
+}
+
+/// Fresh signed delete token binding the parent row version and the whole impact fingerprint.
+priv fn delete_token_from_impact(tx: sql.Tx, csrf_key: str, m: Model, impact: DeleteImpact) -> Result<str, DbFailure> needs { sql.Db } {
+    let root_row: DbRow = match impact_root_model_row(m.clone(), impact.clone()) {
+        .Some(r) => r,
+        .None => return .Ok(""),
+    }
+    let pk_name: str = match m.meta.pk {
+        .Some(pk) => pk,
+        .None => return .Ok(""),
+    }
+    let pk_idx: u64 = match model_column_index(m.clone(), pk_name.clone()) {
+        .Some(i) => i,
+        .None => return .Ok(""),
+    }
+    let canonical_id: str = match db_value_text(root_row.vals[pk_idx].clone()) {
+        .Some(s) => s,
+        .None => return .Ok(""),
+    }
+    let revision: i64 = match sql_tx_read_revision(tx, m.meta.table.clone(), canonical_id.clone()) {
+        .Ok(n) => n,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    let all_cols: Vec<str> = model_columns_csv(m.clone())
+    let base: str = row_version_token(csrf_key, m.meta.table.clone(), canonical_id, revision, all_cols.view_of(), root_row)
+    .Ok(hmac_sha256_hex(csrf_key, "matron-delete-v1|${base}|${impact.fingerprint}"))
+}
+
+priv fn delete_token_fallback(tx: sql.Tx, csrf_key: str, m: Model, move pk_val: DbValue, fingerprint: str) -> Result<str, DbFailure> needs { sql.Db } {
+    let pk_name: str = match m.meta.pk {
+        .Some(pk) => pk,
+        .None => return .Ok(""),
+    }
+    let cols: Vec<str> = model_columns_csv(m.clone())
+    let filters: Vec<(str, DbValue)> = [(pk_name.clone(), pk_val)]
+    let rows: Vec<DbRow> = match sql_tx_select_where(tx, m.meta.table.clone(), cols.clone(), filters, [], 2u64) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    if rows.len() != 1u64 || rows[0].vals.len() != cols.len() {
+        return .Ok("")
+    }
+    let pk_idx: u64 = match model_column_index(m.clone(), pk_name) {
+        .Some(i) => i,
+        .None => return .Ok(""),
+    }
+    let canonical_id: str = match db_value_text(rows[0].vals[pk_idx].clone()) {
+        .Some(s) => s,
+        .None => return .Ok(""),
+    }
+    let revision: i64 = match sql_tx_read_revision(tx, m.meta.table.clone(), canonical_id.clone()) {
+        .Ok(n) => n,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    let base: str = row_version_token(csrf_key, m.meta.table.clone(), canonical_id, revision, cols.view_of(), rows[0].clone())
+    .Ok(hmac_sha256_hex(csrf_key, "matron-delete-v1|${base}|${fingerprint}"))
+}
+
+/// Compute the delete preview inside one read-only transaction and sign its version token.
+priv fn load_delete_impact(
+    who: Principal,
+    m: Model,
+    move pk_val: DbValue,
+    csrf_key: str,
+) -> PreviewLoadOutcome needs { sql.Db } {
+    let who_c: Principal = who.clone()
+    let m_c: Model = m.clone()
+    let pk_c: DbValue = pk_val
+    let key_c: str = csrf_key.clone()
+    let result: Result<PreviewLoadOutcome, DbFailure> = sql_tx_read(|mut tx: sql.Tx| -> PreviewLoadOutcome {
+        let cat: Catalog = match catalog_load(tx) {
+            .Ok(c) => c,
+            .Err(_) => return .DbFailed,
+        }
+        let pk_name: str = match m_c.meta.pk {
+            .Some(pk) => pk,
+            .None => return .DbFailed,
+        }
+        let impact_outcome: ImpactOutcome = compute_impact(tx, who_c.clone(), cat, m_c.meta.table.clone(), pk_name, pk_c.clone())
+        match impact_outcome {
+            .Ok(impact) => {
+                let mut_token: str = match delete_token_from_impact(tx, key_c.clone(), m_c.clone(), impact.clone()) {
+                    .Ok(t) => t,
+                    .Err(_) => return .DbFailed,
+                }
+                let token: str = if mut_token.len() > 0u64 {
+                    mut_token
+                } else {
+                    match delete_token_fallback(tx, key_c.clone(), m_c.clone(), pk_c.clone(), impact.fingerprint.clone()) {
+                        .Ok(t) => t,
+                        .Err(_) => return .DbFailed,
+                    }
+                }
+                .Ok(impact, token)
+            },
+            .NotFound => .NotFound,
+            .DbFailed => .DbFailed,
+        }
+    })
+    match result {
+        .Ok(outcome) => outcome,
+        .Err(_) => .DbFailed,
+    }
+}
+
+priv fn draft_for_row(move who: Principal, action: str, table: str, now_ns: i64) -> ChangeLogDraft {
+    ChangeLogDraft {
+        at: now_ns,
+        actor_id: who.id.clone(),
+        actor_label: who.label.clone(),
+        action: action.clone(),
+        table_name: table.clone(),
+    }
+}
+
+priv fn bump_impact_revision(tx: sql.Tx, table: str, row_key: str) -> Result<(), DbFailure> needs { sql.Db } {
+    let current: i64 = match sql_tx_read_revision(tx, table.clone(), row_key.clone()) {
+        .Ok(n) => n,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    match sql_tx_bump_revision(tx, table, row_key, current) {
+        .Ok(_) => .Ok(()),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// Execute a delete inside an open write transaction: lock, recompute impact, check Policy and the
+/// confirmed version, log every affected row, delete the parent and verify every planned effect.
+priv fn delete_impact_run(
+    tx: sql.Tx,
+    who: Principal,
+    m: Model,
+    move pk_val: DbValue,
+    submitted_version: str,
+    csrf_key: str,
+    now_ns: i64,
+) -> Result<DeleteExecOutcome, DbFailure> needs { Policy, sql.Db } {
+    let who_c: Principal = who.clone()
+    let m_c: Model = m.clone()
+    let pk_c: DbValue = pk_val
+    let version_c: str = submitted_version.clone()
+    let key_c: str = csrf_key.clone()
+    let result: Result<DeleteExecOutcome, DbFailure> = {
+        let cat: Catalog = match catalog_load(tx) {
+            .Ok(c) => c,
+            .Err(_) => return .Err(DbFailure {}),
+        }
+        let lock_tables: Vec<str> = impact_lock_tables(cat.clone(), m_c.meta.table.clone())
+        match sql_tx_lock_tables(tx, lock_tables.view_of()) {
+            .Ok(_) => {},
+            .Err(_) => return .Err(DbFailure {}),
+        }
+        let pk_name: str = match m_c.meta.pk {
+            .Some(pk) => pk,
+            .None => return .Err(DbFailure {}),
+        }
+        let impact: DeleteImpact = match compute_impact(tx, who_c.clone(), cat, m_c.meta.table.clone(), pk_name.clone(), pk_c.clone()) {
+            .Ok(i) => i,
+            .NotFound => return .Ok(DeleteExecOutcome.NotFound),
+            .DbFailed => return .Err(DbFailure {}),
+        }
+        let eval: ImpactEvaluation = evaluate_impact(who_c.clone(), impact.clone())
+        if eval.policy_failed {
+            return .Ok(DeleteExecOutcome.PolicyFailed)
+        }
+        let fresh_token: str = match delete_token_from_impact(tx, key_c, m_c.clone(), impact.clone()) {
+            .Ok(t) => t,
+            .Err(_) => return .Err(DbFailure {}),
+        }
+        if !eval.allow_delete {
+            return .Ok(DeleteExecOutcome.Blocked(impact, fresh_token, eval.policy_denied))
+        }
+        if !ct_eq_str(fresh_token, version_c) {
+            return .Ok(DeleteExecOutcome.Conflict(impact, fresh_token))
+        }
+        // Log every affected row and bump its revision before deleting; any failure rolls back.
+        for i in 0u64..impact.deleted.len() {
+            let row: ImpactRow = impact.deleted[i].clone()
+            let draft: ChangeLogDraft = draft_for_row(who_c.clone(), "delete", row.table.clone(), now_ns)
+            match sql_tx_log(tx, draft, row.key_text.clone(), "") {
+                .Ok(_) => {},
+                .Err(_) => return .Err(DbFailure {}),
+            }
+            match bump_impact_revision(tx, row.table.clone(), row.key_text.clone()) {
+                .Ok(_) => {},
+                .Err(_) => return .Err(DbFailure {}),
+            }
+        }
+        for i in 0u64..impact.updated.len() {
+            let update: ImpactUpdateRow = impact.updated[i].clone()
+            let cols_text: str = join_names(update.columns.clone())
+            let draft: ChangeLogDraft = draft_for_row(who_c.clone(), "update", update.row.table.clone(), now_ns)
+            match sql_tx_log(tx, draft, update.row.key_text.clone(), cols_text) {
+                .Ok(_) => {},
+                .Err(_) => return .Err(DbFailure {}),
+            }
+            match bump_impact_revision(tx, update.row.table.clone(), update.row.key_text.clone()) {
+                .Ok(_) => {},
+                .Err(_) => return .Err(DbFailure {}),
+            }
+        }
+        let root_filters: Vec<(str, DbValue)> = [(pk_name.clone(), pk_c.clone())]
+        match sql_tx_delete_where(tx, m_c.meta.table.clone(), root_filters) {
+            .Ok(n) => if n != 1i64 { return .Err(DbFailure {}) },
+            .Err(_) => return .Err(DbFailure {}),
+        }
+        // Verify every planned cascaded delete actually happened.
+        for i in 1u64..impact.deleted.len() {
+            let row: ImpactRow = impact.deleted[i].clone()
+            let filters: Vec<(str, DbValue)> = []
+            for k in 0u64..row.pk_cols.len() {
+                filters.push((row.pk_cols[k].clone(), row.pk_vals[k].clone()))
+            }
+            let probe_cols: Vec<str> = [row.pk_cols[0].clone()]
+            let rows: Vec<DbRow> = match sql_tx_select_where(tx, row.table.clone(), probe_cols, filters, [], 1u64) {
+                .Ok(r) => r,
+                .Err(_) => return .Err(DbFailure {}),
+            }
+            if rows.len() != 0u64 {
+                return .Err(DbFailure {})
+            }
+        }
+        // Verify every planned SET NULL / SET DEFAULT changed the expected columns.
+        for i in 0u64..impact.updated.len() {
+            let update: ImpactUpdateRow = impact.updated[i].clone()
+            let filters: Vec<(str, DbValue)> = []
+            for k in 0u64..update.row.pk_cols.len() {
+                filters.push((update.row.pk_cols[k].clone(), update.row.pk_vals[k].clone()))
+            }
+            let rows: Vec<DbRow> = match sql_tx_select_where(tx, update.row.table.clone(), update.row.cols.clone(), filters, [], 2u64) {
+                .Ok(r) => r,
+                .Err(_) => return .Err(DbFailure {}),
+            }
+            if rows.len() != 1u64 {
+                return .Err(DbFailure {})
+            }
+            let after: DbRow = rows[0].clone()
+            for ci in 0u64..update.columns.len() {
+                let col: str = update.columns[ci].clone()
+                let col_idx: u64 = 0u64
+                let found: bool = false
+                for k in 0u64..update.row.cols.len() {
+                    if update.row.cols[k] == col {
+                        col_idx = k
+                        found = true
+                    }
+                }
+                if !found || col_idx >= after.vals.len() {
+                    return .Err(DbFailure {})
+                }
+                let old_value: DbValue = update.row.vals[col_idx].clone()
+                let new_value: DbValue = after.vals[col_idx].clone()
+                if update.null_columns.contains(col.clone()) {
+                    if !(new_value is DbValue.Null) {
+                        return .Err(DbFailure {})
+                    }
+                } else if db_values_equal(old_value, new_value) {
+                    return .Err(DbFailure {})
+                }
+            }
+        }
+        .Ok(DeleteExecOutcome.Deleted)
+    }
+    result
+}
+
+/// Execute a delete through the official transaction wrapper.
+priv fn execute_delete_impact(
+    who: Principal,
+    m: Model,
+    move pk_val: DbValue,
+    submitted_version: str,
+    csrf_key: str,
+    now_ns: i64,
+) -> DeleteExecOutcome needs { Policy, sql.Db } {
+    sql_delete_transaction(who, m, pk_val, submitted_version, csrf_key, now_ns)
+}

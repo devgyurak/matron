@@ -1,9 +1,10 @@
 # Architecture
 
-Matron is a library package and the workspace member `"."`. Phase 1 read screens and phase 2
-write screens, CSRF protection, change log and the built-in session accounts are implemented in
-`src/`; the shop app in `examples/shop` is a separate workspace member. See [spec.md](spec.md)
-for the product scope and [decisions.md](decisions.md) for choices made along the way.
+Matron is a library package and the workspace member `"."`. Phase 1 read screens, phase 2 write
+screens, CSRF protection, change log and built-in session accounts, and phase 3 relations (enum
+choices, foreign-key selection, delete impact preview and execution) are implemented in `src/`;
+the shop app in `examples/shop` is a separate workspace member. See [spec.md](spec.md) for the
+product scope and [decisions.md](decisions.md) for choices made along the way.
 
 ## Layout
 
@@ -13,6 +14,8 @@ for the product scope and [decisions.md](decisions.md) for choices made along th
 | `package.blood` | The package `matron`: dependencies, capabilities and `refusals/` |
 | `src/` | The package, `namespace matron` |
 | `src/official/` | Every call to the official `sql` and `http` packages |
+| `src/choices.blood`, `src/foreign_keys.blood` | Typed enum choice and foreign-key form registration, rendering and validation |
+| `src/relations.blood`, `src/delete_impact.blood`, `src/delete_preview.blood` | Related-row reads, database catalog loading, delete impact computation, policy evaluation, transactional execution and preview HTML |
 | `examples/shop/` | The example app, its own workspace member |
 | `examples/README.md` | How to run the example on SQLite and PostgreSQL, and the grant lines |
 | `refusals/` | Code that must not compile, one promise per file |
@@ -56,8 +59,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 | `POST /~matron/{table}/new` | Validate and create one row, then `303` to detail |
 | `GET /~matron/{table}/edit?id=...` | Edit form with a version token |
 | `POST /~matron/{table}/edit?id=...` | Optimistic update; a stale version is `409` |
-| `GET /~matron/{table}/delete?id=...` | Delete confirmation |
-| `POST /~matron/{table}/delete?id=...` | Delete one row, then `303` to the list |
+| `GET /~matron/{table}/delete?id=...` | Delete confirmation with affected rows, changed rows and blocking rows |
+| `POST /~matron/{table}/delete?id=...` | Recompute impact in one transaction, delete one row and its verified effects, then `303` to the list |
 | `GET /~matron/login` | Built-in login form when `Identity.session_enabled()` is true |
 | `POST /~matron/login` | Session login, then `303` |
 | `POST /~matron/logout` | CSRF-protected logout that deletes the server session |
@@ -148,13 +151,106 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 - Successful create, update and delete return `303`. Unique and foreign-key violations are
   readable `400` responses on create/update; deleting a referenced row is `409`. Database
   failures are `500` without SQL or row values in the page.
-- A database `ON DELETE CASCADE` can remove child rows without Matron checking `Policy` or
-  logging those child rows; Matron only controls the parent row it deletes. Showing what a delete
-  affects and handling cascades belongs to the phase 3 preview.
+- Delete impact is computed from the database catalog, checked against `Policy` for every
+  affected table, logged row by row and verified in the same transaction as the delete. See
+  [Relations, choices and delete impact](#relations-choices-and-delete-impact).
 - Each write inserts one `matron_change_log` row in the same transaction with timestamp,
   `Principal.id`, `Principal.label`, action, table, row key and the comma-separated changed column
   names. Values are never logged. A failed log insert rolls the change back on SQLite and
   PostgreSQL.
+
+## Relations, choices and delete impact
+
+### Enum choices
+
+`matron.choices(c, items)` registers choices for a non-optional column and
+`matron.optional_choices(c, items)` for `Option<T>`; `matron.choice(value, label)` describes one
+value. The column and the choice values share the same Rust-like generic type `T`, so a wrong
+column is an `unknown_field` compile error and a wrong value type is `type_mismatch`. An app custom
+enum works when it implements `sql.ToVal` and `sql.FromVal`, as it must for `sql.Table`. Choice
+keys are the `ToVal` scalar encoded as text; duplicate or empty keys and empty choice lists refuse
+startup naming the column. A submitted value not in the list is `400`; a value already stored
+outside the list is rendered as an extra selected option and preserved exactly when another field
+changes. The empty option of an optional select stores `NULL`. Form columns ending in
+`__matron_empty` are reserved; foreign-key protocol names ending in `__matron_q` and
+`__matron_search` are reserved too.
+
+The design check compiled a custom `Status` enum with `sql.ToVal`/`sql.FromVal` in `sql.Table` and
+`matron.choices`, and an `Option<i64>` foreign-key column against a non-optional `i64` target key.
+Both wrong-type cases are refused in `refusals/choices_type_mismatch.blood`,
+`refusals/foreign_key_type_mismatch.blood` and the misspelt-column cases in
+`refusals/choices_column_typo.blood` and `refusals/foreign_key_column_typo.blood`.
+
+### Foreign-key selection
+
+`matron.foreign_key(c, target_key, target_label)` registers a required foreign key and
+`matron.optional_foreign_key(c, target_key, target_label)` a nullable one whose target key is
+non-optional. The child and target key column types must match; the target key and label must come
+from the same table, which is checked at startup. Every target query asks `Policy.Read` on the
+target table by name (whether or not the target is a registered model). Denial renders no target
+names or rows and rejects a changed non-null key with `403`; an unchanged stored value and clearing
+a nullable key remain possible. Before writing, a non-null key is verified in the target table by
+matching `CAST(key AS TEXT)` and the stored typed key value is used; a missing key is `400` and the
+database stays unchanged.
+
+A target with at most `FK_DIRECT_LIMIT` (50) rows renders a direct select. More rows render a
+search input and submit button inside the same form; submitting it re-renders the form with the
+raw entered values, the search term and up to `FK_SEARCH_LIMIT` (50) matches, without writing.
+The current value stays selected even when it is outside the search results, and target labels are
+escaped through the official `html` package (`html.Buffer`, because interpolating an `Html`
+fragment inside `<select>` is refused). All related-row reads for both choices and delete impact
+live in `src/relations.blood` so phase 4 row scope has one place to add its condition.
+
+### Delete impact and execution
+
+The delete preview reads the actual catalog, not registration metadata. SQLite loads
+`sqlite_master`, `PRAGMA table_info` and `PRAGMA foreign_key_list`; PostgreSQL loads table columns,
+primary keys and `pg_constraint` foreign keys with `unnest(conkey, confkey) WITH ORDINALITY`,
+`confdeltype`/`confupdtype`/`confmatchtype`, `pg_attribute` and `pg_class`. Catalog identifiers are
+quoted as identifiers; request text is never used as a table name. The design check confirmed on
+SQLite 3.50 (through the pinned driver) and PostgreSQL 17 that both catalog shapes work; on SQLite
+`SELECT ... FROM pragma_foreign_key_list(...)` fails, so PRAGMA queries are used.
+
+Impact is computed as a closure from the deleted row over every foreign key where the current
+table is the parent: `CASCADE` adds child rows to the delete set recursively, `SET NULL`/`SET
+DEFAULT` add rows to the update set, and `NO ACTION`/`RESTRICT` add blocking rows. Composite keys,
+multi-hop chains, cycles, self-references, non-primary unique targets and multiple foreign keys to
+the same table are followed; rows already scheduled for delete are not updated or blocked twice.
+Any catalog entry that cannot be interpreted (missing table or column, unknown action or match
+kind, an affected row in a table without a primary key) or an `ON UPDATE` action that would react
+to a `SET NULL`/`SET DEFAULT` column change blocks the delete instead of being ignored. A `SET
+NULL` on a non-nullable column and a `SET DEFAULT` on a non-nullable column without a default are
+blocking rows. At most `DELETE_IMPACT_LIMIT` (100) rows may be affected, counting the target row;
+more is refused with a reason and no partial preview or deletion. Each table group shows at most
+`DELETE_PREVIEW_ROWS` (20) rows, with a note when more exist.
+
+The preview separates rows that will be deleted, rows whose values will change and rows that block
+deletion. A registered model's rows are shown through its list columns when `Policy.Read` allows
+the table; an unregistered table shows only its name and row count; a table without `Read` shows
+only "There is related data you cannot view." and never its name or values. For every cascaded
+delete table `Policy.Delete` is asked by table name, and for every `SET NULL`/`SET DEFAULT` table
+`Policy.Update` is asked; an unregistered table is still asked by name. Any denied action blocks
+deletion and hides the denied table's rows; a strategy failure is `503`. A blocking row removes
+the delete button, and a direct post is refused (`409`, or `403` for related policy denial).
+
+The delete form's signed version token, still 64 hex characters, binds the parent row version to a
+SHA-256 fingerprint of the whole preview: affected table names, row keys, every column value, and
+changed column lists. `GET` computes it in one read-only transaction. `POST` opens one write
+transaction, loads the catalog, locks every table reachable from the target through child foreign
+keys (`LOCK TABLE ... IN EXCLUSIVE MODE` in sorted order on PostgreSQL; SQLite's immediate write
+transaction already serializes writers), recomputes the impact and policies, and compares the
+fresh token. A different parent row or related row returns `409` with the fresh preview; a new or
+removed child changes the token or blocking state. On success it inserts one change-log row per
+cascaded delete (`action = delete`, `columns = ""`) and per changed row (`action = update`,
+`columns` naming the changed foreign-key columns, never values), bumps every affected row's
+revision, deletes the parent, verifies every planned cascade/update actually happened, and rolls
+everything back if any log insert, revision bump, delete or verification fails (or affects the
+wrong number of rows). Database triggers and checks outside the catalog are not part of the
+preview; a trigger that changes rows outside the planned impact is not logged by Matron.
+
+No new Matron table or migration was added; `matron.migrations(start_version)` still returns four
+migrations, so phase 2 apps keep their migration numbers. Phase 2 apps compile and run unchanged
+when they do not register choices or foreign keys.
 
 ## Matron tables and session accounts
 
@@ -215,6 +311,9 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   needed methods are overridden.
 - `Model`, `ModelOptions` (`list`, `search`, `form`, `page_size`), `Column`, `Align`, `col(c)`,
   `cell(c, f)`, `input(c)`, `widget(c, f)`, `FormField`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`.
+- `Choice<T>`, `choice(value, label)`, `choices(c, items)`, `optional_choices(c, items)`,
+  `foreign_key(c, target_key, target_label)`, `optional_foreign_key(c, target_key, target_label)`,
+  `FK_DIRECT_LIMIT`, `FK_SEARCH_LIMIT`, `DELETE_IMPACT_LIMIT`, `DELETE_PREVIEW_ROWS`.
 - Cell functions and widget functions support `bool`, `i8`..`i64`, `u8`..`u64`, `f32`, `f64`,
   `str`, and each of those wrapped in `Option<T>`. Unsupported column types use default
   rendering only and cannot be registered as form fields or widgets.
@@ -248,10 +347,11 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 ## Official calls
 
 `src/official/sql.blood` owns table metadata, bound list/count/detail queries, transactional
-create/update/delete, change-log inserts, session/account queries, table checks and value
-conversion; `src/official/http.blood` owns routes, bounded form parsing, query parsing, HTML
-responses, redirects, redirects `303`, cookies and security headers. The rest of `src/` uses those
-wrappers, so a Blood update touches one folder.
+create/update/delete, change-log inserts, session/account queries, table checks, value conversion,
+foreign-key target queries, SQLite/PostgreSQL catalog queries, transactional row queries/locks and
+the delete transaction wrapper; `src/official/http.blood` owns routes, bounded form parsing, query
+parsing, HTML responses, redirects, redirects `303`, cookies and security headers. The rest of
+`src/` uses those wrappers, so a Blood update touches one folder.
 
 ## Design check
 
@@ -289,3 +389,11 @@ What follows for the implementation:
   return type is refused in `refusals/widget_type_mismatch.blood` and
   `refusals/widget_return_type.blood`.
 - `sql.sqlite` and `sql.pg` are packages of their own. The app chooses one and approves its capabilities with `grants` in its `package.blood`; `blood pkg lock` prints the lines. Matron needs both for tests only; the example app uses both as workspace dependencies.
+
+- Phase 3 added the choice and foreign-key registration checks above. The catalog query result:
+  SQLite `PRAGMA table_info` and `PRAGMA foreign_key_list` return ordered rows and accept safely
+  quoted catalog names; PostgreSQL `pg_constraint` joined with `pg_class`, `pg_attribute` and
+  `unnest(conkey, confkey) WITH ORDINALITY` returns every foreign key with ordered child/parent
+  columns and `confdeltype` codes `a` (no action), `r` (restrict), `c` (cascade), `n` (set null)
+  and `d` (set default). The pinned `sql.sqlite` driver does not accept
+  `SELECT ... FROM pragma_foreign_key_list(...)`, so Matron uses the PRAGMA statement form.

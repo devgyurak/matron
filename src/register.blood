@@ -129,7 +129,10 @@ priv fn choice_field_error(f: FormField) -> Option<str> {
 }
 
 priv fn form_field_error(meta: TableMeta, f: FormField) -> Option<str> {
-    if f.name == CSRF_FIELD || f.name == "version" || std.text.ends_with(f.name, EMPTY_TEXT_MARKER_SUFFIX) {
+    if f.name == CSRF_FIELD || f.name == "version"
+        || std.text.ends_with(f.name, EMPTY_TEXT_MARKER_SUFFIX)
+        || std.text.ends_with(f.name, FK_QUERY_SUFFIX)
+        || std.text.ends_with(f.name, FK_SEARCH_SUFFIX) {
         return .Some("form column name `${f.name}` is reserved")
     }
     if f.table != meta.table {

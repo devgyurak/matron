@@ -7,6 +7,14 @@ priv struct ValidatedForm {
     priv values: Vec<DbValue>,
 }
 
+priv enum FormValidationOutcome {
+    Valid(ValidatedForm),
+    Invalid(Vec<(str, str)>),
+    Forbidden,
+    PolicyFailed,
+    DbFailed,
+}
+
 priv fn now_wall_ns() -> i64 needs { std.sys.Clock } {
     std.sys.Clock.wall().ns
 }
@@ -54,8 +62,15 @@ priv fn form_allowed_keys(fields: Vec<FormField>, for_update: bool) -> Vec<str> 
     }
     for i in 0u64..fields.len() {
         keys.push(fields[i].name.clone())
-        if fields[i].input is .OptStr {
+        if field_has_empty_marker(fields[i].clone()) {
             keys.push(empty_text_marker_name(fields[i].name))
+        }
+        match fields[i].choice.clone() {
+            .ForeignKey(_) => {
+                keys.push(fk_query_name(fields[i].name))
+                keys.push(fk_search_name(fields[i].name))
+            },
+            _ => {},
         }
     }
     keys
@@ -82,6 +97,19 @@ priv fn form_keys_valid(pairs: Vec<(str, str)>, allowed: Vec<str>) -> bool {
     true
 }
 
+priv fn form_is_search(fields: Vec<FormField>, pairs: Vec<(str, str)>) -> bool {
+    for i in 0u64..fields.len() {
+        let is_fk: bool = match fields[i].choice.clone() {
+            .ForeignKey(_) => true,
+            _ => false,
+        }
+        if is_fk && raw_field(pairs, fk_search_name(fields[i].name)).0 {
+            return true
+        }
+    }
+    false
+}
+
 priv fn raw_field(pairs: Vec<(str, str)>, name: str) -> (bool, str) {
     for i in 0u64..pairs.len() {
         if pairs[i].0 == name {
@@ -93,10 +121,11 @@ priv fn raw_field(pairs: Vec<(str, str)>, name: str) -> (bool, str) {
 
 priv fn validate_form(
     m: Model,
+    who: Principal,
     pairs: Vec<(str, str)>,
     for_update: bool,
     prev: Vec<DbValue>,
-) -> Result<ValidatedForm, Vec<(str, str)>> {
+) -> FormValidationOutcome needs { Policy, sql.Db } {
     let fields = form_fields_for(m, for_update)
     let names: Vec<str> = Vec.with_capacity<str>(fields.len())
     let values: Vec<DbValue> = Vec.with_capacity<DbValue>(fields.len())
@@ -112,7 +141,7 @@ priv fn validate_form(
             }
             continue
         }
-        let marker: bool = if f.input is .OptStr {
+        let marker: bool = if field_has_empty_marker(f.clone()) {
             raw_field(pairs, empty_text_marker_name(f.name)).0
         } else {
             false
@@ -138,6 +167,21 @@ priv fn validate_form(
             }
             continue
         }
+        let fk_spec: Option<ForeignKeySpec> = match f.choice.clone() {
+            .ForeignKey(spec) => .Some(spec),
+            _ => .None,
+        }
+        if fk_spec is .Some(spec) {
+            let prev_val: DbValue = if has_prev { prev[i].clone() } else { DbValue.Null }
+            match validate_fk_value(who, f.clone(), spec, present, raw.clone(), has_prev, prev_val) {
+                .Value(v) => values.push(v),
+                .Invalid => errors.push((f.name.clone(), "Invalid value")),
+                .Forbidden => return .Forbidden,
+                .PolicyFailed => return .PolicyFailed,
+                .DbFailed => return .DbFailed,
+            }
+            continue
+        }
         let unchanged: bool = if has_prev {
             form_raw_unchanged(f, prev[i].clone(), raw, marker)
         } else {
@@ -151,12 +195,6 @@ priv fn validate_form(
                     .Ok(v) => values.push(v),
                     .Err(_) => errors.push((f.name.clone(), "Invalid value")),
                 },
-                .ForeignKey(_) => {
-                    match parse_choice_key(f, present, raw.clone()) {
-                        .Ok(v) => values.push(v),
-                        .Err(_) => errors.push((f.name.clone(), "Invalid value")),
-                    }
-                },
                 .None => {
                     let too_precise: bool = (f.input is .F64 || f.input is .OptF64)
                         && decimal_significant_digits(raw) > 15u64
@@ -169,13 +207,14 @@ priv fn validate_form(
                         .Err(_) => errors.push((f.name.clone(), "Invalid value")),
                     }
                 },
+                .ForeignKey(_) => {},
             }
         }
     }
     if errors.len() > 0u64 {
-        return .Err(errors)
+        return .Invalid(errors)
     }
-    .Ok(ValidatedForm { fields, names, values })
+    .Valid(ValidatedForm { fields, names, values })
 }
 
 priv fn change_draft(who: Principal, move action: str, table: str, now_ns: i64) -> ChangeLogDraft {

@@ -53,8 +53,15 @@ priv fn render_form_field(m: Model, f: FormField, widget: html.Html, error: str)
     html"<div class=\"matron-field\"><label>$label $widget</label>$err_html</div>"
 }
 
+priv enum FormRenderOutcome {
+    Html(html.Html),
+    PolicyFailed,
+    DbFailed,
+}
+
 priv fn render_form_controls(
     m: Model,
+    who: Principal,
     fields: Vec<FormField>,
     use_initial: bool,
     blank_numeric: bool,
@@ -62,42 +69,77 @@ priv fn render_form_controls(
     prev_values: Vec<DbValue>,
     raw_pairs: Vec<(str, str)>,
     errors: Vec<(str, str)>,
-) -> html.Html {
+) -> FormRenderOutcome needs { Policy, sql.Db } {
     let items: Vec<html.Html> = []
     for i in 0u64..fields.len() {
-        let f = fields[i]
+        let f = fields[i].clone()
         let unsupported: bool = i < prev_values.len() && !form_field_value_supported(f.clone(), prev_values[i].clone())
-        let widget: html.Html = if unsupported {
-            render_readonly_value(prev_values[i].clone())
-        } else if use_initial {
-            if blank_numeric && f.renderer is .None && input_is_required_number(f.input) {
-                render_widget_raw(f, false, "", false)
-            } else {
-                render_widget_value(f, initial_values[i].clone())
-            }
+        let widget: html.Html = html""
+        if unsupported {
+            widget = render_readonly_value(prev_values[i].clone())
         } else {
-            let (present, raw) = raw_field(raw_pairs, f.name)
-            let marker: bool = if f.input is .OptStr {
-                raw_field(raw_pairs, empty_text_marker_name(f.name)).0
-            } else {
-                false
+            let fk_spec: Option<ForeignKeySpec> = match f.choice.clone() {
+                .ForeignKey(spec) => .Some(spec),
+                _ => .None,
             }
-            let keep_custom: bool = f.renderer is .Some { .. } && i < prev_values.len()
-                && form_raw_unchanged(f, prev_values[i].clone(), raw, marker)
-            if keep_custom {
-                render_widget_value(f, prev_values[i].clone())
+            if fk_spec is .Some(spec) {
+                let current_key: str = if use_initial {
+                    match initial_values[i].clone() {
+                        DbValue.Null => "",
+                        other => db_value_text(other.clone()) ?? "",
+                    }
+                } else {
+                    let (present, raw) = raw_field(raw_pairs, f.name.clone())
+                    if present { raw } else { "" }
+                }
+                let current_value: Option<DbValue> = if use_initial {
+                    match initial_values[i].clone() {
+                        DbValue.Null => Option<DbValue>.None,
+                        other => .Some(other),
+                    }
+                } else {
+                    Option<DbValue>.None
+                }
+                let q: str = match raw_field(raw_pairs, fk_query_name(f.name)) {
+                    (true, val) => val,
+                    _ => "",
+                }
+                match render_fk_control(who, f.name.clone(), spec, current_key, current_value, q) {
+                    .Html(h) => widget = h,
+                    .PolicyFailed => return .PolicyFailed,
+                    .DbFailed => return .DbFailed,
+                }
+            } else if use_initial {
+                if blank_numeric && f.renderer is .None && input_is_required_number(f.input) {
+                    widget = render_widget_raw(f.clone(), false, "", false)
+                } else {
+                    widget = render_widget_value(f.clone(), initial_values[i].clone())
+                }
             } else {
-                render_widget_raw(f, present, raw, marker)
+                let (present, raw) = raw_field(raw_pairs, f.name.clone())
+                let marker: bool = if field_has_empty_marker(f.clone()) {
+                    raw_field(raw_pairs, empty_text_marker_name(f.name.clone())).0
+                } else {
+                    false
+                }
+                let keep_custom: bool = f.renderer is .Some { .. } && i < prev_values.len()
+                    && form_raw_unchanged(f.clone(), prev_values[i].clone(), raw.clone(), marker)
+                if keep_custom {
+                    widget = render_widget_value(f.clone(), prev_values[i].clone())
+                } else {
+                    widget = render_widget_raw(f.clone(), present, raw, marker)
+                }
             }
         }
-        let err: str = field_error(errors, f.name)
+        let err: str = field_error(errors, f.name.clone())
         items.push(render_form_field(m, f, widget, err))
     }
-    html"$items"
+    .Html(html"$items")
 }
 
 priv fn render_form_page(
     m: Model,
+    who: Principal,
     theme: Theme,
     banner: html.Html,
     title: str,
@@ -115,8 +157,12 @@ priv fn render_form_page(
     submit_label: str,
     cancel_url: str,
     nav: html.Html,
-) -> html.Html {
-    let controls: html.Html = render_form_controls(m, fields, use_initial, blank_numeric, initial_values, prev_values, raw_pairs, errors)
+) -> FormRenderOutcome needs { Policy, sql.Db } {
+    let controls: html.Html = match render_form_controls(m, who, fields, use_initial, blank_numeric, initial_values, prev_values, raw_pairs, errors) {
+        .Html(h) => h,
+        .PolicyFailed => return .PolicyFailed,
+        .DbFailed => return .DbFailed,
+    }
     let version_html: html.Html = match version {
         .Some(v) => html"<input type=\"hidden\" name=\"version\" value=\"$v\">",
         .None => html"",
@@ -139,7 +185,7 @@ $controls
 </form>
 </main>
 """
-    page_shell(theme, title, content, nav)
+    .Html(page_shell(theme, title, content, nav))
 }
 
 priv fn form_initial_values(fields: Vec<FormField>) -> Vec<DbValue> {
@@ -218,12 +264,13 @@ priv fn form_response(
     global_error: str,
     submit_label: str,
     cancel_url: str,
-) -> http.Response needs { Site, Views, Identity, std.sys.Clock } {
+) -> http.Response needs { Site, Views, Identity, Policy, sql.Db, std.sys.Clock } {
     let theme: Theme = Site.theme()
     let banner: html.Html = Views.top_banner()
     let csrf_token: str = csrf_token_for(Site.csrf_key(), who, now_wall_u64())
-    let body = render_form_page(
+    let rendered = render_form_page(
         m,
+        who,
         theme,
         banner,
         title,
@@ -240,12 +287,16 @@ priv fn form_response(
         global_error,
         submit_label,
         cancel_url,
-        session_nav(who),
+        session_nav(who.clone()),
     )
-    http_html_response(status, body)
+    match rendered {
+        .Html(body) => http_html_response(status, body),
+        .PolicyFailed => gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        .DbFailed => gate_error_page(500u16, "Database error", "The form could not be read."),
+    }
 }
 
-priv fn screen_new_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { Site, Views, Identity, std.sys.Clock } {
+priv fn screen_new_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { Site, Views, Identity, Policy, sql.Db, std.sys.Clock } {
     let _ = req
     let fields = form_fields_for(m, false)
     let initial = form_initial_values(fields)
@@ -270,7 +321,7 @@ priv fn screen_new_get(m: Model, req: http.Request, who: Principal) -> http.Resp
     )
 }
 
-priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
+priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
     let csrf_key: str = Site.csrf_key()
     let pairs = match csrf_checked_form(req, who, csrf_key) {
         .Ok(p) => p,
@@ -281,9 +332,29 @@ priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Res
     if !form_keys_valid(pairs, allowed) {
         return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
     }
-    let validated = match validate_form(m, pairs, false, []) {
-        .Ok(v) => v,
-        .Err(errors) => {
+    if form_is_search(fields.clone(), pairs.clone()) {
+        return form_response(
+            m,
+            who,
+            200u16,
+            "New ${m.meta.table}",
+            new_url(m.meta.table),
+            .None,
+            fields,
+            false,
+            false,
+            [],
+            [],
+            pairs,
+            [],
+            "",
+            "Create",
+            list_base_url(m.meta.table),
+        )
+    }
+    let validated = match validate_form(m, who, pairs.clone(), false, []) {
+        .Valid(v) => v,
+        .Invalid(errors) => {
             return form_response(
                 m,
                 who,
@@ -303,6 +374,9 @@ priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Res
                 list_base_url(m.meta.table),
             )
         },
+        .Forbidden => return gate_error_page(403u16, "Forbidden", "You may not choose related rows."),
+        .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        .DbFailed => return gate_error_page(500u16, "Database error", "The form could not be read."),
     }
     let now_ns: i64 = now_wall_ns()
     match write_create_record(m, who, validated, now_ns, csrf_key) {
@@ -339,7 +413,7 @@ priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Res
     }
 }
 
-priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
+priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
     let raw_id: str = match http_query_value(req, "id") {
         .Some(id) => move id,
         .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
@@ -398,7 +472,7 @@ priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Res
     )
 }
 
-priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
+priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
     let csrf_key: str = Site.csrf_key()
     let pairs = match csrf_checked_form(req, who, csrf_key) {
         .Ok(p) => p,
@@ -451,9 +525,29 @@ priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Re
         return gate_error_page(409u16, "Conflict", "This row changed since the form was opened. Reload and try again.")
     }
     let prev_fields = form_row_values(m, fields.clone(), found)
-    let validated = match validate_form(m, pairs, true, prev_fields) {
-        .Ok(v) => v,
-        .Err(errors) => {
+    if form_is_search(fields.clone(), pairs.clone()) {
+        return form_response(
+            m,
+            who,
+            200u16,
+            "Edit ${m.meta.table}",
+            edit_url(m.meta.table, raw_id),
+            .Some(version),
+            fields,
+            false,
+            false,
+            [],
+            prev_fields,
+            pairs,
+            [],
+            "",
+            "Save",
+            detail_url(m.meta.table, raw_id),
+        )
+    }
+    let validated = match validate_form(m, who, pairs.clone(), true, prev_fields.clone()) {
+        .Valid(v) => v,
+        .Invalid(errors) => {
             return form_response(
                 m,
                 who,
@@ -473,6 +567,9 @@ priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Re
                 detail_url(m.meta.table, raw_id),
             )
         },
+        .Forbidden => return gate_error_page(403u16, "Forbidden", "You may not choose related rows."),
+        .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        .DbFailed => return gate_error_page(500u16, "Database error", "The form could not be read."),
     }
     let now_ns: i64 = now_wall_ns()
     match write_update_record(m, who, pk_val, version, validated, now_ns, csrf_key) {
@@ -509,73 +606,37 @@ priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Re
     }
 }
 
-priv fn screen_delete_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
+priv fn screen_delete_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
     let raw_id: str = match http_query_value(req, "id") {
         .Some(id) => move id,
         .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
     }
-    let .Some(pk_val) = row_pk_value(m, raw_id) else {
+    let .Some(pk_val) = row_pk_value(m, raw_id.clone()) else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
-    let pk_name: str = match m.meta.pk {
-        .Some(pk) => pk.clone(),
-        .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
-    }
-    let all_cols = model_columns_csv(m)
-    let versioned: Option<RevisionedRow> = match sql_detail_row_revision(m.meta.table, all_cols.view_of(), pk_name, pk_val) {
-        .Ok(r) => r,
-        .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
-    }
-    let .Some(loaded) = versioned else {
-        return gate_error_page(404u16, "Not found", "This row does not exist.")
-    }
-    let revision: i64 = loaded.revision
-    let found: DbRow = loaded.row
-    let canonical_id: str = match model_column_index(m, pk_name) {
-        .Some(pk_idx) => match db_value_text(found.vals[pk_idx].clone()) {
-            .Some(text) => text,
-            .None => raw_id.clone(),
+    let csrf_key: str = Site.csrf_key()
+    match load_delete_impact(who.clone(), m.clone(), pk_val, csrf_key.clone()) {
+        .Ok(impact, version) => {
+            let eval: ImpactEvaluation = evaluate_impact(who.clone(), impact.clone())
+            if eval.policy_failed {
+                return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
+            }
+            let csrf_token: str = csrf_token_for(csrf_key, who.clone(), now_wall_u64())
+            render_delete_page(m, who, raw_id, version, csrf_token, impact, eval, 200u16)
         },
-        .None => raw_id.clone(),
+        .NotFound => gate_error_page(404u16, "Not found", "This row does not exist."),
+        .DbFailed => gate_error_page(500u16, "Database error", "The row could not be read."),
     }
-    let version: str = row_version_token(
-        Site.csrf_key(),
-        m.meta.table,
-        canonical_id,
-        revision,
-        all_cols.view_of(),
-        found,
-    )
-    let theme: Theme = Site.theme()
-    let banner: html.Html = Views.top_banner()
-    let csrf_token: str = csrf_token_for(Site.csrf_key(), who, now_wall_u64())
-    let action = delete_url(m.meta.table, raw_id)
-    let cancel = detail_url(m.meta.table, raw_id)
-    let key: str = raw_id.clone()
-    let title: str = "Delete ${m.meta.table}"
-    let content = html"""
-<div class="matron-banner">$banner</div>
-<main class="matron-main">
-<h1>$title</h1>
-<p>Delete row <strong>$key</strong> from ${m.meta.table}?</p>
-<form class="matron-form" method="post" action="$action">
-<input type="hidden" name="csrf_token" value="$csrf_token">
-<input type="hidden" name="version" value="$version">
-<p><button type="submit">Delete</button> <a href="$cancel">Cancel</a></p>
-</form>
-</main>
-"""
-    http_html_response(200u16, page_shell(theme, title, content, session_nav(who)))
 }
 
-priv fn screen_delete_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, std.sys.Clock } {
+priv fn screen_delete_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
     let csrf_key: str = Site.csrf_key()
-    let pairs = match csrf_checked_form(req, who, csrf_key) {
+    let pairs = match csrf_checked_form(req, who.clone(), csrf_key.clone()) {
         .Ok(p) => p,
         .Err(res) => return res,
     }
     let allowed: Vec<str> = [CSRF_FIELD.clone(), "version"]
-    if !form_keys_valid(pairs, allowed) {
+    if !form_keys_valid(pairs.clone(), allowed) {
         return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
     }
     let (has_version, version) = raw_field(pairs, "version")
@@ -586,26 +647,31 @@ priv fn screen_delete_post(m: Model, req: http.Request, who: Principal) -> http.
         .Some(id) => move id,
         .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
     }
-    let .Some(pk_val) = row_pk_value(m, raw_id) else {
+    let .Some(pk_val) = row_pk_value(m, raw_id.clone()) else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
     let now_ns: i64 = now_wall_ns()
-    match write_delete_record(m, who, pk_val, version, now_ns, csrf_key) {
-        .Ok(_) => http_see_other(list_base_url(m.meta.table)),
-        .Err(failure) => {
-            if failure is .NotFound {
-                return gate_error_page(404u16, "Not found", "This row does not exist.")
+    match execute_delete_impact(who.clone(), m.clone(), pk_val, version, csrf_key.clone(), now_ns) {
+        .Deleted => http_see_other(list_base_url(m.meta.table)),
+        .NotFound => gate_error_page(404u16, "Not found", "This row does not exist."),
+        .PolicyFailed => gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        .DbFailed => gate_error_page(500u16, "Database error", write_failure_message(.Database)),
+        .Conflict(impact, fresh_token) => {
+            let eval: ImpactEvaluation = evaluate_impact(who.clone(), impact.clone())
+            if eval.policy_failed {
+                return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
             }
-            if failure is .ForeignKey || failure is .Constraint {
-                return gate_error_page(409u16, "Conflict", "This change conflicts with a related row.")
+            let csrf_token: str = csrf_token_for(csrf_key, who.clone(), now_wall_u64())
+            render_delete_page(m, who, raw_id, fresh_token, csrf_token, impact, eval, 409u16)
+        },
+        .Blocked(impact, fresh_token, policy_denied) => {
+            let eval: ImpactEvaluation = evaluate_impact(who.clone(), impact.clone())
+            if eval.policy_failed {
+                return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
             }
-            if failure is .Conflict {
-                return gate_error_page(409u16, "Conflict", write_failure_message(failure))
-            }
-            if failure is .Database {
-                return gate_error_page(500u16, "Database error", write_failure_message(failure))
-            }
-            gate_error_page(400u16, "Bad request", write_failure_message(failure))
+            let csrf_token: str = csrf_token_for(csrf_key, who.clone(), now_wall_u64())
+            let status: u16 = if policy_denied { 403u16 } else { 409u16 }
+            render_delete_page(m, who, raw_id, fresh_token, csrf_token, impact, eval, status)
         },
     }
 }

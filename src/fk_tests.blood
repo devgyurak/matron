@@ -1,0 +1,269 @@
+/// Foreign-key choice registration, rendering, search and validation tests.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "fk_customers")
+priv struct FkCustomer {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fk_orders")
+priv struct FkOrder {
+    priv id: i64,
+    priv title: str,
+    priv customer_id: Option<i64>,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fk_required")
+priv struct FkRequired {
+    priv id: i64,
+    priv code: str,
+    priv customer_id: i64,
+}
+
+priv layer FkSite: Site {
+    fn models() -> Vec<Model> {
+        let c = FkCustomer.c()
+        let o = FkOrder.c()
+        let r = FkRequired.c()
+        [
+            matron.model<FkOrder>(.{
+                list: [matron.col(o.id), matron.col(o.title), matron.col(o.customer_id)],
+                form: [
+                    matron.input(o.id),
+                    matron.input(o.title),
+                    matron.optional_foreign_key(o.customer_id, c.id, c.name),
+                ],
+            }),
+            matron.model<FkRequired>(.{
+                list: [matron.col(r.id), matron.col(r.code), matron.col(r.customer_id)],
+                form: [
+                    matron.input(r.id),
+                    matron.input(r.code),
+                    matron.foreign_key(r.customer_id, c.id, c.name),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FkDenyCustomersPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, table: str) -> bool {
+        table != "fk_customers"
+    }
+}
+
+priv layer FkFailCustomersPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, table: str) -> bool fails { AuthError } {
+        if table == "fk_customers" {
+            fail AuthError { message: "target policy down" }
+        }
+        true
+    }
+}
+
+priv fn fk_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE fk_customers (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE fk_orders (id BIGINT PRIMARY KEY, title TEXT NOT NULL, customer_id BIGINT REFERENCES fk_customers(id))")?
+    sql.exec_script("CREATE TABLE fk_required (id BIGINT PRIMARY KEY, code TEXT NOT NULL, customer_id BIGINT NOT NULL REFERENCES fk_customers(id))")?
+    sql.exec("INSERT INTO fk_customers (id, name) VALUES (1, 'Alice'), (2, 'Bob')", [])?
+    let _ = sql.migrate(migrations(1i64))?
+}
+
+priv fn fk_many_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE fk_customers (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE fk_orders (id BIGINT PRIMARY KEY, title TEXT NOT NULL, customer_id BIGINT REFERENCES fk_customers(id))")?
+    sql.exec_script("CREATE TABLE fk_required (id BIGINT PRIMARY KEY, code TEXT NOT NULL, customer_id BIGINT NOT NULL REFERENCES fk_customers(id))")?
+    let _ = sql.migrate(migrations(1i64))?
+    let i: i64 = 1i64
+    while i <= 51i64 {
+        let name: str = if i < 10i64 { "Customer 0${i}" } else { "Customer ${i}" }
+        let _ = sql.exec("INSERT INTO fk_customers (id, name) VALUES (${i}, '${name}')", [])?
+        i += 1i64
+    }
+}
+
+test "given few target rows, when a new form renders, then a select shows the target labels" {
+    // Given
+    provide { FkSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fk_setup()?
+        // When
+        let form = write_get("/~matron/fk_orders/new")
+        let body = write_body(form)
+        // Then
+        assert form.status == 200u16
+        assert body.contains("<select name=\"customer_id\">")
+        assert body.contains("value=\"1\"")
+        assert body.contains("Alice")
+        assert body.contains("Bob")
+        assert !body.contains("__matron_search")
+    }
+}
+
+test "given a script in a target label, when the form renders, then the label is escaped" {
+    // Given
+    provide { FkSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fk_setup()?
+        sql.exec("UPDATE fk_customers SET name = '<script>alert(1)</script>' WHERE id = 1", [])?
+        // When
+        let body = write_body(write_get("/~matron/fk_orders/new"))
+        // Then
+        assert body.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+        assert !body.contains("<script>alert(1)</script>")
+    }
+}
+
+test "given an optional foreign key, when a valid key is posted, then the key is stored and can be cleared" {
+    // Given
+    provide { FkSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fk_setup()?
+        let form = write_get("/~matron/fk_orders/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let created = write_post_form("/~matron/fk_orders/new", "csrf_token=${csrf}&id=1&title=First&customer_id=2")
+        let stored: i64 = sql.scalar("SELECT customer_id FROM fk_orders WHERE id = 1", [])?
+        let edit = write_get("/~matron/fk_orders/edit?id=1")
+        let html = write_body(edit)
+        let edit_csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let cleared = write_post_form("/~matron/fk_orders/edit?id=1", "csrf_token=${edit_csrf}&version=${version}&title=First&customer_id=")
+        let after: Option<i64> = sql.scalar_opt("SELECT customer_id FROM fk_orders WHERE id = 1", [])?
+        // Then
+        assert created.status == 303u16
+        assert stored == 2i64
+        assert cleared.status == 303u16
+        assert after is .None
+    }
+}
+
+test "given an optional foreign key, when a nonexistent key is posted, then it is rejected and nothing is written" {
+    // Given
+    provide { FkSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fk_setup()?
+        let form = write_get("/~matron/fk_orders/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/fk_orders/new", "csrf_token=${csrf}&id=2&title=Bad&customer_id=999")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM fk_orders", [])?
+        // Then
+        assert res.status == 400u16
+        assert write_body(res).contains("Invalid value")
+        assert count == 0i64
+    }
+}
+
+test "given a required foreign key, when it is missing or nonexistent, then it is rejected and nothing is written" {
+    // Given
+    provide { FkSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fk_setup()?
+        let form = write_get("/~matron/fk_required/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let missing = write_post_form("/~matron/fk_required/new", "csrf_token=${csrf}&id=1&code=A&customer_id=")
+        let bad = write_post_form("/~matron/fk_required/new", "csrf_token=${csrf}&id=1&code=A&customer_id=999")
+        let good = write_post_form("/~matron/fk_required/new", "csrf_token=${csrf}&id=1&code=A&customer_id=1")
+        let stored: i64 = sql.scalar("SELECT customer_id FROM fk_required WHERE id = 1", [])?
+        // Then
+        assert missing.status == 400u16
+        assert bad.status == 400u16
+        assert good.status == 303u16
+        assert stored == 1i64
+    }
+}
+
+test "given a target table that cannot be read, when the form renders, then target names are hidden and changing the key is 403" {
+    // Given
+    provide { FkSite, WriteIdentity, FkDenyCustomersPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fk_setup()?
+        sql.exec("INSERT INTO fk_orders (id, title, customer_id) VALUES (5, 'Existing', 1)", [])?
+        // When
+        let form = write_get("/~matron/fk_orders/new")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        let denied = write_post_form("/~matron/fk_orders/new", "csrf_token=${csrf}&id=6&title=Denied&customer_id=1")
+        let count_new: i64 = sql.scalar("SELECT COUNT(*) FROM fk_orders WHERE id = 6", [])?
+        let edit = write_get("/~matron/fk_orders/edit?id=5")
+        let edit_html = write_body(edit)
+        let edit_csrf = extract_hidden(edit_html, "csrf_token")
+        let version = extract_hidden(edit_html, "version")
+        let kept = write_post_form("/~matron/fk_orders/edit?id=5", "csrf_token=${edit_csrf}&version=${version}&title=Changed&customer_id=1")
+        let title: str = sql.scalar("SELECT title FROM fk_orders WHERE id = 5", [])?
+        let key: i64 = sql.scalar("SELECT customer_id FROM fk_orders WHERE id = 5", [])?
+        // Then
+        assert form.status == 200u16
+        assert !body.contains("Alice")
+        assert !body.contains("Bob")
+        assert denied.status == 403u16
+        assert count_new == 0i64
+        assert !edit_html.contains("Alice")
+        assert edit_html.contains("value=\"1\"")
+        assert kept.status == 303u16
+        assert title == "Changed"
+        assert key == 1i64
+    }
+}
+
+test "given a target policy that fails, when the form or post is requested, then it is 503" {
+    // Given
+    provide { FkSite, WriteIdentity, FkFailCustomersPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fk_setup()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = csrf_token_for(WRITE_KEY, alice, now_wall_u64())
+        // When
+        let get_res = write_get("/~matron/fk_orders/new")
+        let post_res = write_post_form("/~matron/fk_orders/new", "csrf_token=${csrf}&id=7&title=Bad&customer_id=1")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM fk_orders", [])?
+        // Then
+        assert get_res.status == 503u16
+        assert post_res.status == 503u16
+        assert count == 0i64
+    }
+}
+
+test "given many target rows, when a search is posted, then results appear and other entered values stay" {
+    // Given
+    provide { FkSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fk_many_setup()?
+        let form = write_get("/~matron/fk_orders/new")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        // When
+        let searched = write_post_form("/~matron/fk_orders/new", "csrf_token=${csrf}&id=4&title=Keep%20Me&customer_id=&customer_id__matron_q=Customer%2007&customer_id__matron_search=1")
+        let searched_body = write_body(searched)
+        // Then
+        assert form.status == 200u16
+        assert body.contains("name=\"customer_id__matron_q\"")
+        assert body.contains("name=\"customer_id__matron_search\"")
+        assert !body.contains("Customer 07")
+        assert searched.status == 200u16
+        assert searched_body.contains("Customer 07")
+        assert searched_body.contains("Keep Me")
+    }
+}
+
+test "given many target rows, when search excludes the current value, then the current value stays selected" {
+    // Given
+    provide { FkSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fk_many_setup()?
+        sql.exec("INSERT INTO fk_orders (id, title, customer_id) VALUES (3, 'Keep', 3)", [])?
+        let edit = write_get("/~matron/fk_orders/edit?id=3")
+        let html = write_body(edit)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let searched = write_post_form("/~matron/fk_orders/edit?id=3", "csrf_token=${csrf}&version=${version}&title=New%20Title&customer_id=3&customer_id__matron_q=Customer%2007&customer_id__matron_search=1")
+        let searched_body = write_body(searched)
+        // Then
+        assert edit.status == 200u16
+        assert html.contains("Customer 03")
+        assert searched.status == 200u16
+        assert searched_body.contains("Customer 07")
+        assert searched_body.contains("Customer 03")
+        assert searched_body.contains("New Title")
+    }
+}

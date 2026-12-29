@@ -2,6 +2,15 @@
 namespace matron
 
 priv const EMPTY_TEXT_MARKER_SUFFIX: str = "__matron_empty"
+priv const FK_QUERY_SUFFIX: str = "__matron_q"
+priv const FK_SEARCH_SUFFIX: str = "__matron_search"
+
+priv fn field_has_empty_marker(f: FormField) -> bool {
+    match f.choice.clone() {
+        .None => f.input is .OptStr,
+        _ => false,
+    }
+}
 
 /// A writable column registered in a model's `form` list.
 pub struct FormField {
