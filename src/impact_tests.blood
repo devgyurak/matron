@@ -139,6 +139,15 @@ priv layer RelDenyReadPolicy: Policy {
     }
 }
 
+priv layer RelDenyItemsPolicy: Policy {
+    fn allows(_who: Principal, action: Action, table: str) -> bool {
+        if table == "rel_setnull_items" && action is .Delete {
+            return false
+        }
+        true
+    }
+}
+
 priv layer RelDenyIndirectPolicy: Policy {
     fn allows(_who: Principal, action: Action, table: str) -> bool {
         if table == "rel_multihop" && action is .Delete {
@@ -800,14 +809,14 @@ test "given a composite set default that keeps one column and points to another 
     }
 }
 
-test "given a hundred blocking rows, when preview renders, then it shows the blocking group instead of the limit" {
+test "given more blocking rows than the cap, when preview renders, then it shows the blocking group instead of the limit" {
     // Given
     provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         sql.exec_script("CREATE TABLE rel_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL)")?
         sql.exec_script("CREATE TABLE rel_many_block (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES rel_parents(id) ON DELETE NO ACTION)")?
         let _ = sql.migrate(migrations(1i64))?
         sql.exec_script("INSERT INTO rel_parents (id, name, code) VALUES (1, 'One', 'P1')")?
-        sql.exec_script("INSERT INTO rel_many_block (id, parent_id) VALUES (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 1), (8, 1), (9, 1), (10, 1), (11, 1), (12, 1), (13, 1), (14, 1), (15, 1), (16, 1), (17, 1), (18, 1), (19, 1), (20, 1), (21, 1), (22, 1), (23, 1), (24, 1), (25, 1), (26, 1), (27, 1), (28, 1), (29, 1), (30, 1), (31, 1), (32, 1), (33, 1), (34, 1), (35, 1), (36, 1), (37, 1), (38, 1), (39, 1), (40, 1), (41, 1), (42, 1), (43, 1), (44, 1), (45, 1), (46, 1), (47, 1), (48, 1), (49, 1), (50, 1), (51, 1), (52, 1), (53, 1), (54, 1), (55, 1), (56, 1), (57, 1), (58, 1), (59, 1), (60, 1), (61, 1), (62, 1), (63, 1), (64, 1), (65, 1), (66, 1), (67, 1), (68, 1), (69, 1), (70, 1), (71, 1), (72, 1), (73, 1), (74, 1), (75, 1), (76, 1), (77, 1), (78, 1), (79, 1), (80, 1), (81, 1), (82, 1), (83, 1), (84, 1), (85, 1), (86, 1), (87, 1), (88, 1), (89, 1), (90, 1), (91, 1), (92, 1), (93, 1), (94, 1), (95, 1), (96, 1), (97, 1), (98, 1), (99, 1), (100, 1)")?
+        sql.exec_script("INSERT INTO rel_many_block (id, parent_id) VALUES (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 1), (8, 1), (9, 1), (10, 1), (11, 1), (12, 1), (13, 1), (14, 1), (15, 1), (16, 1), (17, 1), (18, 1), (19, 1), (20, 1), (21, 1), (22, 1), (23, 1), (24, 1), (25, 1), (26, 1), (27, 1), (28, 1), (29, 1), (30, 1), (31, 1), (32, 1), (33, 1), (34, 1), (35, 1), (36, 1), (37, 1), (38, 1), (39, 1), (40, 1), (41, 1), (42, 1), (43, 1), (44, 1), (45, 1), (46, 1), (47, 1), (48, 1), (49, 1), (50, 1), (51, 1), (52, 1), (53, 1), (54, 1), (55, 1), (56, 1), (57, 1), (58, 1), (59, 1), (60, 1), (61, 1), (62, 1), (63, 1), (64, 1), (65, 1), (66, 1), (67, 1), (68, 1), (69, 1), (70, 1), (71, 1), (72, 1), (73, 1), (74, 1), (75, 1), (76, 1), (77, 1), (78, 1), (79, 1), (80, 1), (81, 1), (82, 1), (83, 1), (84, 1), (85, 1), (86, 1), (87, 1), (88, 1), (89, 1), (90, 1), (91, 1), (92, 1), (93, 1), (94, 1), (95, 1), (96, 1), (97, 1), (98, 1), (99, 1), (100, 1), (101, 1)")?
         // When
         let preview = write_get("/~matron/rel_parents/delete?id=1")
         let html = write_body(preview)
@@ -816,6 +825,7 @@ test "given a hundred blocking rows, when preview renders, then it shows the blo
         assert html.contains("Rows that block deletion")
         assert html.contains("rel_many_block")
         assert !html.contains("Too many rows would be affected")
+        assert html.contains("More blocking rows may exist.")
         assert !html.contains("type=\"submit\">Delete</button>")
     }
 }
@@ -919,9 +929,17 @@ test "given a set default on a child primary-key column, when delete is requeste
         // When
         let preview = write_get("/~matron/rel_parents/delete?id=1")
         let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/rel_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent_count: i64 = sql.scalar("SELECT COUNT(*) FROM rel_parents WHERE id = 1", [])?
+        let child_count: i64 = sql.scalar("SELECT COUNT(*) FROM rel_def_pk WHERE parent_id = 1", [])?
         // Then
         assert preview.status == 200u16
         assert !html.contains("type=\"submit\">Delete</button>")
+        assert res.status == 409u16
+        assert parent_count == 1i64
+        assert child_count == 1i64
     }
 }
 
@@ -943,5 +961,30 @@ test "given an indirect cascaded table denied without any rows, when delete is r
         assert !html.contains("type=\"submit\">Delete</button>")
         assert res.status == 403u16
         assert parent_count == 1i64
+    }
+}
+
+test "given a set null child whose own cascade child is delete-denied, when parent delete runs, then it is allowed" {
+    // Given
+    provide { RelSite, WriteIdentity, RelDenyItemsPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        rel_create_common()?
+        sql.exec_script("CREATE TABLE rel_setnull_items (id BIGINT PRIMARY KEY, setnull_id BIGINT NOT NULL REFERENCES rel_setnull(id) ON DELETE CASCADE)")?
+        sql.exec_script("INSERT INTO rel_parents (id, name, code) VALUES (1, 'One', 'P1')")?
+        sql.exec_script("INSERT INTO rel_setnull (id, parent_id, label) VALUES (30, 1, 'Keep')")?
+        sql.exec_script("INSERT INTO rel_setnull_items (id, setnull_id) VALUES (100, 30)")?
+        // When
+        let preview = write_get("/~matron/rel_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/rel_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let item_count: i64 = sql.scalar("SELECT COUNT(*) FROM rel_setnull_items", [])?
+        let setnull_parent: Option<i64> = sql.scalar_opt("SELECT parent_id FROM rel_setnull WHERE id = 30", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("type=\"submit\">Delete</button>")
+        assert res.status == 303u16
+        assert item_count == 1i64
+        assert setnull_parent is .None
     }
 }

@@ -70,17 +70,23 @@ priv fn relation_target_lookup_text(
         .Ok(v) => v,
         .Err(_) => return .NotFound,
     }
-    let lookup_val: DbValue = if spec.key_type is .F32 && sql_is_postgres() {
-        match key_val {
-            DbValue.Real(f) => DbValue.Real(f.to_f32().to_f64()),
-            other => other,
-        }
-    } else {
-        key_val
-    }
-    match sql_fk_target_lookup_value(spec.target_table, spec.key_col, spec.label_col, lookup_val) {
+    match sql_fk_target_lookup_value(spec.target_table, spec.key_col, spec.label_col, key_val.clone()) {
         .Ok(.Some(row)) => .Found(row),
-        .Ok(.None) => .NotFound,
+        .Ok(.None) => {
+            if spec.key_type is .F32 {
+                let widened: DbValue = match key_val {
+                    DbValue.Real(f) => DbValue.Real(f.to_f32().to_f64()),
+                    other => other,
+                }
+                match sql_fk_target_lookup_value(spec.target_table, spec.key_col, spec.label_col, widened) {
+                    .Ok(.Some(row)) => .Found(row),
+                    .Ok(.None) => .NotFound,
+                    .Err(_) => .DbFailed,
+                }
+            } else {
+                .NotFound
+            }
+        },
         .Err(_) => .DbFailed,
     }
 }
@@ -158,6 +164,7 @@ priv struct ForeignKey {
     priv parent_cols: Vec<str>,
     priv set_cols: Vec<str>,
     priv on_delete: FkAction,
+    priv on_update: FkAction,
     priv full_match: bool,
 }
 
@@ -240,36 +247,48 @@ priv fn catalog_name_eq(a: str, b: str) -> bool {
     a == b || std.text.eq_ignore_ascii_case(a, b)
 }
 
-priv fn catalog_tables_find(tables: Vec<CatalogTable>, name: str) -> Option<u64> {
+priv fn catalog_tables_find_mode(tables: Vec<CatalogTable>, name: str, case_insensitive: bool) -> Option<u64> {
     for i in 0u64..tables.len() {
         if tables[i].name == name {
             return .Some(i)
         }
     }
-    for i in 0u64..tables.len() {
-        if catalog_name_eq(tables[i].name, name) {
-            return .Some(i)
+    if case_insensitive {
+        for i in 0u64..tables.len() {
+            if catalog_name_eq(tables[i].name, name) {
+                return .Some(i)
+            }
         }
     }
     .None
+}
+
+priv fn catalog_tables_find(tables: Vec<CatalogTable>, name: str) -> Option<u64> {
+    catalog_tables_find_mode(tables, name, true)
 }
 
 priv fn catalog_table_index(cat: Catalog, name: str) -> Option<u64> {
     catalog_tables_find(cat.tables, name)
 }
 
-priv fn catalog_column_index(table: CatalogTable, name: str) -> Option<u64> {
+priv fn catalog_column_index_mode(table: CatalogTable, name: str, case_insensitive: bool) -> Option<u64> {
     for i in 0u64..table.columns.len() {
         if table.columns[i].name == name {
             return .Some(i)
         }
     }
-    for i in 0u64..table.columns.len() {
-        if catalog_name_eq(table.columns[i].name, name) {
-            return .Some(i)
+    if case_insensitive {
+        for i in 0u64..table.columns.len() {
+            if catalog_name_eq(table.columns[i].name, name) {
+                return .Some(i)
+            }
         }
     }
     .None
+}
+
+priv fn catalog_column_index(table: CatalogTable, name: str) -> Option<u64> {
+    catalog_column_index_mode(table, name, true)
 }
 
 priv fn catalog_column_names(table: CatalogTable) -> Vec<str> {
@@ -304,45 +323,62 @@ priv fn catalog_add_column(
     col_name: str,
     nullable: bool,
     default_expr: Option<str>,
+    case_insensitive: bool,
 ) -> Vec<CatalogTable> {
     let tables_out = tables
     for i in 0u64..tables_out.len() {
-        if catalog_name_eq(tables_out[i].name, table_name) {
+        if tables_out[i].name == table_name {
             tables_out[i].columns.push(CatalogColumn { name: col_name.clone(), nullable, default_expr: default_expr.clone() })
             return tables_out
         }
     }
-    tables_out
-}
-
-priv fn catalog_add_pk(move tables: Vec<CatalogTable>, table_name: str, col_name: str) -> Vec<CatalogTable> {
-    let tables_out = tables
-    for i in 0u64..tables_out.len() {
-        if catalog_name_eq(tables_out[i].name, table_name) {
-            tables_out[i].pk.push(col_name.clone())
-            return tables_out
+    if case_insensitive {
+        for i in 0u64..tables_out.len() {
+            if catalog_name_eq(tables_out[i].name, table_name) {
+                tables_out[i].columns.push(CatalogColumn { name: col_name.clone(), nullable, default_expr: default_expr.clone() })
+                return tables_out
+            }
         }
     }
     tables_out
 }
 
-priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey>) -> (Vec<ForeignKey>, Vec<UnresolvedFk>) {
+priv fn catalog_add_pk(move tables: Vec<CatalogTable>, table_name: str, col_name: str, case_insensitive: bool) -> Vec<CatalogTable> {
+    let tables_out = tables
+    for i in 0u64..tables_out.len() {
+        if tables_out[i].name == table_name {
+            tables_out[i].pk.push(col_name.clone())
+            return tables_out
+        }
+    }
+    if case_insensitive {
+        for i in 0u64..tables_out.len() {
+            if catalog_name_eq(tables_out[i].name, table_name) {
+                tables_out[i].pk.push(col_name.clone())
+                return tables_out
+            }
+        }
+    }
+    tables_out
+}
+
+priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey>, case_insensitive: bool) -> (Vec<ForeignKey>, Vec<UnresolvedFk>) {
     let out: Vec<ForeignKey> = []
     let bad: Vec<UnresolvedFk> = []
     for fi in 0u64..raw_fks.len() {
         let raw = raw_fks[fi].clone()
-        let child_idx: u64 = match catalog_tables_find(tables, raw.child_table.clone()) {
+        let child_idx: u64 = match catalog_tables_find_mode(tables, raw.child_table.clone(), case_insensitive) {
             .Some(i) => i,
             .None => {
                 bad.push(UnresolvedFk {
                     child_table: raw.child_table.clone(),
                     parent_table: raw.parent_table.clone(),
-                    parent_in_catalog: catalog_tables_find(tables, raw.parent_table.clone()) is .Some { .. },
+                    parent_in_catalog: catalog_tables_find_mode(tables, raw.parent_table.clone(), case_insensitive) is .Some { .. },
                 })
                 continue
             },
         }
-        let parent_idx: u64 = match catalog_tables_find(tables, raw.parent_table.clone()) {
+        let parent_idx: u64 = match catalog_tables_find_mode(tables, raw.parent_table.clone(), case_insensitive) {
             .Some(i) => i,
             .None => {
                 bad.push(UnresolvedFk {
@@ -363,11 +399,11 @@ priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey
         let parent_cols: Vec<str> = []
         let mut_invalid: bool = false
         for k in 0u64..raw.child_cols.len() {
-            match catalog_column_index(child_table, raw.child_cols[k].clone()) {
+            match catalog_column_index_mode(child_table, raw.child_cols[k].clone(), case_insensitive) {
                 .Some(ci) => child_cols.push(child_table.columns[ci].name.clone()),
                 .None => mut_invalid = true,
             }
-            match catalog_column_index(parent_table, raw.parent_cols[k].clone()) {
+            match catalog_column_index_mode(parent_table, raw.parent_cols[k].clone(), case_insensitive) {
                 .Some(pi) => parent_cols.push(parent_table.columns[pi].name.clone()),
                 .None => mut_invalid = true,
             }
@@ -384,7 +420,7 @@ priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey
         if raw.on_delete is .SetNull || raw.on_delete is .SetDefault {
             let source: Vec<str> = if raw.set_cols.len() == 0u64 { child_cols.clone() } else { raw.set_cols.clone() }
             for k in 0u64..source.len() {
-                match catalog_column_index(child_table, source[k].clone()) {
+                match catalog_column_index_mode(child_table, source[k].clone(), case_insensitive) {
                     .Some(ci) => {
                         let name = child_table.columns[ci].name.clone()
                         if !set_cols.contains(name.clone()) {
@@ -413,6 +449,7 @@ priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey
             parent_cols,
             set_cols,
             on_delete: raw.on_delete,
+            on_update: raw.on_update,
             full_match: raw.full_match,
         })
     }
@@ -453,6 +490,7 @@ priv fn catalog_apply_registered_names(cat: Catalog, names: Vec<str>, case_insen
             parent_cols: cat.fks[i].parent_cols.clone(),
             set_cols: cat.fks[i].set_cols.clone(),
             on_delete: cat.fks[i].on_delete,
+            on_update: cat.fks[i].on_update,
             full_match: cat.fks[i].full_match,
         })
     }
@@ -478,6 +516,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
         tables.push(CatalogTable { name: names[i].clone(), columns: [], pk: [] })
     }
     let unresolved_fks: Vec<UnresolvedFk> = []
+    let case_insensitive_names: bool = !sql_is_postgres()
     if sql_is_postgres() {
         let current_schema: str = match sql_tx_current_schema(tx) {
             .Ok(s) => s,
@@ -506,7 +545,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
             } else {
                 Option<str>.None
             }
-            tables = catalog_add_column(move tables, table_name.clone(), col_name.clone(), nullable, default_expr)
+            tables = catalog_add_column(move tables, table_name.clone(), col_name.clone(), nullable, default_expr, case_insensitive_names)
         }
         let pks = match sql_tx_pg_pks(tx) {
             .Ok(v) => v,
@@ -521,7 +560,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
                 .Some(s) => s,
                 .None => return .Err(DbFailure {}),
             }
-            tables = catalog_add_pk(move tables, table_name, col_name)
+            tables = catalog_add_pk(move tables, table_name, col_name, case_insensitive_names)
         }
         let fk_rows = match sql_tx_pg_fks(tx) {
             .Ok(v) => v,
@@ -550,8 +589,9 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
             let child_current: bool = child_schema == current_schema
             let parent_current: bool = parent_schema == current_schema
             let action: Option<FkAction> = parse_pg_action(del_text.clone())
+            let upd_action: Option<FkAction> = parse_pg_action(upd_text.clone())
             let mut_invalid: bool = action is .None
-                || parse_pg_action(upd_text.clone()) is .None
+                || upd_action is .None
                 || (match_text != "s" && match_text != "f")
                 || !child_current || !parent_current
             if !child_current || !parent_current {
@@ -562,6 +602,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
                 })
             }
             let on_delete: FkAction = action ?? FkAction.NoAction
+            let on_update: FkAction = upd_action ?? FkAction.NoAction
             let child_cols: Vec<str> = []
             let parent_cols: Vec<str> = []
             let set_cols: Vec<str> = []
@@ -597,6 +638,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
                     parent_cols,
                     set_cols,
                     on_delete,
+                    on_update,
                     full_match: match_text == "f",
                 })
             } else if child_current && parent_current && mut_invalid {
@@ -605,7 +647,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
             i = j
             if j == 0u64 { break }
         }
-        let (fks, bad) = catalog_normalize_fks(tables.clone(), raw_fks)
+        let (fks, bad) = catalog_normalize_fks(tables.clone(), raw_fks, case_insensitive_names)
         for bi in 0u64..bad.len() {
             unresolved_fks.push(bad[bi].clone())
         }
@@ -642,11 +684,11 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
                 pk_parts.push(PkPart { ord: pk_ord, name: col_name.clone() })
             }
             let nullable: bool = !notnull && pk_ord == 0i64
-            tables = catalog_add_column(move tables, table_name, col_name, nullable, default_expr)
+            tables = catalog_add_column(move tables, table_name, col_name, nullable, default_expr, case_insensitive_names)
         }
         let pk_names: Vec<str> = catalog_sort_pk(move pk_parts)
         for pki in 0u64..pk_names.len() {
-            tables = catalog_add_pk(move tables, table_name, pk_names[pki])
+            tables = catalog_add_pk(move tables, table_name, pk_names[pki], case_insensitive_names)
         }
     }
     let raw_fks: Vec<ForeignKey> = []
@@ -665,10 +707,12 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
             let on_delete_text: str = row_text(rows[i].clone(), 6u64) ?? ""
             let match_text: str = row_text(rows[i].clone(), 7u64) ?? ""
             let action: Option<FkAction> = parse_sqlite_action(on_delete_text.clone())
+            let upd_action: Option<FkAction> = parse_sqlite_action(on_update_text.clone())
             let mut_invalid: bool = action is .None
-                || parse_sqlite_action(on_update_text.clone()) is .None
+                || upd_action is .None
                 || (match_text != "NONE" && match_text != "SIMPLE")
             let on_delete: FkAction = action ?? FkAction.NoAction
+            let on_update: FkAction = upd_action ?? FkAction.NoAction
             let pairs: Vec<FkPair> = []
             let j: u64 = i
             while j < rows.len() {
@@ -693,7 +737,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
                 }
             }
             // Fill omitted parent columns from the parent primary key by position.
-            let parent_idx: Option<u64> = catalog_tables_find(tables.clone(), parent_table.clone())
+            let parent_idx: Option<u64> = catalog_tables_find_mode(tables.clone(), parent_table.clone(), case_insensitive_names)
             if parent_idx is .Some(pi) {
                 let parent_pk: Vec<str> = tables[pi].pk.clone()
                 for ci in 0u64..parent_cols.len() {
@@ -717,20 +761,21 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
                     parent_cols,
                     set_cols,
                     on_delete,
+                    on_update,
                     full_match: match_text == "FULL",
                 })
             } else {
                 unresolved_fks.push(UnresolvedFk {
                     child_table: child_table.clone(),
                     parent_table: parent_table.clone(),
-                    parent_in_catalog: catalog_tables_find(tables.clone(), parent_table) is .Some { .. },
+                    parent_in_catalog: catalog_tables_find_mode(tables.clone(), parent_table, case_insensitive_names) is .Some { .. },
                 })
             }
             i = j
             if j == 0u64 { break }
         }
     }
-    let (fks, bad) = catalog_normalize_fks(tables.clone(), raw_fks)
+    let (fks, bad) = catalog_normalize_fks(tables.clone(), raw_fks, case_insensitive_names)
     for bi in 0u64..bad.len() {
         unresolved_fks.push(bad[bi].clone())
     }
@@ -1154,7 +1199,7 @@ priv fn compute_impact(
                 break
             }
             let fk: ForeignKey = cat.fks[fi].clone()
-            if !catalog_name_eq(fk.parent_table, parent_row.table) {
+            if fk.parent_table != parent_row.table {
                 continue
             }
             if fk_filters_for_parent(fk, parent_row) is .None {
@@ -1260,6 +1305,9 @@ priv fn compute_impact(
                             }
                         }
                         if fk.set_cols.len() == 0u64 {
+                            invalid = true
+                        }
+                        if fk.on_delete is .SetNull && fk.full_match && fk.set_cols.len() < fk.child_cols.len() {
                             invalid = true
                         }
                         if invalid {
@@ -1468,7 +1516,7 @@ priv fn compute_impact(
             let update_row: ImpactUpdateRow = updated[ui].clone()
             for fi in 0u64..cat.fks.len() {
                 let fk: ForeignKey = cat.fks[fi].clone()
-                if !catalog_name_eq(fk.parent_table, update_row.row.table) {
+                if fk.parent_table != update_row.row.table {
                     continue
                 }
                 let intersects: bool = false

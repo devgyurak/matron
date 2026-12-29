@@ -443,3 +443,24 @@ test "given an unchanged widened f32 foreign key and a denied target read, when 
         assert kept == 0.10000000149011612f64
     }
 }
+
+test "given a SQLite f32 target stored as widened f32, when a new order selects it, then the key is accepted" {
+    // Given
+    provide { FkF32Site, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fk_f32_targets (id REAL PRIMARY KEY, label TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fk_f32_orders (id BIGINT PRIMARY KEY, title TEXT NOT NULL, target_id REAL NOT NULL REFERENCES fk_f32_targets(id))")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO fk_f32_targets (id, label) VALUES (0.10000000149011612, 'Point One')")?
+        let form = write_get("/~matron/fk_f32_orders/new")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        // When
+        let res = write_post_form("/~matron/fk_f32_orders/new", "csrf_token=${csrf}&id=1&title=New&target_id=0.1")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM fk_f32_orders WHERE id = 1", [])?
+        // Then
+        assert form.status == 200u16
+        assert html.contains("value=\"0.1\"")
+        assert res.status == 303u16
+        assert count == 1i64
+    }
+}

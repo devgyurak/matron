@@ -282,77 +282,123 @@ priv struct PreflightResult {
 
 /// Ask Policy for every action a reachable related table could need before taking locks.
 /// Status is 0 allowed, 1 denied, 2 policy failed.
+priv fn preflight_ensure(move gates: Vec<PreflightGate>, table: str) -> Vec<PreflightGate> {
+    if preflight_find(gates, table) is .Some { .. } {
+        return gates
+    }
+    gates.push(PreflightGate { table: table.clone(), need_delete: false, need_update: false, need_read: false })
+    gates
+}
+
+/// Ask Policy for every action a delete can touch. Only CASCADE edges extend the deletion closure;
+/// SetNull/SetDefault children are updated once and NO ACTION/RESTRICT children are checked read.
+/// Status is 0 allowed, 1 denied, 2 policy failed (failure takes precedence).
 priv fn impact_preflight_policy(who: Principal, cat: Catalog, root_table: str) -> PreflightResult needs { Policy } {
-    let tables: Vec<str> = [root_table.clone()]
+    let delete_tables: Vec<str> = [root_table.clone()]
     let changed: bool = true
     while changed {
         changed = false
         for fi in 0u64..cat.fks.len() {
             let fk: ForeignKey = cat.fks[fi].clone()
-            if tables.contains(fk.parent_table.clone()) && !tables.contains(fk.child_table.clone()) {
-                tables.push(fk.child_table.clone())
+            if fk.on_delete is .Cascade && delete_tables.contains(fk.parent_table.clone()) && !delete_tables.contains(fk.child_table.clone()) {
+                delete_tables.push(fk.child_table.clone())
                 changed = true
             }
         }
     }
     let gates: Vec<PreflightGate> = []
-    for ti in 0u64..tables.len() {
-        gates.push(PreflightGate { table: tables[ti].clone(), need_delete: false, need_update: false, need_read: false })
+    for ti in 0u64..delete_tables.len() {
+        gates = preflight_ensure(move gates, delete_tables[ti].clone())
     }
+    let update_tables: Vec<str> = []
     for fi in 0u64..cat.fks.len() {
         let fk: ForeignKey = cat.fks[fi].clone()
-        if !tables.contains(fk.parent_table.clone()) {
+        if !delete_tables.contains(fk.parent_table.clone()) {
             continue
         }
+        gates = preflight_ensure(move gates, fk.child_table.clone())
         match preflight_find(gates, fk.child_table.clone()) {
             .Some(gi) => match fk.on_delete {
                 .Cascade => gates[gi].need_delete = true,
-                .SetNull | .SetDefault => gates[gi].need_update = true,
+                .SetNull | .SetDefault => {
+                    gates[gi].need_update = true
+                    push_unique_str(mut update_tables, fk.child_table.clone())
+                },
                 .NoAction | .Restrict => gates[gi].need_read = true,
             },
             .None => {},
         }
     }
+    for fi in 0u64..cat.fks.len() {
+        let fk: ForeignKey = cat.fks[fi].clone()
+        if !update_tables.contains(fk.parent_table.clone()) || delete_tables.contains(fk.child_table.clone()) {
+            continue
+        }
+        gates = preflight_ensure(move gates, fk.child_table.clone())
+        match preflight_find(gates, fk.child_table.clone()) {
+            .Some(gi) => gates[gi].need_update = true,
+            .None => {},
+        }
+    }
+    let status: u64 = 0u64
+    let hidden_delete: bool = false
+    let hidden_update: bool = false
+    let hidden_blocking: bool = false
     for gi in 0u64..gates.len() {
         let g: PreflightGate = gates[gi].clone()
         if g.need_delete {
             match gate_policy(who, Action.Delete, g.table.clone()) {
                 GateDecision.Allowed => {},
-                GateDecision.Denied => return PreflightResult { status: 1u64, hidden_delete: true, hidden_update: false, hidden_blocking: false },
-                GateDecision.Failed => return PreflightResult { status: 2u64, hidden_delete: false, hidden_update: false, hidden_blocking: false },
+                GateDecision.Denied => { hidden_delete = true; if status < 2u64 { status = 1u64 } },
+                GateDecision.Failed => status = 2u64,
             }
         }
         if g.need_update {
             match gate_policy(who, Action.Update, g.table.clone()) {
                 GateDecision.Allowed => {},
-                GateDecision.Denied => return PreflightResult { status: 1u64, hidden_delete: false, hidden_update: true, hidden_blocking: false },
-                GateDecision.Failed => return PreflightResult { status: 2u64, hidden_delete: false, hidden_update: false, hidden_blocking: false },
+                GateDecision.Denied => { hidden_update = true; if status < 2u64 { status = 1u64 } },
+                GateDecision.Failed => status = 2u64,
             }
         }
         if g.need_read {
             match gate_policy(who, Action.Read, g.table.clone()) {
                 GateDecision.Allowed => {},
-                GateDecision.Denied => return PreflightResult { status: 1u64, hidden_delete: false, hidden_update: false, hidden_blocking: true },
-                GateDecision.Failed => return PreflightResult { status: 2u64, hidden_delete: false, hidden_update: false, hidden_blocking: false },
+                GateDecision.Denied => { hidden_blocking = true; if status < 2u64 { status = 1u64 } },
+                GateDecision.Failed => status = 2u64,
             }
         }
     }
-    PreflightResult { status: 0u64, hidden_delete: false, hidden_update: false, hidden_blocking: false }
+    PreflightResult { status, hidden_delete, hidden_update, hidden_blocking }
 }
 
-/// Tables lock for a delete: root and tables reachable through cascade or value-changing edges.
+/// Tables lock for a delete: the root, cascade-reachable tables, and direct updated children.
 priv fn impact_lock_modify_tables(cat: Catalog, root_table: str) -> Vec<str> {
-    let names: Vec<str> = [root_table.clone()]
+    let delete_tables: Vec<str> = [root_table.clone()]
     let changed: bool = true
     while changed {
         changed = false
         for fi in 0u64..cat.fks.len() {
             let fk: ForeignKey = cat.fks[fi].clone()
-            let modifies: bool = fk.on_delete is .Cascade || fk.on_delete is .SetNull || fk.on_delete is .SetDefault
-            if modifies && names.contains(fk.parent_table.clone()) && !names.contains(fk.child_table.clone()) {
-                names.push(fk.child_table.clone())
+            if fk.on_delete is .Cascade && delete_tables.contains(fk.parent_table.clone()) && !delete_tables.contains(fk.child_table.clone()) {
+                delete_tables.push(fk.child_table.clone())
                 changed = true
             }
+        }
+    }
+    let names: Vec<str> = delete_tables.clone()
+    let update_tables: Vec<str> = []
+    for fi in 0u64..cat.fks.len() {
+        let fk: ForeignKey = cat.fks[fi].clone()
+        let updates: bool = fk.on_delete is .SetNull || fk.on_delete is .SetDefault
+        if updates && delete_tables.contains(fk.parent_table.clone()) && !names.contains(fk.child_table.clone()) {
+            names.push(fk.child_table.clone())
+            push_unique_str(mut update_tables, fk.child_table.clone())
+        }
+    }
+    for fi in 0u64..cat.fks.len() {
+        let fk: ForeignKey = cat.fks[fi].clone()
+        if update_tables.contains(fk.parent_table.clone()) && !names.contains(fk.child_table.clone()) {
+            names.push(fk.child_table.clone())
         }
     }
     names.sort()

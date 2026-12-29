@@ -92,6 +92,27 @@ priv struct LpF32Order {
     priv target_key: f32,
 }
 
+@derive(sql.Table)
+@sql.Table(name: "lp_case_parents")
+priv struct LpCaseParent {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_part_parents_p1")
+priv struct LpPartParentP1 {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_part_parents")
+priv struct LpPartParent {
+    priv id: i64,
+    priv name: str,
+}
+
 priv layer LiveRelSite: Site {
     fn models() -> Vec<Model> {
         let p = LpRelParent.c()
@@ -106,6 +127,9 @@ priv layer LiveRelSite: Site {
         let sdp = LpSdParent.c()
         let f32t = LpF32Target.c()
         let f32o = LpF32Order.c()
+        let cp2 = LpCaseParent.c()
+        let pp1 = LpPartParentP1.c()
+        let pp = LpPartParent.c()
         [
             matron.model<LpRelParent>(.{
                 list: [matron.col(p.id), matron.col(p.name)],
@@ -154,6 +178,18 @@ priv layer LiveRelSite: Site {
                 list: [matron.col(f32o.id), matron.col(f32o.target_key)],
                 form: [matron.input(f32o.id), matron.foreign_key(f32o.target_key, f32t.id, f32t.label)],
             }),
+            matron.model<LpCaseParent>(.{
+                list: [matron.col(cp2.id), matron.col(cp2.name)],
+                form: [matron.input(cp2.id), matron.input(cp2.name)],
+            }),
+            matron.model<LpPartParentP1>(.{
+                list: [matron.col(pp1.id), matron.col(pp1.name)],
+                form: [matron.input(pp1.id), matron.input(pp1.name)],
+            }),
+            matron.model<LpPartParent>(.{
+                list: [matron.col(pp.id), matron.col(pp.name)],
+                form: [matron.input(pp.id), matron.input(pp.name)],
+            }),
         ]
     }
     fn csrf_key() -> str { WRITE_KEY }
@@ -161,7 +197,7 @@ priv layer LiveRelSite: Site {
 }
 
 priv fn lp_drop_all() -> str {
-    "DROP TABLE IF EXISTS lp_rel_multihop, lp_rel_cascade, lp_rel_setnull, lp_rel_setdefault, lp_rel_restrict, lp_rel_noaction, lp_rel_code_child, lp_rel_multi, lp_rel_comp_children, lp_rel_comp_parents, lp_rel_nodes, lp_rel_cycle_a, lp_rel_cycle_b, lp_rel_parents, lp_conc_children, lp_conc_parents, lp_sc_children, lp_sc_parents, lp_float_orders, lp_float_targets, lp_sd_children, lp_sd_parents, lp_f32_orders, lp_f32_targets, matron_change_log, matron_row_versions, matron_admin_sessions, matron_admin_accounts, schema_migrations; DROP FUNCTION IF EXISTS lp_conc_sleep()"
+    "DROP TABLE IF EXISTS lp_rel_multihop, lp_rel_cascade, lp_rel_setnull, lp_rel_setdefault, lp_rel_restrict, lp_rel_noaction, lp_rel_code_child, lp_rel_multi, lp_rel_comp_children, lp_rel_comp_parents, lp_rel_nodes, lp_rel_cycle_a, lp_rel_cycle_b, lp_rel_parents, lp_conc_children, lp_conc_parents, lp_sc_children, lp_sc_parents, lp_float_orders, lp_float_targets, lp_sd_children, lp_sd_parents, lp_f32_orders, lp_f32_targets, lp_case_children, lp_case_parents, lp_part_children, lp_part_parents_p1, lp_part_parents, matron_change_log, matron_row_versions, matron_admin_sessions, matron_admin_accounts, schema_migrations; DROP FUNCTION IF EXISTS lp_conc_sleep()"
 }
 
 priv fn lp_wait_for_delete() -> () needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
@@ -579,6 +615,100 @@ test "given a PostgreSQL f32 foreign key, when a form is saved, then the key is 
         assert html.contains("Point One")
         assert res.status == 303u16
         assert count == 1i64
+        sql.exec_script(lp_drop_all())?
+    }
+}
+
+@tag("live_pg")
+test "given two PostgreSQL tables differing only by case, when one is deleted, then the other is untouched" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_case")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_case"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_case_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE \"LP_CASE_PARENTS\" (id BIGINT PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE lp_case_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES lp_case_parents(id) ON DELETE CASCADE)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_case_parents (id, name) VALUES (1, 'lower'); INSERT INTO \"LP_CASE_PARENTS\" (id, name) VALUES (1, 'upper'); INSERT INTO lp_case_children (id, parent_id) VALUES (10, 1)")?
+        let preview = write_get("/~matron/lp_case_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/lp_case_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let lower_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_case_parents", [])?
+        let upper_count: i64 = sql.scalar("SELECT COUNT(*) FROM \"LP_CASE_PARENTS\"", [])?
+        let child_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_case_children", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("lp_case_children")
+        assert res.status == 303u16
+        assert lower_count == 0i64
+        assert upper_count == 1i64
+        assert child_count == 0i64
+        sql.exec_script(lp_drop_all())?
+    }
+}
+
+@tag("live_pg")
+test "given a PostgreSQL delete through a partition, when a child references the partitioned table, then the cascade is previewed and logged once" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_part")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_part"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_part_parents (id BIGINT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (id)) PARTITION BY RANGE (id); CREATE TABLE lp_part_parents_p1 PARTITION OF lp_part_parents FOR VALUES FROM (0) TO (100); CREATE TABLE lp_part_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES lp_part_parents(id) ON DELETE CASCADE)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_part_parents (id, name) VALUES (1, 'One'); INSERT INTO lp_part_children (id, parent_id) VALUES (10, 1)")?
+        let preview = write_get("/~matron/lp_part_parents_p1/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/lp_part_parents_p1/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_part_parents", [])?
+        let child_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_part_children", [])?
+        let delete_logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log WHERE table_name = 'lp_part_children' AND action = 'delete'", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("lp_part_children")
+        assert res.status == 303u16
+        assert parent_count == 0i64
+        assert child_count == 0i64
+        assert delete_logs == 1i64
         sql.exec_script(lp_drop_all())?
     }
 }
