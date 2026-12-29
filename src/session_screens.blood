@@ -70,6 +70,19 @@ priv fn screen_login_get(req: http.Request) -> http.Response needs { Site, Ident
     login_response_with_nonce(200u16, "", nonce)
 }
 
+priv fn session_access_allowed(who: Principal) -> bool needs { Site, Policy } fails { AuthError } {
+    let models: Vec<Model> = Site.models()
+    if models.len() == 0u64 {
+        return Policy.allows(who, Action.Read, "")?
+    }
+    for i in 0u64..models.len() {
+        if Policy.allows(who, Action.Read, models[i].meta.table)? {
+            return true
+        }
+    }
+    false
+}
+
 priv fn login_invalid_response() -> http.Response needs { Site, std.sys.Random, std.sys.Clock } {
     let fresh_nonce: str = match random_hex(32u64) {
         .Some(n) => n,
@@ -124,7 +137,7 @@ priv fn screen_login_post(req: http.Request) -> http.Response needs { Site, Iden
         .None => return login_invalid_response(),
     }
     let allowed: bool = try {
-        Policy.allows(grant.principal, Action.Read, "")?
+        session_access_allowed(grant.principal)?
     } catch {
         AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign in could not decide."),
     }
@@ -159,7 +172,7 @@ priv fn screen_logout_post(who: Principal, req: http.Request) -> http.Response n
         return gate_error_page(404u16, "Not found", "No route.")
     }
     let allowed: bool = try {
-        Policy.allows(who, Action.Read, "")?
+        session_access_allowed(who)?
     } catch {
         AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign out could not decide."),
     }
@@ -199,7 +212,11 @@ priv fn screen_logout_post(who: Principal, req: http.Request) -> http.Response n
         AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign out could not decide."),
     }
     let destination: str = gate_login_url()
-    let res = http_see_other(destination)
+    let res: http.Response = if gate_login_external(destination) {
+        gate_external_login_page(destination)
+    } else {
+        http_see_other(destination)
+    }
     match http_cookie_header(SESSION_COOKIE, "", Option.Some(0u64), Site.session_cookie_secure()) {
         .Some(cookie) => http_with_cookie(res, cookie),
         .None => res,

@@ -475,6 +475,7 @@ test "given a new form, when it renders, then default widgets follow the column 
         assert body.contains("type=\"checkbox\"")
         assert body.contains("type=\"number\"")
         assert body.contains("name=\"csrf_token\"")
+        assert !body.contains("value=\"0\"")
     }
 }
 

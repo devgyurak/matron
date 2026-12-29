@@ -2,7 +2,7 @@
 Package {
     name: "matron"
     version: "0.0.0"
-    // Matron uses Clock/Random/Env and `http` requires these host capabilities too.
+    // Matron itself uses Clock and Random; `http` requires Env, Fs, Net, Process, Scheduler and Stdio as well.
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
     deps: [

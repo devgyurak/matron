@@ -663,9 +663,6 @@ priv fn sql_write_update(
             up.lit(" = ")
             up.push_val(sql_param_of(pk_val.clone()))
             let affected = sql.Tx.exec(tx, up.finish())?
-            if affected == 0i64 {
-                fail WriteFailure.Conflict
-            }
             if affected != 1i64 {
                 fail WriteFailure.Database
             }

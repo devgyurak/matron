@@ -17,6 +17,32 @@ priv layer SessionCustomLoginSite: Site {
     fn login_url() -> str { "/signin" }
 }
 
+priv layer SessionExternalSite: Site {
+    fn csrf_key() -> str { SESSION_TEST_KEY }
+    fn login_url() -> str { "https://sso.example.test/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "session_items")
+priv struct SessionItem {
+    priv id: i64,
+    priv name: str,
+}
+
+priv layer SessionModelSite: Site {
+    fn models() -> Vec<Model> {
+        let s = SessionItem.c()
+        [matron.model<SessionItem>(.{ list: [matron.col(s.id), matron.col(s.name)] })]
+    }
+    fn csrf_key() -> str { SESSION_TEST_KEY }
+}
+
+priv layer SessionTablePolicy: Policy {
+    fn allows(_who: Principal, action: Action, table: str) -> bool {
+        action is .Read && table == "session_items"
+    }
+}
+
 priv layer SessionNoKeySite: Site {
     fn csrf_key() -> str { "" }
 }
@@ -579,5 +605,34 @@ test "given a custom login URL, when a signed-in user logs out, then the redirec
         // Then
         assert res.status == 303u16
         assert res.header("location") == Option<view str>.Some("/signin")
+    }
+}
+
+test "given a policy that allows one named table, when login is posted, then it is 303 and a session is created" {
+    // Given
+    provide { SessionModelSite, Identity.Session, SessionTablePolicy, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        // When
+        let res = session_login("alice", "secret-pass")
+        // Then
+        assert res.status == 303u16
+        assert session_count()? == 1i64
+    }
+}
+
+test "given an external login URL, when logout is posted, then a same-origin link page is returned instead of an external redirect" {
+    // Given
+    provide { SessionExternalSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        let who = Principal { id: "alice", label: "alice" }
+        let csrf = csrf_token_for(SESSION_TEST_KEY, who, now_wall_u64())
+        // When
+        let res = session_post(LOGOUT_PATH, cookie, "csrf_token=${csrf}")
+        // Then
+        assert res.status == 200u16
+        assert session_body(res).contains("https://sso.example.test/login")
+        assert session_count()? == 0i64
     }
 }

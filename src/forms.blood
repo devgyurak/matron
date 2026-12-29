@@ -531,6 +531,14 @@ priv fn parse_field(field: FormField, present: bool, raw: str, empty_marker: boo
 }
 
 priv fn form_value_supported(kind: InputType, v: DbValue) -> bool {
+    if v is DbValue.Null {
+        return match kind {
+            .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 | .F32 | .F64
+            | .OptBool | .OptI8 | .OptI16 | .OptI32 | .OptI64 | .OptU8 | .OptU16 | .OptU32 | .OptU64
+            | .OptF32 | .OptF64 | .OptStr => true,
+            .Bool | .Str => false,
+        }
+    }
     match kind {
         .Bool => match v {
             DbValue.Bool(_) | DbValue.Int(_) => true,
@@ -698,8 +706,7 @@ priv fn default_db_value(kind: InputType) -> DbValue {
     }
     match kind {
         .Bool => DbValue.Bool(false),
-        .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 => DbValue.Int(0i64),
-        .F32 | .F64 => DbValue.Real(0.0),
+        .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 | .F32 | .F64 => DbValue.Null,
         .Str => DbValue.Text(""),
         _ => DbValue.Null,
     }
@@ -866,7 +873,16 @@ priv fn render_widget_value(field: FormField, v: DbValue) -> html.Html {
         return render_readonly_value(v)
     }
     if field.renderer is .Some(r) {
-        let widget: html.Html = match render_widget_custom(r, field.name, v) {
+        let custom_value: DbValue = if v is DbValue.Null {
+            match field.input {
+                .F32 | .F64 => DbValue.Real(0.0),
+                .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 => DbValue.Int(0i64),
+                _ => DbValue.Null,
+            }
+        } else {
+            v.clone()
+        }
+        let widget: html.Html = match render_widget_custom(r, field.name, custom_value) {
             .Some(w) => w,
             .None => return render_readonly_value(v),
         }

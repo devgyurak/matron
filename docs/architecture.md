@@ -119,7 +119,7 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   function `fn(str, T) -> html.Html`; a wrong function type is a compile error, like
   `matron.cell`. A field whose stored value cannot be decoded is rendered read-only and left out
   of the update instead of turning into `NULL`, and a missing non-boolean form field is invalid
-  (an omitted `Option<bool>` checkbox is `NULL`).
+  (an `Option<bool>` default select has a `NULL` option; an omitted custom checkbox is `NULL`).
 - A failed validation re-renders the form with `400`, keeps the entered values (escaped) and
   marks the field. Missing required fields and unknown or duplicate form fields are rejected.
 - Row versions are HMAC fingerprints of all columns of the registered `sql.Table` struct plus a
@@ -189,12 +189,11 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   concurrent password change invalidates a login in progress. Logout asks the same policy
   decision before deleting the token. There is no web signup and no default account:
   `matron.create_admin_account(username, password)` is run from app code or a command.
-- Login and logout call `Policy.allows(who, Read, "")` before creating or deleting any session
-  row. `Identity.Session` exposes `required_tables()` and reports `session_enabled() = true`. When
-  `Site.login_url()` is left at its default `/login`, session mode redirects to `LOGIN_PATH`
-  (`/~matron/login`); an app can still set a custom login URL. Apps keep their own
-  `Site.csrf_key()`, and override `Site.session_cookie_secure()` only for an explicit localhost
-  HTTP development setup.
+- Login and logout ask the same any-readable-model/session-scope `Policy` check before creating
+  or deleting a session row. Apps keep their own `Site.csrf_key()`, and override
+  `Site.session_cookie_secure()` only for an explicit localhost HTTP development setup. When
+  `login_url` is absolute, form posts that would redirect to it (logout, expired session) answer
+  with a same-origin page linking to the login so CSP `form-action 'self'` does not block them.
 
 ## Public app surface
 
