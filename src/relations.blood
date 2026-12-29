@@ -419,25 +419,27 @@ priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey
     (out, bad)
 }
 
-priv fn registered_table_name(names: Vec<str>, table: str) -> str {
+priv fn registered_table_name(names: Vec<str>, table: str, case_insensitive: bool) -> str {
     for i in 0u64..names.len() {
         if names[i] == table {
             return names[i].clone()
         }
     }
-    for i in 0u64..names.len() {
-        if catalog_name_eq(names[i], table) {
-            return names[i].clone()
+    if case_insensitive {
+        for i in 0u64..names.len() {
+            if catalog_name_eq(names[i], table) {
+                return names[i].clone()
+            }
         }
     }
     table.clone()
 }
 
-priv fn catalog_apply_registered_names(cat: Catalog, names: Vec<str>) -> Catalog {
+priv fn catalog_apply_registered_names(cat: Catalog, names: Vec<str>, case_insensitive: bool) -> Catalog {
     let out_tables: Vec<CatalogTable> = []
     for i in 0u64..cat.tables.len() {
         out_tables.push(CatalogTable {
-            name: registered_table_name(names, cat.tables[i].name.clone()),
+            name: registered_table_name(names, cat.tables[i].name.clone(), case_insensitive),
             columns: cat.tables[i].columns.clone(),
             pk: cat.tables[i].pk.clone(),
         })
@@ -445,8 +447,8 @@ priv fn catalog_apply_registered_names(cat: Catalog, names: Vec<str>) -> Catalog
     let out_fks: Vec<ForeignKey> = []
     for i in 0u64..cat.fks.len() {
         out_fks.push(ForeignKey {
-            child_table: registered_table_name(names, cat.fks[i].child_table.clone()),
-            parent_table: registered_table_name(names, cat.fks[i].parent_table.clone()),
+            child_table: registered_table_name(names, cat.fks[i].child_table.clone(), case_insensitive),
+            parent_table: registered_table_name(names, cat.fks[i].parent_table.clone(), case_insensitive),
             child_cols: cat.fks[i].child_cols.clone(),
             parent_cols: cat.fks[i].parent_cols.clone(),
             set_cols: cat.fks[i].set_cols.clone(),
@@ -457,8 +459,8 @@ priv fn catalog_apply_registered_names(cat: Catalog, names: Vec<str>) -> Catalog
     let out_bad: Vec<UnresolvedFk> = []
     for i in 0u64..cat.unresolved_fks.len() {
         out_bad.push(UnresolvedFk {
-            child_table: registered_table_name(names, cat.unresolved_fks[i].child_table.clone()),
-            parent_table: registered_table_name(names, cat.unresolved_fks[i].parent_table.clone()),
+            child_table: registered_table_name(names, cat.unresolved_fks[i].child_table.clone(), case_insensitive),
+            parent_table: registered_table_name(names, cat.unresolved_fks[i].parent_table.clone(), case_insensitive),
             parent_in_catalog: cat.unresolved_fks[i].parent_in_catalog,
         })
     }
@@ -607,7 +609,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
         for bi in 0u64..bad.len() {
             unresolved_fks.push(bad[bi].clone())
         }
-        return .Ok(catalog_apply_registered_names(Catalog { tables, fks, unresolved_fks }, registered_names.clone()))
+        return .Ok(catalog_apply_registered_names(Catalog { tables, fks, unresolved_fks }, registered_names.clone(), !sql_is_postgres()))
     }
     // SQLite
     for ti in 0u64..tables.len() {
@@ -732,7 +734,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
     for bi in 0u64..bad.len() {
         unresolved_fks.push(bad[bi].clone())
     }
-    return .Ok(catalog_apply_registered_names(Catalog { tables, fks, unresolved_fks }, registered_names.clone()))
+    return .Ok(catalog_apply_registered_names(Catalog { tables, fks, unresolved_fks }, registered_names.clone(), !sql_is_postgres()))
 }
 
 /// Largest number of rows a delete may affect before Matron refuses it.

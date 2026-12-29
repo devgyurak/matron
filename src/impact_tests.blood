@@ -139,6 +139,15 @@ priv layer RelDenyReadPolicy: Policy {
     }
 }
 
+priv layer RelDenyIndirectPolicy: Policy {
+    fn allows(_who: Principal, action: Action, table: str) -> bool {
+        if table == "rel_multihop" && action is .Delete {
+            return false
+        }
+        true
+    }
+}
+
 priv layer RelFailChildPolicy: Policy {
     fn allows(_who: Principal, action: Action, table: str) -> bool fails { AuthError } {
         if table == "rel_cascade" && action is .Delete {
@@ -913,5 +922,26 @@ test "given a set default on a child primary-key column, when delete is requeste
         // Then
         assert preview.status == 200u16
         assert !html.contains("type=\"submit\">Delete</button>")
+    }
+}
+
+test "given an indirect cascaded table denied without any rows, when delete is requested, then it is blocked" {
+    // Given
+    provide { RelSite, WriteIdentity, RelDenyIndirectPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        rel_create_common()?
+        sql.exec_script("INSERT INTO rel_parents (id, name, code) VALUES (1, 'One', 'P1')")?
+        // When
+        let preview = write_get("/~matron/rel_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/rel_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent_count: i64 = sql.scalar("SELECT COUNT(*) FROM rel_parents WHERE id = 1", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("There is related data you cannot view.")
+        assert !html.contains("type=\"submit\">Delete</button>")
+        assert res.status == 403u16
+        assert parent_count == 1i64
     }
 }

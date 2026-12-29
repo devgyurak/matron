@@ -215,10 +215,12 @@ keys with `unnest(conkey, confkey) WITH ORDINALITY`, `confdeltype`/`confupdtype`
 names. Constraints whose child or parent is outside the current schema are recorded as unresolved
 facts: a child outside the schema referencing a current parent blocks that parent's delete, while a
 current child referencing an external parent does not silently attach to a same-named local table.
-SQLite FK names and model table names are matched case-insensitively, and each catalog table is
-mapped to its registered model name for policy, logs, revisions and preview rendering. Catalog
-identifiers are quoted as identifiers; request text is never used as a table name. Constraints
-inherited by partitions (`conparentid <> 0`) are skipped so a partition row is not counted twice. The design check confirmed on SQLite
+SQLite FK names and model table names are matched case-insensitively; PostgreSQL catalog names
+match exactly so two tables differing only by case are never merged. Each catalog table is mapped
+to its registered model name for policy, logs, revisions and preview rendering. Catalog identifiers
+are quoted as identifiers; request text is never used as a table name. Partition-inherited
+constraints on the child side (`conparentid <> 0`) are skipped, while constraints whose referenced
+table is a partition are kept so a delete through a partition model still sees cascade effects. The design check confirmed on SQLite
 3.50 (through the pinned driver) and PostgreSQL 17 that both catalog shapes work; on SQLite
 `SELECT ... FROM pragma_foreign_key_list(...)` fails, so PRAGMA queries are used.
 
@@ -254,9 +256,11 @@ refused with a reason and no partial preview or deletion. Each table group shows
 Before any related table rows are read, `Policy` is asked for the action that table needs
 (`Delete` for cascades, `Update` for value changes, `Read` for blockers and display); a denied or
 failing gate stops that read and fails closed. A denied action blocks deletion even if no matching
-rows exist, and the preview shows "There is related data you cannot view." instead of "None.".
-Delete execution runs the same policy preflight for every reachable related table before taking
-locks, then locks only tables whose action would modify them (plus the target table). The preview separates rows that will be deleted,
+rows exist (including an indirect table with no rows yet), and the preview shows "There is related
+data you cannot view." instead of "None.". Delete execution runs the same policy preflight for
+every reachable related table before taking locks; a denial returns the blocked preview without
+locking or deleting, and an allowed delete locks only tables whose action would modify them (plus
+the target table). The preview separates rows that will be deleted,
 rows whose values will change and rows that block deletion. A registered model's rows are shown through its list columns when `Policy.Read` allows
 the table; an unregistered table shows only its name and row count; a table without `Read` shows
 only "There is related data you cannot view." and never its name or values. For every cascaded
@@ -270,10 +274,11 @@ SHA-256 fingerprint of the whole preview. GET and POST use the same token helper
 the model row query when the impact snapshot cannot map every model column (generated columns are
 loaded through `table_xinfo` and column names compare case-insensitively for SQLite): affected table names, row keys, every column value, and
 changed column lists. `GET` computes it in one read-only transaction. `POST` opens one write
-transaction, loads the catalog, locks every table reachable from the target through child foreign
-keys (`LOCK TABLE ... IN EXCLUSIVE MODE` in sorted order on PostgreSQL; SQLite's immediate write
-transaction already serializes writers), recomputes the impact and policies, and compares the
-fresh token. A different parent row or related row returns `409` with the fresh preview; a new or
+transaction, loads the catalog, preflights policy for every reachable related table (a denial
+returns the blocked preview without locking or deleting), locks the target and every table the
+allowed action can modify (`LOCK TABLE ... IN EXCLUSIVE MODE` in sorted order on PostgreSQL;
+SQLite's immediate write transaction already serializes writers), recomputes the impact and
+policies, and compares the fresh token. A different parent row or related row returns `409` with the fresh preview; a new or
 removed child changes the token or blocking state. On success it inserts one change-log row per
 cascaded delete (`action = delete`, `columns = ""`) and per changed row (`action = update`,
 `columns` naming the changed foreign-key columns, never values), bumps every affected row's

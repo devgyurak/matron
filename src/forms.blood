@@ -655,11 +655,11 @@ priv fn render_enum_widget_raw(name: str, spec: EnumChoiceSpec, present: bool, r
     render_enum_select(name, spec, raw, null_selected, true)
 }
 
-priv fn parse_choice_rendered_key(prev: DbValue, raw: str) -> bool {
+priv fn parse_choice_rendered_key(kind: InputType, prev: DbValue, raw: str) -> bool {
     match prev {
         DbValue.Null => raw.len() == 0u64,
         other => match db_value_text(other.clone()) {
-            .Some(key) => raw == fk_key_encode(key),
+            .Some(_) => raw == fk_key_encode(fk_key_text(kind, other.clone())),
             .None => false,
         },
     }
@@ -778,7 +778,7 @@ priv fn form_raw_unchanged(field: FormField, move prev: DbValue, raw: str, empty
             DbValue.Null => raw.len() == 0u64,
             other => raw == enum_stored_key(other),
         },
-        .ForeignKey(_) => parse_choice_rendered_key(prev, raw),
+        .ForeignKey(spec) => parse_choice_rendered_key(spec.key_type, prev, raw),
         .None => match field.input {
             .Str => match prev {
                 DbValue.Text(s) => normalize_newlines(raw) == normalize_newlines(s),

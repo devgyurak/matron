@@ -273,9 +273,16 @@ priv fn preflight_find(list: Vec<PreflightGate>, table: str) -> Option<u64> {
     .None
 }
 
+priv struct PreflightResult {
+    priv status: u64,
+    priv hidden_delete: bool,
+    priv hidden_update: bool,
+    priv hidden_blocking: bool,
+}
+
 /// Ask Policy for every action a reachable related table could need before taking locks.
-/// Returns 0 allowed, 1 denied, 2 policy failed.
-priv fn impact_preflight_policy(who: Principal, cat: Catalog, root_table: str) -> u64 needs { Policy } {
+/// Status is 0 allowed, 1 denied, 2 policy failed.
+priv fn impact_preflight_policy(who: Principal, cat: Catalog, root_table: str) -> PreflightResult needs { Policy } {
     let tables: Vec<str> = [root_table.clone()]
     let changed: bool = true
     while changed {
@@ -311,26 +318,26 @@ priv fn impact_preflight_policy(who: Principal, cat: Catalog, root_table: str) -
         if g.need_delete {
             match gate_policy(who, Action.Delete, g.table.clone()) {
                 GateDecision.Allowed => {},
-                GateDecision.Denied => return 1u64,
-                GateDecision.Failed => return 2u64,
+                GateDecision.Denied => return PreflightResult { status: 1u64, hidden_delete: true, hidden_update: false, hidden_blocking: false },
+                GateDecision.Failed => return PreflightResult { status: 2u64, hidden_delete: false, hidden_update: false, hidden_blocking: false },
             }
         }
         if g.need_update {
             match gate_policy(who, Action.Update, g.table.clone()) {
                 GateDecision.Allowed => {},
-                GateDecision.Denied => return 1u64,
-                GateDecision.Failed => return 2u64,
+                GateDecision.Denied => return PreflightResult { status: 1u64, hidden_delete: false, hidden_update: true, hidden_blocking: false },
+                GateDecision.Failed => return PreflightResult { status: 2u64, hidden_delete: false, hidden_update: false, hidden_blocking: false },
             }
         }
         if g.need_read {
             match gate_policy(who, Action.Read, g.table.clone()) {
                 GateDecision.Allowed => {},
-                GateDecision.Denied => return 1u64,
-                GateDecision.Failed => return 2u64,
+                GateDecision.Denied => return PreflightResult { status: 1u64, hidden_delete: false, hidden_update: false, hidden_blocking: true },
+                GateDecision.Failed => return PreflightResult { status: 2u64, hidden_delete: false, hidden_update: false, hidden_blocking: false },
             }
         }
     }
-    0u64
+    PreflightResult { status: 0u64, hidden_delete: false, hidden_update: false, hidden_blocking: false }
 }
 
 /// Tables lock for a delete: root and tables reachable through cascade or value-changing edges.
@@ -374,14 +381,25 @@ priv fn load_delete_impact(
             .Some(pk) => pk,
             .None => return .DbFailed,
         }
+        let preflight: PreflightResult = impact_preflight_policy(who_c.clone(), cat.clone(), m_c.meta.table.clone())
+        if preflight.status == 2u64 {
+            return .PolicyFailed
+        }
         let impact_outcome: ImpactOutcome = compute_impact(tx, who_c.clone(), cat, m_c.meta.table.clone(), pk_name, pk_c.clone())
         match impact_outcome {
             .Ok(impact) => {
-                let token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), impact.clone(), pk_c.clone()) {
+                let mut_impact: DeleteImpact = impact
+                if preflight.status == 1u64 {
+                    mut_impact.policy_denied = true
+                    if preflight.hidden_delete { mut_impact.hidden_delete = true }
+                    if preflight.hidden_update { mut_impact.hidden_update = true }
+                    if preflight.hidden_blocking { mut_impact.hidden_blocking = true }
+                }
+                let token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), mut_impact.clone(), pk_c.clone()) {
                     .Ok(t) => t,
                     .Err(_) => return .DbFailed,
                 }
-                .Ok(impact, token)
+                .Ok(mut_impact, token)
             },
             .NotFound => .NotFound,
             .PolicyFailed => .PolicyFailed,
@@ -437,11 +455,11 @@ priv fn delete_impact_run(
             .Ok(c) => c,
             .Err(_) => return .Err(DbFailure {}),
         }
-        let preflight: u64 = impact_preflight_policy(who_c.clone(), cat.clone(), m_c.meta.table.clone())
-        if preflight == 2u64 {
+        let preflight: PreflightResult = impact_preflight_policy(who_c.clone(), cat.clone(), m_c.meta.table.clone())
+        if preflight.status == 2u64 {
             return .Ok(DeleteExecOutcome.PolicyFailed)
         }
-        if preflight == 0u64 {
+        if preflight.status == 0u64 {
             let lock_tables: Vec<str> = impact_lock_modify_tables(cat.clone(), m_c.meta.table.clone())
             match sql_tx_lock_tables(tx, lock_tables.view_of()) {
                 .Ok(_) => {},
@@ -457,6 +475,18 @@ priv fn delete_impact_run(
             .NotFound => return .Ok(DeleteExecOutcome.NotFound),
             .PolicyFailed => return .Ok(DeleteExecOutcome.PolicyFailed),
             .DbFailed => return .Err(DbFailure {}),
+        }
+        if preflight.status == 1u64 {
+            let mut_impact: DeleteImpact = impact
+            mut_impact.policy_denied = true
+            if preflight.hidden_delete { mut_impact.hidden_delete = true }
+            if preflight.hidden_update { mut_impact.hidden_update = true }
+            if preflight.hidden_blocking { mut_impact.hidden_blocking = true }
+            let fresh_token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), mut_impact.clone(), pk_c.clone()) {
+                .Ok(t) => t,
+                .Err(_) => return .Err(DbFailure {}),
+            }
+            return .Ok(DeleteExecOutcome.Blocked(mut_impact, fresh_token, true))
         }
         let eval: ImpactEvaluation = evaluate_impact(who_c.clone(), impact.clone())
         if eval.policy_failed {

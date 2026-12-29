@@ -377,3 +377,69 @@ test "given a stored foreign key whose target is missing, when another field is 
         assert logs[0].columns == "title"
     }
 }
+
+@derive(sql.Table)
+@sql.Table(name: "fk_f32_targets")
+priv struct FkF32Target {
+    priv id: f32,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fk_f32_orders")
+priv struct FkF32Order {
+    priv id: i64,
+    priv title: str,
+    priv target_id: f32,
+}
+
+priv layer FkF32Site: Site {
+    fn models() -> Vec<Model> {
+        let t = FkF32Target.c()
+        let o = FkF32Order.c()
+        [matron.model<FkF32Order>(.{
+            list: [matron.col(o.id), matron.col(o.title), matron.col(o.target_id)],
+            form: [
+                matron.input(o.id),
+                matron.input(o.title),
+                matron.foreign_key(o.target_id, t.id, t.label),
+            ],
+        })]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FkDenyF32TargetReadPolicy: Policy {
+    fn allows(_who: Principal, action: Action, table: str) -> bool {
+        if table == "fk_f32_targets" && action is .Read {
+            return false
+        }
+        true
+    }
+}
+
+test "given an unchanged widened f32 foreign key and a denied target read, when another field is saved, then the key stays" {
+    // Given
+    provide { FkF32Site, WriteIdentity, FkDenyF32TargetReadPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fk_f32_targets (id REAL PRIMARY KEY, label TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fk_f32_orders (id BIGINT PRIMARY KEY, title TEXT NOT NULL, target_id REAL NOT NULL REFERENCES fk_f32_targets(id))")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO fk_f32_targets (id, label) VALUES (0.10000000149011612, 'Point One')")?
+        sql.exec_script("INSERT INTO fk_f32_orders (id, title, target_id) VALUES (1, 'Before', 0.10000000149011612)")?
+        let edit = write_get("/~matron/fk_f32_orders/edit?id=1")
+        let html = write_body(edit)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let saved = write_post_form("/~matron/fk_f32_orders/edit?id=1", "csrf_token=${csrf}&version=${version}&title=After&target_id=0.1")
+        let title: str = sql.scalar("SELECT title FROM fk_f32_orders WHERE id = 1", [])?
+        let kept: f64 = sql.scalar("SELECT target_id FROM fk_f32_orders WHERE id = 1", [])?
+        // Then
+        assert edit.status == 200u16
+        assert html.contains("value=\"0.1\"")
+        assert saved.status == 303u16
+        assert title == "After"
+        assert kept == 0.10000000149011612f64
+    }
+}
