@@ -345,7 +345,7 @@ priv fn setup_database() needs { sql.Db, std.sys.Random, std.sys.Env } fails { s
         let _: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles", [])?
         true
     } catch {
-        sql.Error.NotFound | sql.Error.Syntax { .. } => false,
+        sql.Error.NotFound | sql.Error.Syntax { .. } | sql.Error.Usage => false,
         e => fail e,
     }
     let _ = sql.migrate(matron.role_migrations(5i64))?
