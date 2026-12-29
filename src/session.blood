@@ -230,18 +230,24 @@ priv fn reserve_login_attempt(
                 if m.len() >= max_tracked {
                     let keys2 = m.keys_view()
                     let victim: str = keys2[0].clone()
-                    let oldest: u64 = match m.get_view(victim.clone()) {
-                        .Some(entry) => entry.start_ns,
+                    let first_count: u64 = match m.get_view(victim.clone()) {
+                        .Some(entry) => entry.count,
                         .None => std.u64.MAX,
                     }
+                    let first_start: u64 = match m.get_view(victim.clone()) {
+                        .Some(entry) => entry.start_ns,
+                        .None => 0u64,
+                    }
                     let oldest_key: str = victim.clone()
-                    let best_ns: u64 = oldest
+                    let best_count: u64 = first_count
+                    let best_start: u64 = first_start
                     for i in 0u64..keys2.len() {
                         let k: str = keys2[i].clone()
                         match m.get_view(k.clone()) {
                             .Some(entry) => {
-                                if entry.start_ns < best_ns {
-                                    best_ns = entry.start_ns
+                                if entry.count < best_count || (entry.count == best_count && entry.start_ns > best_start) {
+                                    best_count = entry.count
+                                    best_start = entry.start_ns
                                     oldest_key = k.clone()
                                 }
                             },

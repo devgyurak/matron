@@ -58,13 +58,17 @@ priv fn render_form_controls(
     fields: Vec<FormField>,
     use_initial: bool,
     initial_values: Vec<DbValue>,
+    prev_values: Vec<DbValue>,
     raw_pairs: Vec<(str, str)>,
     errors: Vec<(str, str)>,
 ) -> html.Html {
     let items: Vec<html.Html> = []
     for i in 0u64..fields.len() {
         let f = fields[i]
-        let widget: html.Html = if use_initial {
+        let unsupported: bool = i < prev_values.len() && !form_value_supported(f.input, prev_values[i].clone())
+        let widget: html.Html = if unsupported {
+            render_readonly_value(prev_values[i].clone())
+        } else if use_initial {
             render_widget_value(f, initial_values[i].clone())
         } else {
             let (present, raw) = raw_field(raw_pairs, f.name)
@@ -92,6 +96,7 @@ priv fn render_form_page(
     fields: Vec<FormField>,
     use_initial: bool,
     initial_values: Vec<DbValue>,
+    prev_values: Vec<DbValue>,
     raw_pairs: Vec<(str, str)>,
     errors: Vec<(str, str)>,
     global_error: str,
@@ -99,7 +104,7 @@ priv fn render_form_page(
     cancel_url: str,
     nav: html.Html,
 ) -> html.Html {
-    let controls: html.Html = render_form_controls(m, fields, use_initial, initial_values, raw_pairs, errors)
+    let controls: html.Html = render_form_controls(m, fields, use_initial, initial_values, prev_values, raw_pairs, errors)
     let version_html: html.Html = match version {
         .Some(v) => html"<input type=\"hidden\" name=\"version\" value=\"$v\">",
         .None => html"",
@@ -190,6 +195,7 @@ priv fn form_response(
     fields: Vec<FormField>,
     use_initial: bool,
     initial_values: Vec<DbValue>,
+    prev_values: Vec<DbValue>,
     raw_pairs: Vec<(str, str)>,
     errors: Vec<(str, str)>,
     global_error: str,
@@ -210,6 +216,7 @@ priv fn form_response(
         fields,
         use_initial,
         initial_values,
+        prev_values,
         raw_pairs,
         errors,
         global_error,
@@ -237,6 +244,7 @@ priv fn screen_new_get(m: Model, req: http.Request, who: Principal) -> http.Resp
         initial,
         [],
         [],
+        [],
         "",
         "Create",
         list_base_url(m.meta.table),
@@ -254,7 +262,7 @@ priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Res
     if !form_keys_valid(pairs, allowed) {
         return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
     }
-    let validated = match validate_form(m, pairs, false) {
+    let validated = match validate_form(m, pairs, false, []) {
         .Ok(v) => v,
         .Err(errors) => {
             return form_response(
@@ -266,6 +274,7 @@ priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Res
                 .None,
                 fields,
                 false,
+                [],
                 [],
                 pairs,
                 errors,
@@ -297,6 +306,7 @@ priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Res
                 .None,
                 fields,
                 false,
+                [],
                 [],
                 pairs,
                 [],
@@ -348,6 +358,7 @@ priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Res
         fields,
         true,
         values,
+        values,
         [],
         [],
         "",
@@ -378,7 +389,19 @@ priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Re
     if !has_version || version.len() != 64u64 {
         return gate_error_page(400u16, "Bad request", "The form is missing its version.")
     }
-    let validated = match validate_form(m, pairs, true) {
+    let all_cols = model_columns_csv(m)
+    let .Some(pk_name) = m.meta.pk else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let prev_row: Option<DbRow> = match sql_detail_row(m.meta.table, all_cols.view_of(), pk_name, pk_val.clone()) {
+        .Ok(r) => r,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
+    }
+    let .Some(found) = prev_row else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let prev_fields = form_row_values(m, fields, found)
+    let validated = match validate_form(m, pairs, true, prev_fields) {
         .Ok(v) => v,
         .Err(errors) => {
             return form_response(
@@ -391,6 +414,7 @@ priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Re
                 fields,
                 false,
                 [],
+                prev_fields,
                 pairs,
                 errors,
                 "Fix the highlighted fields.",
@@ -422,6 +446,7 @@ priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Re
                 fields,
                 false,
                 [],
+                prev_fields,
                 pairs,
                 [],
                 write_failure_message(failure),

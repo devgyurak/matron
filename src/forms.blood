@@ -361,7 +361,7 @@ priv fn parse_typed(kind: InputType, present: bool, raw: str) -> Result<DbValue,
         .F32 => if !present { .Err(FieldInvalid {}) } else { match parse_f32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
         .F64 => if !present { .Err(FieldInvalid {}) } else { match parse_f64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
         .Str => if !present { .Err(FieldInvalid {}) } else { match parse_str_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
-        .OptBool => if !present || raw.len() == 0u64 {
+        .OptBool => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 {
             .Ok(DbValue.Null)
         } else {
             match parse_bool_text(raw) {
@@ -369,17 +369,17 @@ priv fn parse_typed(kind: InputType, present: bool, raw: str) -> Result<DbValue,
                 .None => .Err(FieldInvalid {}),
             }
         },
-        .OptI8 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i8_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
-        .OptI16 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i16_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
-        .OptI32 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
-        .OptI64 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
-        .OptU8 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u8_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
-        .OptU16 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u16_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
-        .OptU32 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
-        .OptU64 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
-        .OptF32 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_f32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
-        .OptF64 => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_f64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
-        .OptStr => if !present || raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_str_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptI8 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i8_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptI16 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i16_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptI32 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptI64 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptU8 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u8_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptU16 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u16_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptU32 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptU64 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptF32 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_f32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptF64 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_f64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptStr => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_str_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
     }
 }
 
@@ -388,6 +388,71 @@ priv fn parse_field(field: FormField, present: bool, raw: str, empty_marker: boo
         return .Ok(DbValue.Text(""))
     }
     parse_typed(field.input, present, raw)
+}
+
+priv fn form_value_supported(kind: InputType, v: DbValue) -> bool {
+    match kind {
+        .Bool => match v {
+            DbValue.Bool(_) | DbValue.Int(_) => true,
+            _ => false,
+        },
+        .OptBool => match v {
+            DbValue.Null | DbValue.Bool(_) | DbValue.Int(_) => true,
+            _ => false,
+        },
+        .Str => match v {
+            DbValue.Text(_) => true,
+            _ => false,
+        },
+        .OptStr => match v {
+            DbValue.Null | DbValue.Text(_) => true,
+            _ => false,
+        },
+        .I8 => FromDb.from_db<i8>(v).is_some(),
+        .I16 => FromDb.from_db<i16>(v).is_some(),
+        .I32 => FromDb.from_db<i32>(v).is_some(),
+        .I64 => FromDb.from_db<i64>(v).is_some(),
+        .U8 => FromDb.from_db<u8>(v).is_some(),
+        .U16 => FromDb.from_db<u16>(v).is_some(),
+        .U32 => FromDb.from_db<u32>(v).is_some(),
+        .U64 => FromDb.from_db<u64>(v).is_some(),
+        .F32 => FromDb.from_db<f32>(v).is_some(),
+        .F64 => FromDb.from_db<f64>(v).is_some(),
+        .OptI8 => match v { DbValue.Null => true, _ => FromDb.from_db<i8>(v).is_some() },
+        .OptI16 => match v { DbValue.Null => true, _ => FromDb.from_db<i16>(v).is_some() },
+        .OptI32 => match v { DbValue.Null => true, _ => FromDb.from_db<i32>(v).is_some() },
+        .OptI64 => match v { DbValue.Null => true, _ => FromDb.from_db<i64>(v).is_some() },
+        .OptU8 => match v { DbValue.Null => true, _ => FromDb.from_db<u8>(v).is_some() },
+        .OptU16 => match v { DbValue.Null => true, _ => FromDb.from_db<u16>(v).is_some() },
+        .OptU32 => match v { DbValue.Null => true, _ => FromDb.from_db<u32>(v).is_some() },
+        .OptU64 => match v { DbValue.Null => true, _ => FromDb.from_db<u64>(v).is_some() },
+        .OptF32 => match v { DbValue.Null => true, _ => FromDb.from_db<f32>(v).is_some() },
+        .OptF64 => match v { DbValue.Null => true, _ => FromDb.from_db<f64>(v).is_some() },
+    }
+}
+
+priv fn form_raw_unchanged(kind: InputType, move prev: DbValue, raw: str, empty_marker: bool) -> bool {
+    match kind {
+        .Str => match prev {
+            DbValue.Text(s) => normalize_newlines(raw) == normalize_newlines(s),
+            _ => false,
+        },
+        .OptStr => match prev {
+            DbValue.Text(s) => if s.len() == 0u64 {
+                empty_marker
+            } else {
+                normalize_newlines(raw) == normalize_newlines(s)
+            },
+            _ => false,
+        },
+        .Bool | .OptBool => false,
+        .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 | .F32 | .F64
+        | .OptI8 | .OptI16 | .OptI32 | .OptI64 | .OptU8 | .OptU16 | .OptU32 | .OptU64
+        | .OptF32 | .OptF64 => match db_value_text(prev) {
+            .Some(text) => raw == text,
+            .None => false,
+        },
+    }
 }
 
 priv fn input_is_optional(kind: InputType) -> bool {
@@ -432,7 +497,7 @@ priv fn render_text_widget(kind: InputType, name: str, text: str) -> html.Html {
         .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 | .OptI8 | .OptI16 | .OptI32 | .OptI64
         | .OptU8 | .OptU16 | .OptU32 | .OptU64 => html"<input type=\"number\" step=\"1\" name=\"$name\" value=\"$text\">",
         .F32 | .F64 | .OptF32 | .OptF64 => html"<input type=\"number\" step=\"any\" name=\"$name\" value=\"$text\">",
-        .Str | .OptStr => html"<textarea name=\"$name\" rows=\"3\">$text</textarea>",
+        .Str | .OptStr => html"<textarea name=\"$name\" rows=\"3\">\n$text</textarea>",
         _ => html"<input type=\"text\" name=\"$name\" value=\"$text\">",
     }
 }
@@ -440,116 +505,151 @@ priv fn render_text_widget(kind: InputType, name: str, text: str) -> html.Html {
 priv fn render_opt_str_widget(name: str, text: str, marker_checked: bool) -> html.Html {
     let marker_name: str = empty_text_marker_name(name)
     if marker_checked {
-        html"<textarea name=\"$name\" rows=\"3\">$text</textarea><label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\" checked> empty string</label>"
+        html"<textarea name=\"$name\" rows=\"3\">\n$text</textarea><label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\" checked> empty string</label>"
     } else {
-        html"<textarea name=\"$name\" rows=\"3\">$text</textarea><label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\"> empty string</label>"
+        html"<textarea name=\"$name\" rows=\"3\">\n$text</textarea><label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\"> empty string</label>"
     }
 }
 
-priv fn render_widget_custom(move renderer: WidgetRenderer, name: str, v: DbValue) -> html.Html {
+priv fn render_readonly_value(v: DbValue) -> html.Html {
+    let text: str = match db_value_text(v.clone()) {
+        .Some(s) => s,
+        .None => "Unsupported value",
+    }
+    html"<span class=\"matron-readonly\">$text</span> <span class=\"matron-muted\">(not editable)</span>"
+}
+
+priv fn render_empty_marker(name: str, checked: bool) -> html.Html {
+    let marker_name: str = empty_text_marker_name(name)
+    if checked {
+        html"<label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\" checked> empty string</label>"
+    } else {
+        html"<label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\"> empty string</label>"
+    }
+}
+
+priv fn render_widget_custom(move renderer: WidgetRenderer, name: str, v: DbValue) -> Option<html.Html> {
     match move renderer {
-        WidgetRenderer.Bool(f) => match FromDb.from_db<bool>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+        WidgetRenderer.Bool(f) => match v {
+            DbValue.Bool(x) => .Some(f(name, x).clone()),
+            DbValue.Int(i) => .Some(f(name, i != 0i64).clone()),
+            _ => .None,
         },
         WidgetRenderer.I8(f) => match FromDb.from_db<i8>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.I16(f) => match FromDb.from_db<i16>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.I32(f) => match FromDb.from_db<i32>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.I64(f) => match FromDb.from_db<i64>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.U8(f) => match FromDb.from_db<u8>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.U16(f) => match FromDb.from_db<u16>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.U32(f) => match FromDb.from_db<u32>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.U64(f) => match FromDb.from_db<u64>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.F32(f) => match FromDb.from_db<f32>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.F64(f) => match FromDb.from_db<f64>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.Str(f) => match FromDb.from_db<str>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
-        WidgetRenderer.OptBool(f) => match FromDb.from_db<Option<bool>>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+        WidgetRenderer.OptBool(f) => match v {
+            DbValue.Null => .Some(f(name, Option<bool>.None).clone()),
+            DbValue.Bool(x) => .Some(f(name, .Some(x)).clone()),
+            DbValue.Int(i) => .Some(f(name, .Some(i != 0i64)).clone()),
+            _ => .None,
         },
         WidgetRenderer.OptI8(f) => match FromDb.from_db<Option<i8>>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.OptI16(f) => match FromDb.from_db<Option<i16>>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.OptI32(f) => match FromDb.from_db<Option<i32>>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.OptI64(f) => match FromDb.from_db<Option<i64>>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.OptU8(f) => match FromDb.from_db<Option<u8>>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.OptU16(f) => match FromDb.from_db<Option<u16>>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.OptU32(f) => match FromDb.from_db<Option<u32>>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.OptU64(f) => match FromDb.from_db<Option<u64>>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.OptF32(f) => match FromDb.from_db<Option<f32>>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.OptF64(f) => match FromDb.from_db<Option<f64>>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
         WidgetRenderer.OptStr(f) => match FromDb.from_db<Option<str>>(v) {
-            .Some(x) => f(name, x).clone(),
-            .None => html"",
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
         },
     }
 }
 
 priv fn render_widget_value(field: FormField, v: DbValue) -> html.Html {
+    if !form_value_supported(field.input, v) {
+        return render_readonly_value(v)
+    }
     if field.renderer is .Some(r) {
-        return render_widget_custom(r, field.name, v)
+        let widget: html.Html = match render_widget_custom(r, field.name, v) {
+            .Some(w) => w,
+            .None => return render_readonly_value(v),
+        }
+        if field.input is .OptStr {
+            let checked: bool = match v {
+                DbValue.Text(s) => s.len() == 0u64,
+                _ => false,
+            }
+            let marker_html: html.Html = render_empty_marker(field.name, checked)
+            return html"$widget$marker_html"
+        }
+        return widget
     }
     match field.input {
         .Bool => match v {
@@ -584,7 +684,16 @@ priv fn render_widget_value(field: FormField, v: DbValue) -> html.Html {
 priv fn render_widget_raw(field: FormField, present: bool, raw: str, empty_marker: bool) -> html.Html {
     if field.renderer is .Some(r) {
         match parse_field(field, present, raw, empty_marker) {
-            .Ok(v) => return render_widget_custom(r, field.name, v),
+            .Ok(v) => match render_widget_custom(r, field.name, v) {
+                .Some(widget) => {
+                    if field.input is .OptStr {
+                        let marker_html: html.Html = render_empty_marker(field.name, empty_marker)
+                        return html"$widget$marker_html"
+                    }
+                    return widget
+                },
+                .None => return html"<span class=\"matron-readonly\">Unsupported value</span>",
+            },
             .Err(_) => {},
         }
     }

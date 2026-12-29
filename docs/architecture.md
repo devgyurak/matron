@@ -100,21 +100,28 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   table, be unique and avoid the reserved names `csrf_token` and `version`.
 - Matron routes live under `/~matron/...` so they do not collide with table names or row keys.
 - Every form post is `application/x-www-form-urlencoded` and capped at `MAX_FORM_BODY_BYTES`
-  (64 KiB). Oversized bodies are `413`, wrong content types `415`, and malformed bodies `400`.
+  (64 KiB). Oversized bodies are `413`, wrong content types `415`, and malformed bodies including
+  bad percent escapes are `400`.
 - `Site.csrf_key()` must be at least 32 bytes when a model has form columns or sessions are
   enabled. CSRF tokens are stateless HMAC-SHA256 values bound to the principal id with a
   two-hour lifetime (`CSRF_TOKEN_TTL_NS`). Login forms bind their token to a short-lived nonce
   cookie instead of a principal.
-- Default form widgets follow the column type: `textarea` for text, number inputs, checkboxes,
-  and optional variants. `Option<str>` adds an `empty string` checkbox so an empty string stays
-  distinct from `NULL`, and submitted CRLF newlines normalize to LF. `matron.widget(column, f)`
-  replaces one input with a typed function `fn(str, T) -> html.Html`; a wrong function type is a
-  compile error, like `matron.cell`.
+- Default form widgets follow the column type: `textarea` for text (with one extra leading
+  newline so text starting with a newline survives HTML parsing), number inputs, checkboxes, and
+  optional variants. `Option<str>` adds an `empty string` checkbox so an empty string stays
+  distinct from `NULL`; submitted CRLF newlines normalize to LF for new text, while unchanged
+  values keep their exact stored text. `matron.widget(column, f)` replaces one input with a typed
+  function `fn(str, T) -> html.Html`; a wrong function type is a compile error, like
+  `matron.cell`. A field whose stored value cannot be decoded is rendered read-only and left out
+  of the update instead of turning into `NULL`, and a missing non-boolean form field is invalid.
 - A failed validation re-renders the form with `400`, keeps the entered values (escaped) and
   marks the field. Missing required fields and unknown or duplicate form fields are rejected.
-- Row versions are HMAC fingerprints of all table columns, keyed by the CSRF key. Edit and delete
-  forms send their version; a mismatched version returns `409` and never overwrites or deletes a
-  changed row. Edit and delete screens require both their action and `Read` from `Policy`.
+- Row versions are HMAC fingerprints of all columns of the registered `sql.Table` struct, keyed
+  by the CSRF key. Edit and delete forms send their version; a mismatched version returns `409`
+  and never overwrites or deletes a changed row. Edit and delete screens require both their
+  action and `Read` from `Policy`. An edit whose submitted text is identical to the rendered
+  stored value keeps the exact stored value, so unrelated saves do not rewrite numeric or CRLF
+  data or log that column.
 - Successful create, update and delete return `303`. Unique and foreign-key violations are
   readable `400` responses on create/update; deleting a referenced row is `409`. Database
   failures are `500` without SQL or row values in the page.
@@ -145,8 +152,10 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 - Login failures for a missing account and a wrong password do the same Argon2id work and return
   the same `401` page. Attempts are reserved before hashing and limited per username to five
   inside a 15-minute window per process. Expired entries are purged and the bounded map evicts
-  its oldest entry instead of refusing new usernames. There is no web signup and no default
-  account: `matron.create_admin_account(username, password)` is run from app code or a command.
+  the entry with the fewest attempts (newest among ties), so a flood of new usernames does not
+  reset an account that is already blocked. The old session rows are deleted and the new one is
+  inserted in one transaction. There is no web signup and no default account:
+  `matron.create_admin_account(username, password)` is run from app code or a command.
 - `Identity.Session` exposes `required_tables()` and reports `session_enabled() = true`. When
   `Site.login_url()` is left at its default `/login`, session mode redirects to `LOGIN_PATH`
   (`/~matron/login`); an app can still set a custom login URL. Apps keep their own

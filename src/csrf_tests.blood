@@ -125,3 +125,13 @@ test "given a non-form content type, when a write body is read, then it is rejec
         assert res.status == 415u16
     }
 }
+
+test "given a malformed percent escape, when a write body is read, then it is rejected as a bad form" {
+    // Given
+    // When
+    provide { BodyProbeApp } {
+        let res = csrf_probe_post("a=%zz", "application/x-www-form-urlencoded")
+        // Then
+        assert res.status == 400u16
+    }
+}

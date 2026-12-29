@@ -100,6 +100,26 @@ priv enum FormReadError {
     Malformed,
 }
 
+priv fn http_is_hex_digit(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn http_form_escapes_valid(text: str) -> bool {
+    let bs: [u8] = text
+    let i: u64 = 0u64
+    while i < bs.len() {
+        if bs[i] == '%' {
+            if i + 2u64 >= bs.len() || !http_is_hex_digit(bs[i + 1u64]) || !http_is_hex_digit(bs[i + 2u64]) {
+                return false
+            }
+            i += 3u64
+        } else {
+            i += 1u64
+        }
+    }
+    true
+}
+
 /// Read and parse a bounded `application/x-www-form-urlencoded` request body.
 priv fn http_read_form(req: http.Request, limit: u64) -> Result<Vec<(str, str)>, FormReadError> {
     match req.header("content-length") {
@@ -127,6 +147,9 @@ priv fn http_read_form(req: http.Request, limit: u64) -> Result<Vec<(str, str)>,
         std.bytes.to_str(raw)?
     } catch {
         std.Malformed { .. } => return .Err(FormReadError.Malformed),
+    }
+    if !http_form_escapes_valid(text) {
+        return .Err(FormReadError.Malformed)
     }
     .Ok(http.Form.parse(text))
 }

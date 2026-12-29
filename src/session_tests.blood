@@ -424,7 +424,7 @@ test "given a signed-in session, when sessions are revoked for the account, then
     }
 }
 
-test "given a full attempt table, when a new username tries, then an old entry is evicted and is not permanently blocked" {
+test "given a full attempt table, when a new username tries, then an untracked entry is evicted and the blocked username stays blocked" {
     // Given
     let m = Map.new<str, LoginAttempt>()
     m.insert("alice", LoginAttempt { count: 5u64, start_ns: 1u64 })
@@ -435,6 +435,6 @@ test "given a full attempt table, when a new username tries, then an old entry i
     let alice_ok = reserve_login_attempt(attempts, "alice", 4u64, 2u64)
     // Then
     assert new_ok
-    assert alice_ok
+    assert !alice_ok
     let _ = std.sync.Mutex.into_inner(attempts)
 }

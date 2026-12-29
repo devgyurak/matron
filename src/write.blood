@@ -95,6 +95,7 @@ priv fn validate_form(
     m: Model,
     pairs: Vec<(str, str)>,
     for_update: bool,
+    prev: Vec<DbValue>,
 ) -> Result<ValidatedForm, Vec<(str, str)>> {
     let fields = form_fields_for(m, for_update)
     let names: Vec<str> = Vec.with_capacity<str>(fields.len())
@@ -102,6 +103,10 @@ priv fn validate_form(
     let errors: Vec<(str, str)> = []
     for i in 0u64..fields.len() {
         let f = fields[i]
+        let has_prev: bool = i < prev.len()
+        if has_prev && !form_value_supported(f.input, prev[i].clone()) {
+            continue
+        }
         let (present, raw) = raw_field(pairs, f.name)
         let marker: bool = if f.input is .OptStr {
             raw_field(pairs, empty_text_marker_name(f.name)).0
@@ -109,9 +114,18 @@ priv fn validate_form(
             false
         }
         names.push(f.name.clone())
-        match parse_field(f, present, raw, marker) {
-            .Ok(v) => values.push(v),
-            .Err(_) => errors.push((f.name.clone(), "Invalid value")),
+        let unchanged: bool = if has_prev {
+            form_raw_unchanged(f.input, prev[i].clone(), raw, marker)
+        } else {
+            false
+        }
+        if unchanged {
+            values.push(prev[i].clone())
+        } else {
+            match parse_field(f, present, raw, marker) {
+                .Ok(v) => values.push(v),
+                .Err(_) => errors.push((f.name.clone(), "Invalid value")),
+            }
         }
     }
     if errors.len() > 0u64 {

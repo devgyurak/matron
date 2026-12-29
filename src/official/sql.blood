@@ -330,6 +330,7 @@ priv fn map_sql_error_patterns(e: sql.Error) -> WriteFailure {
         sql.Error.UniqueViolation => WriteFailure.Unique,
         sql.Error.ForeignKeyViolation => WriteFailure.ForeignKey,
         sql.Error.Constraint => WriteFailure.Constraint,
+        sql.Error.Decode => WriteFailure.Constraint,
         sql.Error.NotFound => WriteFailure.NotFound,
         _ => WriteFailure.Database,
     }
@@ -400,12 +401,12 @@ priv fn sql_write_create(
         sql.Error.UniqueViolation => return .Err(WriteFailure.Unique),
         sql.Error.ForeignKeyViolation => return .Err(WriteFailure.ForeignKey),
         sql.Error.Constraint => return .Err(WriteFailure.Constraint),
+        sql.Error.Decode => return .Err(WriteFailure.Constraint),
         sql.Error.NotFound => return .Err(WriteFailure.NotFound),
         sql.Error.Connection
         | sql.Error.Busy
         | sql.Error.Timeout
         | sql.Error.Syntax { .. }
-        | sql.Error.Decode
         | sql.Error.Transaction
         | sql.Error.MigrationMismatch { .. }
         | sql.Error.Usage
@@ -533,12 +534,12 @@ priv fn sql_write_update(
         sql.Error.UniqueViolation => return .Err(WriteFailure.Unique),
         sql.Error.ForeignKeyViolation => return .Err(WriteFailure.ForeignKey),
         sql.Error.Constraint => return .Err(WriteFailure.Constraint),
+        sql.Error.Decode => return .Err(WriteFailure.Constraint),
         sql.Error.NotFound => return .Err(WriteFailure.NotFound),
         sql.Error.Connection
         | sql.Error.Busy
         | sql.Error.Timeout
         | sql.Error.Syntax { .. }
-        | sql.Error.Decode
         | sql.Error.Transaction
         | sql.Error.MigrationMismatch { .. }
         | sql.Error.Usage
@@ -626,12 +627,12 @@ priv fn sql_write_delete(
         sql.Error.UniqueViolation => return .Err(WriteFailure.Unique),
         sql.Error.ForeignKeyViolation => return .Err(WriteFailure.ForeignKey),
         sql.Error.Constraint => return .Err(WriteFailure.Constraint),
+        sql.Error.Decode => return .Err(WriteFailure.Constraint),
         sql.Error.NotFound => return .Err(WriteFailure.NotFound),
         sql.Error.Connection
         | sql.Error.Busy
         | sql.Error.Timeout
         | sql.Error.Syntax { .. }
-        | sql.Error.Decode
         | sql.Error.Transaction
         | sql.Error.MigrationMismatch { .. }
         | sql.Error.Usage
@@ -733,7 +734,12 @@ priv fn sql_session_delete_user(username: str) -> Result<(), DbFailure> needs { 
 }
 
 priv fn sql_session_create(username: str, label: str, token_hash: str, expires_at: i64, credential_hash: str) -> Result<(), DbFailure> needs { sql.Db } {
-    sql_session_delete_user(username)?
+    let del = sql.begin(2u64, 96u64)
+    del.lit("DELETE FROM ")
+    del.push_ident(ADMIN_SESSIONS_TABLE)
+    del.lit(" WHERE username = ")
+    del.push_val(sql.Val.Text(username.clone()))
+    let del_q = del.finish()
     let b = sql.begin(7u64, 180u64)
     b.lit("INSERT INTO ")
     b.push_ident(ADMIN_SESSIONS_TABLE)
@@ -748,10 +754,18 @@ priv fn sql_session_create(username: str, label: str, token_hash: str, expires_a
     b.lit(", ")
     b.push_val(sql.Val.Text(credential_hash.clone()))
     b.lit(")")
-    match sql_try_exec(b.finish()) {
-        .Ok(_) => .Ok(()),
-        .Err(_) => .Err(DbFailure {}),
+    let insert_q = b.finish()
+    let result: Result<(), DbFailure> = try {
+        let _ = sql.tx_write(|mut tx: sql.Tx| -> () {
+            let _ = sql.Tx.exec(tx, del_q.clone())?;
+            let _ = sql.Tx.exec(tx, insert_q.clone())?;
+            ()
+        })?;
+        .Ok(())
+    } catch {
+        _ => .Err(DbFailure {}),
     }
+    result
 }
 
 priv fn sql_account_create(acct: NewAccount) -> Result<(), WriteFailure> needs { sql.Db } {
