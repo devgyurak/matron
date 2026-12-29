@@ -165,7 +165,7 @@ priv layer WriteUpdateOnlyPolicy: Policy {
 priv layer WriteBitsPolicy(move bits: u64): Policy {
     fn allows(_who: Principal, action: Action, _table: str) -> bool {
         match action {
-            .Read => true,
+            .Read => (bits & 1u64) != 0u64,
             .Create => (bits & 2u64) != 0u64,
             .Update => (bits & 4u64) != 0u64,
             .Delete => (bits & 8u64) != 0u64,
@@ -1574,26 +1574,20 @@ test "given a custom widget field unchanged and another invalid field, when edit
     }
 }
 
-test "given a stored exact f64 with 16 significant digits, when it is changed and restored, then the original value is accepted" {
+test "given an f64 value with more than 15 significant digits, when it is submitted, then it is rejected with a digit message" {
     // Given
     provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         write_setup()?
-        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', 3.141592653589793, 1)", [])?
-        let form = write_get("/~matron/write_products/edit?id=1")
-        let html = write_body(form)
-        let csrf = extract_hidden(html, "csrf_token")
-        let version = extract_hidden(html, "version")
-        let _ = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Old&note=n&price=3&active=1")
-        let form2 = write_get("/~matron/write_products/edit?id=1")
-        let html2 = write_body(form2)
-        let csrf2 = extract_hidden(html2, "csrf_token")
-        let version2 = extract_hidden(html2, "version")
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
         // When
-        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf2}&version=${version2}&name=Old&note=n&price=3.141592653589793&active=1")
-        let price: f64 = sql.scalar("SELECT price FROM write_products WHERE id = 1", [])?
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=1&name=Pi&note=n&price=3.141592653589793&active=1")
+        let body = write_body(res)
+        let count = write_count()?
         // Then
-        assert res.status == 303u16
-        assert price == 3.141592653589793f64
+        assert res.status == 400u16
+        assert body.contains("At most 15 significant digits")
+        assert count == 0i64
     }
 }
 
@@ -1612,5 +1606,73 @@ test "given a read-only stored value, when a client posts a value for it, then t
         // Then
         assert res.status == 400u16
         assert kind == "blob"
+    }
+}
+
+test "given a policy with Create but not Read, when create is requested, then GET and POST are 403" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteBitsPolicy(2u64), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = csrf_token_for(WRITE_KEY, alice, now_wall_u64())
+        // When
+        let get_res = write_get("/~matron/write_products/new")
+        let post_res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=9&name=No&note=n&price=1&active=1")
+        // Then
+        assert get_res.status == 403u16
+        assert post_res.status == 403u16
+        assert write_count()? == 0i64
+    }
+}
+
+test "given a policy with Delete but not Read, when delete is requested, then GET and POST are 403" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteBitsPolicy(8u64), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = csrf_token_for(WRITE_KEY, alice, now_wall_u64())
+        // When
+        let get_res = write_get("/~matron/write_products/delete?id=1")
+        let post_res = write_post_form("/~matron/write_products/delete?id=1", "csrf_token=${csrf}&version=${std.text.repeat("0", 64u64)}")
+        // Then
+        assert get_res.status == 403u16
+        assert post_res.status == 403u16
+        assert write_count()? == 1i64
+    }
+}
+
+test "given a change log table with missing columns, when routes compile, then startup refuses naming it" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE matron_change_log (at BIGINT NOT NULL)")?
+        // When
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains(CHANGE_LOG_TABLE),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given a row revision table with missing columns, when routes compile, then startup refuses naming it" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE matron_change_log (at BIGINT NOT NULL, actor_id TEXT NOT NULL, actor_label TEXT NOT NULL, action TEXT NOT NULL, table_name TEXT NOT NULL, row_key TEXT NOT NULL, columns TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE matron_row_versions (table_name TEXT NOT NULL, row_key TEXT NOT NULL)")?
+        // When
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains(ROW_VERSIONS_TABLE),
+            _ => ?,
+        }
+        // Then
+        assert refused
     }
 }

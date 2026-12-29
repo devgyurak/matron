@@ -262,6 +262,20 @@ priv fn model_form_names(m: Model) -> Vec<str> {
     names
 }
 
+priv fn model_has_editable_form(m: Model) -> bool {
+    match m.meta.pk {
+        .Some(pk) => {
+            for i in 0u64..m.form.len() {
+                if m.form[i].name != pk {
+                    return true
+                }
+            }
+            false
+        },
+        .None => m.form.len() > 0u64,
+    }
+}
+
 priv fn model_form_field(m: Model, name: str) -> Option<FormField> {
     for i in 0u64..m.form.len() {
         if m.form[i].name == name {

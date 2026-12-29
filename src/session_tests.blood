@@ -760,3 +760,32 @@ test "given a username containing a NUL byte, when login is posted, then it is a
         assert session_count()? == 0i64
     }
 }
+
+test "given an Identity wrapper that fails for outsiders, when the login page is requested, then it is 503" {
+    // Given
+    provide { SessionSite, Identity.Session, SessionRestrictIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(false)?
+        // When
+        let res = session_get(LOGIN_PATH)
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given an admin accounts table with missing columns, when routes compile, then startup refuses naming it" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE matron_admin_accounts (username TEXT PRIMARY KEY, label TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE matron_admin_sessions (username TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL, expires_at BIGINT NOT NULL, credential_hash TEXT NOT NULL)")?
+        // When
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains(ADMIN_ACCOUNTS_TABLE),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}

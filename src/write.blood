@@ -134,10 +134,10 @@ priv fn validate_form(
         if unchanged {
             values.push(prev[i].clone())
         } else {
-            let too_precise: bool = (f.input is .F64 || f.input is .OptF64) && has_prev
-                && prev[i] is DbValue.Text && decimal_significant_digits(raw) > 15u64
+            let too_precise: bool = (f.input is .F64 || f.input is .OptF64)
+                && decimal_significant_digits(raw) > 15u64
             if too_precise {
-                errors.push((f.name.clone(), "Invalid value"))
+                errors.push((f.name.clone(), "At most 15 significant digits"))
                 continue
             }
             match parse_field(f, present, raw, marker) {
