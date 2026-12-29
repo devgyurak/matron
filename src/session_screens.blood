@@ -86,9 +86,9 @@ priv fn screen_login_post(req: http.Request) -> http.Response needs { Site, Iden
     if !csrf_key_valid(key) {
         return gate_error_page(503u16, "Sign in unavailable", "CSRF protection is not configured.")
     }
-    let read_result = http_read_form(req, MAX_FORM_BODY_BYTES)
-    let pairs: Vec<(str, str)> = match move read_result {
-        .Ok(p) => p.clone(),
+    let raw_result = http_read_form_raw(req, MAX_FORM_BODY_BYTES)
+    let raw: str = match raw_result {
+        .Ok(t) => t,
         .Err(FormReadError.TooLarge) => return gate_error_page(413u16, "Payload too large", "The form body is too large."),
         .Err(FormReadError.BadType) => return gate_error_page(415u16, "Unsupported media type", "The form body must be urlencoded."),
         .Err(FormReadError.Malformed) => return gate_error_page(400u16, "Bad request", "The form body is malformed."),
@@ -97,12 +97,16 @@ priv fn screen_login_post(req: http.Request) -> http.Response needs { Site, Iden
         .Some(n) => n,
         .None => return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid."),
     }
-    let token: str = match http_form_field(pairs, CSRF_FIELD) {
+    let token: str = match http_raw_form_field(raw, CSRF_FIELD) {
         .Some(t) => t,
         .None => return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid."),
     }
     if !csrf_verify_for_subject(key, login_subject(nonce), token, now_wall_u64()) {
         return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid.")
+    }
+    let pairs: Vec<(str, str)> = match http_decode_form(raw) {
+        .Ok(p) => p,
+        .Err(_) => return gate_error_page(400u16, "Bad request", "The form body is malformed."),
     }
     let allowed: Vec<str> = ["csrf_token", "username", "password"]
     if !form_keys_valid(pairs, allowed) {
@@ -115,12 +119,12 @@ priv fn screen_login_post(req: http.Request) -> http.Response needs { Site, Iden
     } catch {
         AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign in could not decide."),
     }
-    let who: Principal = match authenticated {
-        .Some(p) => p,
+    let grant: LoginGrant = match authenticated {
+        .Some(g) => g,
         .None => return login_invalid_response(),
     }
     let allowed: bool = try {
-        Policy.allows(who, Action.Read, "")?
+        Policy.allows(grant.principal, Action.Read, "")?
     } catch {
         AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign in could not decide."),
     }
@@ -128,7 +132,7 @@ priv fn screen_login_post(req: http.Request) -> http.Response needs { Site, Iden
         return gate_error_page(403u16, "Forbidden", "You may not sign in.")
     }
     let opened = try {
-        Identity.open_session(who)?
+        Identity.open_session(grant)?
     } catch {
         AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign in could not decide."),
     }
@@ -166,19 +170,23 @@ priv fn screen_logout_post(who: Principal, req: http.Request) -> http.Response n
     if !csrf_key_valid(key) {
         return gate_error_page(503u16, "Forbidden", "CSRF protection is not configured.")
     }
-    let read_result = http_read_form(req, MAX_FORM_BODY_BYTES)
-    let pairs: Vec<(str, str)> = match move read_result {
-        .Ok(p) => p.clone(),
+    let raw_result = http_read_form_raw(req, MAX_FORM_BODY_BYTES)
+    let raw: str = match raw_result {
+        .Ok(t) => t,
         .Err(FormReadError.TooLarge) => return gate_error_page(413u16, "Payload too large", "The form body is too large."),
         .Err(FormReadError.BadType) => return gate_error_page(415u16, "Unsupported media type", "The form body must be urlencoded."),
         .Err(FormReadError.Malformed) => return gate_error_page(400u16, "Bad request", "The form body is malformed."),
     }
-    let token: str = match http_form_field(pairs, CSRF_FIELD) {
+    let token: str = match http_raw_form_field(raw, CSRF_FIELD) {
         .Some(t) => t,
         .None => return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid."),
     }
     if !csrf_verify_for(key, who, token, now_wall_u64()) {
         return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid.")
+    }
+    let pairs: Vec<(str, str)> = match http_decode_form(raw) {
+        .Ok(p) => p,
+        .Err(_) => return gate_error_page(400u16, "Bad request", "The form body is malformed."),
     }
     let allowed: Vec<str> = [CSRF_FIELD.clone()]
     if !form_keys_valid(pairs, allowed) {

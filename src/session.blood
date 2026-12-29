@@ -117,17 +117,19 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
         }
     }
 
-    fn authenticate(username: str, password: str) -> Option<Principal> fails { AuthError } {
+    fn authenticate(username: str, password: str) -> Option<LoginGrant> fails { AuthError } {
         let map_key: str = sha256_hex(username)
         let now_mono: u64 = std.sys.Clock.now()
-        if !reserve_login_attempt(attempts, map_key, now_mono, MAX_LOGIN_TRACKED) {
-            return .None
-        }
         let account: Option<AccountRow> = match sql_account_lookup(username) {
             .Ok(a) => a,
             .Err(_) => fail AuthError { message: "session store unavailable" },
         }
         let exists: bool = account is .Some { .. }
+        if exists {
+            if !reserve_login_attempt(attempts, map_key, now_mono, MAX_LOGIN_TRACKED) {
+                return .None
+            }
+        }
         let label: str = match account {
             .Some(a) => a.label.clone(),
             .None => "",
@@ -142,7 +144,7 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
         }
         let computed: str = match password_hash_hex(password, salt) {
             .Some(h) => h,
-            .None => return .None,
+            .None => fail AuthError { message: "session store unavailable" },
         }
         let valid: bool = exists && ct_eq_str(computed, stored_hash)
         if !valid {
@@ -151,18 +153,13 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
         attempts.with(|mut m: Map<str, LoginAttempt>| -> () {
             let _ = m.remove(map_key)
         })
-        .Some(Principal { id: username.clone(), label })
+        .Some(LoginGrant {
+            principal: Principal { id: username.clone(), label },
+            credential: stored_hash,
+        })
     }
 
-    fn open_session(who: Principal) -> Option<SessionTicket> fails { AuthError } {
-        let account: Option<AccountRow> = match sql_account_lookup(who.id) {
-            .Ok(a) => a,
-            .Err(_) => fail AuthError { message: "session store unavailable" },
-        }
-        let acct: AccountRow = match account {
-            .Some(a) => a,
-            .None => return .None,
-        }
+    fn open_session(grant: LoginGrant) -> Option<SessionTicket> fails { AuthError } {
         let token: str = match random_hex(32u64) {
             .Some(t) => t,
             .None => fail AuthError { message: "session store unavailable" },
@@ -174,13 +171,17 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
         } else {
             now_ns + SESSION_TTL_NS
         }
-        match sql_session_create(who.id, acct.label, token_hash, expires_at, acct.hash) {
-            .Ok(_) => {},
+        match sql_session_create(grant.principal.id, grant.principal.label, token_hash, expires_at, grant.credential) {
+            .Ok(1i64) => {},
+            .Ok(_) => return .None,
             .Err(_) => fail AuthError { message: "session store unavailable" },
         }
         .Some(SessionTicket {
             token,
-            principal: Principal { id: who.id.clone(), label: acct.label },
+            principal: Principal {
+                id: grant.principal.id.clone(),
+                label: grant.principal.label.clone(),
+            },
         })
     }
 

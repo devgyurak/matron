@@ -224,6 +224,32 @@ priv layer WriteCodeSite: Site {
     fn login_url() -> str { "/login" }
 }
 
+@derive(sql.Table)
+@sql.Table(name: "write_qtys")
+priv struct WriteQty {
+    priv id: i64,
+    priv qty: i64,
+    priv name: str,
+}
+
+priv layer WriteQtySite: Site {
+    fn models() -> Vec<Model> {
+        let q = WriteQty.c()
+        [
+            matron.model<WriteQty>(.{
+                list: [matron.col(q.id), matron.col(q.qty), matron.col(q.name)],
+                form: [
+                    matron.input(q.id),
+                    matron.widget(q.qty, { name, value => html"<input type=\"number\" name=\"$name\" value=\"$value\">" }),
+                    matron.input(q.name),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
 priv fn write_setup() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL)")?
     sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
@@ -1165,5 +1191,40 @@ test "given a case insensitive text primary key, when delete uses different case
         assert res.status == 303u16
         assert logs.len() == 1u64
         assert logs[0].row_key == "abc"
+    }
+}
+
+test "given a custom integer widget on non-canonical stored text, when only the name changes, then the stored text stays" {
+    // Given
+    provide { WriteQtySite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_qtys (id BIGINT PRIMARY KEY, qty TEXT NOT NULL, name TEXT NOT NULL)")?
+        sql.exec("INSERT INTO write_qtys (id, qty, name) VALUES (1, '001', 'Old')", [])?
+        let form = write_get("/~matron/write_qtys/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let shown_qty = extract_hidden(html, "qty")
+        // When
+        let res = write_post_form("/~matron/write_qtys/edit?id=1", "csrf_token=${csrf}&version=${version}&qty=${shown_qty}&name=New")
+        let qty: str = sql.scalar("SELECT qty FROM write_qtys WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert res.status == 303u16
+        assert qty == "001"
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+test "given no CSRF token and a malformed other field, when create is posted, then it is 403 before fields decode" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let res = write_post_form("/~matron/write_products/new", "bad=%zz")
+        // Then
+        assert res.status == 403u16
+        assert write_count()? == 0i64
     }
 }

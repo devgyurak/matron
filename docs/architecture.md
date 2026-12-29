@@ -99,9 +99,11 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   buttons render and every write route returns `403`. Form column names must belong to the
   table, be unique and avoid the reserved names `csrf_token` and `version`.
 - Matron routes live under `/~matron/...` so they do not collide with table names or row keys.
-- Every form post is `application/x-www-form-urlencoded` and capped at `MAX_FORM_BODY_BYTES`
-  (64 KiB). Oversized bodies are `413`, wrong content types `415`, and malformed bodies including
-  bad percent escapes or escapes that decode to invalid UTF-8 are `400`.
+- Every form post has the exact `application/x-www-form-urlencoded` media type (optional `;`
+  parameters allowed) and is capped at `MAX_FORM_BODY_BYTES` (64 KiB). Oversized bodies are
+  `413`, wrong content types `415`, and malformed bodies including bad percent escapes or escapes
+  that decode to invalid UTF-8 are `400`. Size and media type are checked, then the CSRF token is
+  extracted and verified from the raw body, and only then are the remaining fields decoded.
 - `Site.csrf_key()` must be at least 32 bytes when a model has form columns or sessions are
   enabled. CSRF tokens are stateless HMAC-SHA256 values bound to the principal id with a
   two-hour lifetime (`CSRF_TOKEN_TTL_NS`). Login forms bind their token to a short-lived nonce
@@ -113,13 +115,15 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   values keep their exact stored text. `matron.widget(column, f)` replaces one input with a typed
   function `fn(str, T) -> html.Html`; a wrong function type is a compile error, like
   `matron.cell`. A field whose stored value cannot be decoded is rendered read-only and left out
-  of the update instead of turning into `NULL`, and a missing non-boolean form field is invalid.
+  of the update instead of turning into `NULL`, and a missing non-boolean form field is invalid
+  (an omitted `Option<bool>` checkbox is `NULL`).
 - A failed validation re-renders the form with `400`, keeps the entered values (escaped) and
   marks the field. Missing required fields and unknown or duplicate form fields are rejected.
 - Row versions are HMAC fingerprints of all columns of the registered `sql.Table` struct plus a
-  per-row `matron_row_versions` counter, keyed by the CSRF key. The key text comes from the stored
-  row read inside the transaction, not the request spelling, so case-insensitive or collated
-  keys log and version the stored key. Matron bumps that counter in the same transaction on every
+  per-row `matron_row_versions` counter, keyed by the CSRF key. Forms read the row and its
+  revision in one query, and create resolves the persisted key from the insert's `RETURNING`
+  value. The key text comes from the stored row read inside the transaction, not the request
+  spelling, so case-insensitive or collated keys log and version the stored key. Matron bumps that counter in the same transaction on every
   create, update and delete, so a stale delete form conflicts even when a row with the same key
   and values was recreated. Edit and delete forms send their version; a mismatched version
   returns `409` and never overwrites or deletes a changed row. Every data statement and audit
@@ -158,16 +162,19 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   explicit local HTTP development. Sessions live 12 hours; logout deletes the row and clears the
   cookie; expiry is checked on lookup.
 - Login failures for a missing account and a wrong password do the same Argon2id work and return
-  the same `401` page. Attempts are reserved before hashing and limited per username to five
-  inside a 15-minute window per process. Expired entries are purged; when the bounded map is full
-  of live entries, new usernames are refused until entries expire instead of evicting a live
-  entry, so a flood of unknown usernames cannot reset a blocked account. Credential verification
-  (`Identity.authenticate`) is
+  the same `401` page. Failed-attempt counters exist only for existing account names, so
+  made-up usernames never enter or fill the bounded map; attempts are reserved before hashing and
+  limited per existing username to five inside a 15-minute window per process. Expired entries
+  are purged; when the map is full of live entries, another existing username is refused until
+  entries expire instead of evicting a blocked account. Credential verification
+  (`Identity.authenticate`) returns a `LoginGrant` with the verified credential hash and is
   separate from session creation (`Identity.open_session`); after verification, login asks
   `Policy.allows(who, Read, "")` and creates no session when the policy denies (`403`) or fails
-  (`503`). Logout asks the same policy decision before deleting the token. There is no web signup
-  and no default account: `matron.create_admin_account(username, password)` is run from app code
-  or a command.
+  (`503`). Session creation locks the account row inside its transaction, checks that the current
+  password hash still equals the grant's credential hash, and only then upserts the session, so a
+  concurrent password change invalidates a login in progress. Logout asks the same policy
+  decision before deleting the token. There is no web signup and no default account:
+  `matron.create_admin_account(username, password)` is run from app code or a command.
 - Login and logout call `Policy.allows(who, Read, "")` before creating or deleting any session
   row. `Identity.Session` exposes `required_tables()` and reports `session_enabled() = true`. When
   `Site.login_url()` is left at its default `/login`, session mode redirects to `LOGIN_PATH`
@@ -189,8 +196,9 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   that keep phase 1 strategies working: `authenticate`, `open_session`, `logout`,
   `session_enabled`, `required_tables`.
 - `Identity.Session`, `create_admin_account`, `revoke_admin_sessions`, `AccountError`,
-  `SessionTicket { token, principal }` (public fields so app-written session strategies can
-  return a ticket), `migrations(start_version)`, `CHANGE_LOG_TABLE`, `ADMIN_ACCOUNTS_TABLE`,
+  `LoginGrant { principal, credential }` and `SessionTicket { token, principal }` (public fields
+  so app-written session strategies can return them), `migrations(start_version)`,
+  `CHANGE_LOG_TABLE`, `ADMIN_ACCOUNTS_TABLE`,
   `ADMIN_SESSIONS_TABLE`, `ROW_VERSIONS_TABLE`,
   `CSRF_KEY_MIN_BYTES`, `CSRF_TOKEN_TTL_NS`, `MAX_FORM_BODY_BYTES`, `LOGIN_PATH`, `LOGOUT_PATH`,
   `SESSION_TTL_SECS`, `ARGON_MEM_KIB`, `ARGON_ITERATIONS`, `ARGON_PARALLELISM`,

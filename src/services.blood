@@ -23,6 +23,12 @@ pub enum Action {
     Delete,
 }
 
+/// A verified login whose credential hash must still be current when a session is opened.
+pub struct LoginGrant {
+    pub principal: Principal,
+    pub credential: str,
+}
+
 /// A newly created session ticket returned by a session-capable identity strategy.
 pub struct SessionTicket {
     pub token: str,
@@ -33,9 +39,9 @@ pub struct SessionTicket {
 pub service Identity {
     fn identify(req: http.Request) -> Option<Principal> fails { AuthError }
     /// Session strategies verify credentials without creating a session.
-    fn authenticate(username: str, password: str) -> Option<Principal> fails { AuthError } { .None }
-    /// Session strategies create a session for an already verified principal.
-    fn open_session(who: Principal) -> Option<SessionTicket> fails { AuthError } { .None }
+    fn authenticate(username: str, password: str) -> Option<LoginGrant> fails { AuthError } { .None }
+    /// Session strategies create a session for an already verified login grant.
+    fn open_session(grant: LoginGrant) -> Option<SessionTicket> fails { AuthError } { .None }
     /// Session strategies invalidate one session token on the server.
     fn logout(token: str) -> () fails { AuthError } { () }
     /// Whether this strategy exposes the built-in login and logout screens.

@@ -59,8 +59,6 @@ test "given a create, when the transaction commits, then the row and one log ent
             ["id", "name"],
             [DbValue.Int(1i64), DbValue.Text("Secret Value")],
             "id",
-            true,
-            DbValue.Int(1i64),
             log_draft("create"),
             "id,name",
         )
@@ -89,8 +87,6 @@ test "given a row, when an update changes one column, then the log names only th
             ["id", "name", "note"],
             [DbValue.Int(1i64), DbValue.Text("Old"), DbValue.Text("keep")],
             "id",
-            true,
-            DbValue.Int(1i64),
             log_draft("create"),
             "id,name,note",
         )?
@@ -131,8 +127,6 @@ test "given a row, when a delete commits, then the row is gone and the log has a
             ["id", "name"],
             [DbValue.Int(7i64), DbValue.Text("Delete Me")],
             "id",
-            true,
-            DbValue.Int(7i64),
             log_draft("create"),
             "id,name",
         )?
@@ -167,8 +161,6 @@ test "given a failing log, when create fails, then the row is rolled back" {
             ["id", "name"],
             [DbValue.Int(1i64), DbValue.Text("Rolled Back")],
             "id",
-            true,
-            DbValue.Int(1i64),
             log_draft("create"),
             "id,name",
         )
@@ -256,8 +248,6 @@ test "given a trigger that ignores the audit insert, when create commits, then t
             ["id", "name"],
             [DbValue.Int(1i64), DbValue.Text("No Audit")],
             "id",
-            true,
-            DbValue.Int(1i64),
             log_draft("create"),
             "id,name",
         )
@@ -281,8 +271,6 @@ test "given a trigger that ignores the row insert, when create commits, then no 
             ["id", "name"],
             [DbValue.Int(1i64), DbValue.Text("Not Inserted")],
             "id",
-            true,
-            DbValue.Int(1i64),
             log_draft("create"),
             "id,name",
         )
@@ -304,8 +292,6 @@ test "given a trigger that ignores the audit insert, when update commits, then t
             ["id", "name", "note"],
             [DbValue.Int(1i64), DbValue.Text("Before"), DbValue.Text("n")],
             "id",
-            true,
-            DbValue.Int(1i64),
             log_draft("create"),
             "id,name,note",
         )?
@@ -342,8 +328,6 @@ test "given a trigger that ignores the audit insert, when delete commits, then t
             ["id", "name", "note"],
             [DbValue.Int(1i64), DbValue.Text("Keep"), DbValue.Text("n")],
             "id",
-            true,
-            DbValue.Int(1i64),
             log_draft("create"),
             "id,name,note",
         )?

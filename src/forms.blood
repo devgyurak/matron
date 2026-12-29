@@ -361,7 +361,7 @@ priv fn parse_typed(kind: InputType, present: bool, raw: str) -> Result<DbValue,
         .F32 => if !present { .Err(FieldInvalid {}) } else { match parse_f32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
         .F64 => if !present { .Err(FieldInvalid {}) } else { match parse_f64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
         .Str => if !present { .Err(FieldInvalid {}) } else { match parse_str_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
-        .OptBool => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 {
+        .OptBool => if !present { .Ok(DbValue.Null) } else if raw.len() == 0u64 {
             .Ok(DbValue.Null)
         } else {
             match parse_bool_text(raw) {
@@ -460,11 +460,63 @@ priv fn form_raw_unchanged(kind: InputType, move prev: DbValue, raw: str, empty_
             },
             .None => false,
         },
-        .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64
-        | .OptI8 | .OptI16 | .OptI32 | .OptI64 | .OptU8 | .OptU16 | .OptU32 | .OptU64 => match db_value_text(prev.clone()) {
-            .Some(text) => raw == text,
+        .I8 | .OptI8 => match FromDb.from_db<i8>(prev.clone()) {
+            .Some(before) => match parse_i8_db(raw) {
+                .Some(DbValue.Int(after)) => before.to_i64() == after,
+                _ => false,
+            },
             .None => false,
         },
+        .I16 | .OptI16 => match FromDb.from_db<i16>(prev.clone()) {
+            .Some(before) => match parse_i16_db(raw) {
+                .Some(DbValue.Int(after)) => before.to_i64() == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .I32 | .OptI32 => match FromDb.from_db<i32>(prev.clone()) {
+            .Some(before) => match parse_i32_db(raw) {
+                .Some(DbValue.Int(after)) => before.to_i64() == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .I64 | .OptI64 => match FromDb.from_db<i64>(prev.clone()) {
+            .Some(before) => match parse_i64_db(raw) {
+                .Some(DbValue.Int(after)) => before == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .U8 | .OptU8 => match FromDb.from_db<u8>(prev.clone()) {
+            .Some(before) => match parse_u8_db(raw) {
+                .Some(DbValue.Int(after)) => before.to_i64() == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .U16 | .OptU16 => match FromDb.from_db<u16>(prev.clone()) {
+            .Some(before) => match parse_u16_db(raw) {
+                .Some(DbValue.Int(after)) => before.to_i64() == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .U32 | .OptU32 => match FromDb.from_db<u32>(prev.clone()) {
+            .Some(before) => match parse_u32_db(raw) {
+                .Some(DbValue.Int(after)) => before.to_i64() == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .U64 | .OptU64 => match FromDb.from_db<u64>(prev.clone()) {
+            .Some(before) => match parse_u64_db(raw) {
+                .Some(DbValue.Int(after)) => before.to_i64() == after,
+                _ => false,
+            },
+            .None => false,
+        },
+
     }
 }
 

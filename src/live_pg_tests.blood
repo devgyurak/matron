@@ -134,8 +134,6 @@ test "given PostgreSQL, when the change log write fails, then create update and 
             ["id", "name"],
             [DbValue.Int(1i64), DbValue.Text("Rolled")],
             "id",
-            true,
-            DbValue.Int(1i64),
             live_pg_log_draft("create"),
             "id,name",
         )
@@ -200,8 +198,6 @@ test "given PostgreSQL without a primary key in the form, when create runs, then
             ["name"],
             [DbValue.Text("Auto")],
             "id",
-            false,
-            DbValue.Null,
             draft,
             "name",
         )

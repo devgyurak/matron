@@ -24,6 +24,12 @@ priv struct DbRow {
     priv vals: Vec<DbValue>,
 }
 
+/// One row read together with its `matron_row_versions` revision.
+priv struct RevisionedRow {
+    priv row: DbRow,
+    priv revision: i64,
+}
+
 /// Table metadata read from `sql.Table` at registration.
 priv struct TableMeta {
     priv table: str,

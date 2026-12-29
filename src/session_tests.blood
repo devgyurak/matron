@@ -322,9 +322,11 @@ test "given the login form, when CSRF token or nonce cookie is missing or wrong,
         let missing_token = session_post(LOGIN_PATH, nonce, "username=alice&password=secret-pass")
         let missing_cookie = session_post(LOGIN_PATH, "", body)
         let wrong_nonce = session_post(LOGIN_PATH, "matron_login_csrf=other", body)
-        let bad_field = session_post(LOGIN_PATH, nonce, "username=alice&password=secret-pass&extra=1")
+        let unknown = session_post(LOGIN_PATH, nonce, "csrf_token=${token}&username=alice&password=secret-pass&extra=1")
+        let duplicate = session_post(LOGIN_PATH, nonce, "csrf_token=${token}&csrf_token=${token}&username=alice&password=secret-pass")
         // Then
-        assert bad_field.status == 403u16
+        assert unknown.status == 400u16
+        assert duplicate.status == 400u16
         assert missing_token.status == 403u16
         assert missing_cookie.status == 403u16
         assert wrong_nonce.status == 403u16
@@ -525,5 +527,36 @@ test "given a policy that fails after login, when logout is posted, then it is 5
         // Then
         assert res.status == 503u16
         assert session_count()? == 1i64
+    }
+}
+
+test "given a stored account with a malformed salt, when login is posted, then it is 503 and no session is made" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let _ = sql.exec("UPDATE matron_admin_accounts SET password_salt = 'zz' WHERE username = 'alice'", [])?
+        // When
+        let res = session_login("alice", "secret-pass")
+        // Then
+        assert res.status == 503u16
+        assert session_count()? == 0i64
+    }
+}
+
+test "given a password changed after verification, when a session is opened with the old credential, then it is refused" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let old_hash: str = sql.scalar("SELECT password_hash FROM matron_admin_accounts WHERE username = 'alice'", [])?
+        let _ = sql.exec("UPDATE matron_admin_accounts SET password_hash = 'changed' WHERE username = 'alice'", [])?
+        // When
+        let result = sql_session_create("alice", "alice", "token-hash", 999999999999i64, old_hash)
+        // Then
+        let refused: bool = match result {
+            .Ok(0i64) => true,
+            _ => false,
+        }
+        assert refused
+        assert session_count()? == 0i64
     }
 }

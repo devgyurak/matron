@@ -145,3 +145,13 @@ test "given a percent escape that decodes to invalid UTF-8, when a write body is
         assert res.status == 400u16
     }
 }
+
+test "given a form media type with a suffix, when a write body is read, then it is rejected" {
+    // Given
+    // When
+    provide { BodyProbeApp } {
+        let res = csrf_probe_post("a=1", "application/x-www-form-urlencodedevil")
+        // Then
+        assert res.status == 415u16
+    }
+}

@@ -153,21 +153,6 @@ priv fn write_create_record(
 ) -> Result<WriteResult, WriteFailure> needs { sql.Db } {
     let _ = csrf_key
     let .Some(pk_name) = m.meta.pk else { return .Err(WriteFailure.Database) }
-    let has_pk: bool = model_form_has_pk(m)
-    let pk_value: DbValue = if has_pk {
-        let found: Option<DbValue> = .None
-        for i in 0u64..form.fields.len() {
-            if form.fields[i].name == pk_name {
-                found = .Some(form.values[i].clone())
-            }
-        }
-        match found {
-            .Some(v) => v,
-            .None => return .Err(WriteFailure.Database),
-        }
-    } else {
-        DbValue.Null
-    }
     let log_columns: str = join_names(form.names)
     let draft: ChangeLogDraft = change_draft(who, "create", m.meta.table, now_ns)
     sql_write_create(
@@ -175,8 +160,6 @@ priv fn write_create_record(
         form.names.view_of(),
         form.values,
         pk_name,
-        has_pk,
-        pk_value,
         draft,
         log_columns,
     )

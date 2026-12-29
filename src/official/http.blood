@@ -114,7 +114,7 @@ priv fn http_hex_value(b: u8) -> u8 {
     }
 }
 
-priv fn http_form_component_valid(component: str) -> bool {
+priv fn http_form_decode_component(component: str) -> Option<str> {
     let out = std.bytes.Bytes.with_capacity(component.len())
     let bs: [u8] = component
     let i: u64 = 0u64
@@ -122,21 +122,28 @@ priv fn http_form_component_valid(component: str) -> bool {
         let b: u8 = bs[i]
         if b == '%' {
             if i + 2u64 >= bs.len() || !http_is_hex_digit(bs[i + 1u64]) || !http_is_hex_digit(bs[i + 2u64]) {
-                return false
+                return .None
             }
             let high: u8 = http_hex_value(bs[i + 1u64])
             let low: u8 = http_hex_value(bs[i + 2u64])
             out.push_byte((high << 4u8) | low)
             i += 3u64
+        } else if b == '+' {
+            out.push_byte(' ')
+            i += 1u64
         } else {
             out.push_byte(b)
             i += 1u64
         }
     }
     match (try out.to_str()) {
-        .Ok(_) => true,
-        .Err(_) => false,
+        .Ok(text) => .Some(text),
+        .Err(_) => .None,
     }
+}
+
+priv fn http_form_component_valid(component: str) -> bool {
+    http_form_decode_component(component) is .Some { .. }
 }
 
 priv fn http_form_escapes_valid(text: str) -> bool {
@@ -176,8 +183,8 @@ priv fn http_form_escapes_valid(text: str) -> bool {
     }
 }
 
-/// Read and parse a bounded `application/x-www-form-urlencoded` request body.
-priv fn http_read_form(req: http.Request, limit: u64) -> Result<Vec<(str, str)>, FormReadError> {
+/// Read a bounded `application/x-www-form-urlencoded` body as text before decoding fields.
+priv fn http_read_form_raw(req: http.Request, limit: u64) -> Result<str, FormReadError> {
     match req.header("content-length") {
         .Some(text) => {
             let declared: u64 = try {
@@ -191,8 +198,18 @@ priv fn http_read_form(req: http.Request, limit: u64) -> Result<Vec<(str, str)>,
         },
         .None => {},
     }
-    let content_type: str = req.header("content-type") ?? ""
-    if !std.text.starts_with(std.text.ascii_lower_str(content_type), "application/x-www-form-urlencoded") {
+    let content_type: str = std.text.ascii_lower_str(req.header("content-type") ?? "")
+    let media_prefix: str = "application/x-www-form-urlencoded"
+    if !std.text.starts_with(content_type, media_prefix) {
+        return .Err(FormReadError.BadType)
+    }
+    let rest: str = content_type[media_prefix.len()..].clone()
+    let rest_bytes: [u8] = rest
+    let mut_idx: u64 = 0u64
+    while mut_idx < rest_bytes.len() && rest_bytes[mut_idx] == ' ' {
+        mut_idx += 1u64
+    }
+    if mut_idx < rest_bytes.len() && rest_bytes[mut_idx] != ';' {
         return .Err(FormReadError.BadType)
     }
     let raw: [u8] = req.body_bytes()
@@ -204,10 +221,71 @@ priv fn http_read_form(req: http.Request, limit: u64) -> Result<Vec<(str, str)>,
     } catch {
         std.Malformed { .. } => return .Err(FormReadError.Malformed),
     }
+    .Ok(text)
+}
+
+/// Decode and validate every field of a raw form body.
+priv fn http_decode_form(text: str) -> Result<Vec<(str, str)>, FormReadError> {
     if !http_form_escapes_valid(text) {
         return .Err(FormReadError.Malformed)
     }
     .Ok(http.Form.parse(text))
+}
+
+/// Read and parse a bounded `application/x-www-form-urlencoded` request body.
+priv fn http_read_form(req: http.Request, limit: u64) -> Result<Vec<(str, str)>, FormReadError> {
+    let text: str = match http_read_form_raw(req, limit) {
+        .Ok(t) => t,
+        .Err(e) => return .Err(e),
+    }
+    http_decode_form(text)
+}
+
+priv fn http_raw_one_field(field: str, name: str) -> Option<str> {
+    if field.len() == 0u64 {
+        return .None
+    }
+    let eq: Option<u64> = match (try std.text.find(field, "=")) {
+        .Ok(pos) => .Some(pos),
+        .Err(_) => .None,
+    }
+    match eq {
+        .Some(pos) => {
+            let key: str = match http_form_decode_component(field[0..pos].clone()) {
+                .Some(k) => k,
+                .None => return .None,
+            }
+            if key != name {
+                return .None
+            }
+            http_form_decode_component(field[pos + 1u64..field.len()].clone())
+        },
+        .None => {
+            let key: str = match http_form_decode_component(field) {
+                .Some(k) => k,
+                .None => return .None,
+            }
+            if key == name { .Some("") } else { .None }
+        },
+    }
+}
+
+/// Extract one decoded field from a raw form body without decoding other fields.
+priv fn http_raw_form_field(text: str, name: str) -> Option<str> {
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    let bs: [u8] = text
+    while i < bs.len() {
+        if bs[i] == '&' {
+            let field: str = text[start..i].clone()
+            if http_raw_one_field(field, name) is .Some(value) {
+                return .Some(value)
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    http_raw_one_field(text[start..bs.len()].clone(), name)
 }
 
 priv fn http_form_field(pairs: Vec<(str, str)>, name: str) -> Option<str> {
