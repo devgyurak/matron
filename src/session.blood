@@ -82,7 +82,9 @@ pub fn create_admin_account(username: str, password: str) needs { sql.Db, std.sy
 }
 
 /// Set a new password for an existing admin account and delete all of its active sessions in one
-/// transaction. Run it from app code or a command; there is no web password screen.
+/// transaction. Run it from app code or a command; there is no web password screen. In-process
+/// failed-login counters are not cleared by a password change; they expire with the login window
+/// or a process restart.
 pub fn change_admin_password(username: str, password: str) needs { sql.Db, std.sys.Random } fails { AccountError } {
     if username.len() == 0u64 || username.len() > 128u64 || password.len() == 0u64 || password.len() > 1024u64 {
         fail AccountError { message: "invalid username or password length" }

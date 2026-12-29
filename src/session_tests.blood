@@ -789,3 +789,20 @@ test "given an admin accounts table with missing columns, when routes compile, t
         assert refused
     }
 }
+
+test "given two login pages in one browser, when either tab posts, then the nonce cookie is reused and both work" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let first = session_get(LOGIN_PATH)
+        let first_nonce = session_set_cookie(first, "matron_login_csrf")
+        let token = session_hidden(session_body(first), "csrf_token")
+        let second = session_get_cookie(LOGIN_PATH, first_nonce)
+        let second_nonce = session_set_cookie(second, "matron_login_csrf")
+        // When
+        let res = session_post(LOGIN_PATH, first_nonce, "csrf_token=${token}&username=alice&password=secret-pass")
+        // Then
+        assert first_nonce == second_nonce
+        assert res.status == 303u16
+    }
+}

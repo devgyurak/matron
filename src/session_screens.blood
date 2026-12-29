@@ -55,6 +55,22 @@ priv fn login_response_with_nonce(status: u16, error: str, nonce: str) -> http.R
     }
 }
 
+priv fn login_nonce_valid(nonce: str) -> bool {
+    if nonce.len() != 64u64 {
+        return false
+    }
+    let bs: [u8] = nonce
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        let digit = b >= '0' && b <= '9'
+        let lower = b >= 'a' && b <= 'f'
+        if !(digit || lower) {
+            return false
+        }
+    }
+    true
+}
+
 priv fn screen_login_get(req: http.Request) -> http.Response needs { Site, Identity, std.sys.Random, std.sys.Clock } {
     if !Identity.session_enabled() {
         return gate_error_page(404u16, "Not found", "No route.")
@@ -67,9 +83,16 @@ priv fn screen_login_get(req: http.Request) -> http.Response needs { Site, Ident
     if !csrf_key_valid(Site.csrf_key()) {
         return gate_error_page(503u16, "Sign in unavailable", "CSRF protection is not configured.")
     }
-    let nonce: str = match random_hex(32u64) {
+    let existing: Option<str> = match http_cookie(req, LOGIN_CSRF_COOKIE) {
+        .Some(n) => if login_nonce_valid(n) { .Some(n) } else { .None },
+        .None => .None,
+    }
+    let nonce: str = match existing {
         .Some(n) => n,
-        .None => return gate_error_page(503u16, "Sign in unavailable", "A login nonce could not be created."),
+        .None => match random_hex(32u64) {
+            .Some(n) => n,
+            .None => return gate_error_page(503u16, "Sign in unavailable", "A login nonce could not be created."),
+        },
     }
     login_response_with_nonce(200u16, "", nonce)
 }

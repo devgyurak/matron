@@ -198,7 +198,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   decision before deleting the token. There is no web signup and no default account:
   `matron.create_admin_account(username, password)` is run from app code or a command and
   `matron.change_admin_password(username, password)` replaces a password and revokes all sessions
-  in one transaction. Every counter and revision update is conditional on its previous value, so
+  in one transaction; existing in-process failed-login counters are not cleared until their
+  window expires or the process restarts. Every counter and revision update is conditional on its previous value, so
   a lost write fails and rolls back instead of overwriting.
 - Login and logout ask the same any-readable-model/session-scope `Policy` check before creating
   or deleting a session row. Apps keep their own `Site.csrf_key()`, and override
