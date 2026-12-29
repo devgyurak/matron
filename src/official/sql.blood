@@ -417,6 +417,8 @@ priv fn tx_bump_row_revision(tx: sql.Tx, table: str, row_key: str, current: i64)
         b.push_val(sql.Val.Text(table.clone()))
         b.lit(" AND row_key = ")
         b.push_val(sql.Val.Text(row_key.clone()))
+        b.lit(" AND revision = ")
+        b.push_val(sql.Val.Int(current))
     }
     let affected = match (try sql.Tx.exec(tx, b.finish())) {
         .Ok(n) => n,
@@ -819,6 +821,60 @@ priv fn sql_try_exec(q: sql.Query) -> Result<i64, sql.Error> needs { sql.Db } {
         .Ok(.Rows { .. }) => .Err(sql.Error.Internal),
         .Err(e) => .Err(e),
     }
+}
+
+priv fn sql_account_set_password(acct: NewAccount) -> Result<i64, WriteFailure> needs { sql.Db } {
+    let up = sql.begin(5u64, 140u64)
+    up.lit("UPDATE ")
+    up.push_ident(ADMIN_ACCOUNTS_TABLE)
+    up.lit(" SET password_salt = ")
+    up.push_val(sql.Val.Text(acct.salt.clone()))
+    up.lit(", password_hash = ")
+    up.push_val(sql.Val.Text(acct.hash.clone()))
+    up.lit(" WHERE username = ")
+    up.push_val(sql.Val.Text(acct.username.clone()))
+    let up_q = up.finish()
+    let del = sql.begin(2u64, 96u64)
+    del.lit("DELETE FROM ")
+    del.push_ident(ADMIN_SESSIONS_TABLE)
+    del.lit(" WHERE username = ")
+    del.push_val(sql.Val.Text(acct.username.clone()))
+    let del_q = del.finish()
+    let result: Result<i64, WriteFailure> = try {
+        let changed: i64 = sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            let affected = sql.Tx.exec(tx, up_q.clone())?
+            if affected == 0i64 {
+                return 0i64
+            }
+            if affected != 1i64 {
+                fail WriteFailure.Database
+            }
+            let _ = sql.Tx.exec(tx, del_q.clone())?
+            1i64
+        })?;
+        .Ok(changed)
+    } catch {
+        WriteFailure.Unique => .Err(WriteFailure.Unique),
+        WriteFailure.ForeignKey => .Err(WriteFailure.ForeignKey),
+        WriteFailure.Constraint => .Err(WriteFailure.Constraint),
+        WriteFailure.NotFound => .Err(WriteFailure.NotFound),
+        WriteFailure.Conflict => .Err(WriteFailure.Conflict),
+        WriteFailure.Database => .Err(WriteFailure.Database),
+        sql.Error.UniqueViolation => .Err(WriteFailure.Unique),
+        sql.Error.ForeignKeyViolation => .Err(WriteFailure.ForeignKey),
+        sql.Error.Constraint => .Err(WriteFailure.Constraint),
+        sql.Error.Decode => .Err(WriteFailure.Constraint),
+        sql.Error.NotFound => .Err(WriteFailure.NotFound),
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.Syntax { .. }
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal => .Err(WriteFailure.Database),
+    }
+    result
 }
 
 priv fn sql_account_lookup(username: str) -> Result<Option<AccountRow>, DbFailure> needs { sql.Db } {

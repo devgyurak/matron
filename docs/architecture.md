@@ -194,7 +194,10 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   password hash still equals the grant's credential hash, and only then upserts the session, so a
   concurrent password change invalidates a login in progress. Logout asks the same policy
   decision before deleting the token. There is no web signup and no default account:
-  `matron.create_admin_account(username, password)` is run from app code or a command.
+  `matron.create_admin_account(username, password)` is run from app code or a command and
+  `matron.change_admin_password(username, password)` replaces a password and revokes all sessions
+  in one transaction. Every counter and revision update is conditional on its previous value, so
+  a lost write fails and rolls back instead of overwriting.
 - Login and logout ask the same any-readable-model/session-scope `Policy` check before creating
   or deleting a session row. Apps keep their own `Site.csrf_key()`, and override
   `Site.session_cookie_secure()` only for an explicit localhost HTTP development setup. When
@@ -215,7 +218,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   `Policy.Full` allows every action. `Identity` has optional session operations with defaults
   that keep phase 1 strategies working: `authenticate`, `open_session`, `logout`,
   `session_enabled`, `required_tables`.
-- `Identity.Session`, `create_admin_account`, `revoke_admin_sessions`, `AccountError`,
+- `Identity.Session`, `create_admin_account`, `change_admin_password`, `revoke_admin_sessions`,
+  `AccountError`,
   `LoginGrant { principal, credential }` and `SessionTicket { token, principal }` (public fields
   so app-written session strategies can return them), `migrations(start_version)`,
   `CHANGE_LOG_TABLE`, `ADMIN_ACCOUNTS_TABLE`,

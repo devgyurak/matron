@@ -81,6 +81,28 @@ pub fn create_admin_account(username: str, password: str) needs { sql.Db, std.sy
     }
 }
 
+/// Set a new password for an existing admin account and delete all of its active sessions in one
+/// transaction. Run it from app code or a command; there is no web password screen.
+pub fn change_admin_password(username: str, password: str) needs { sql.Db, std.sys.Random } fails { AccountError } {
+    if username.len() == 0u64 || username.len() > 128u64 || password.len() == 0u64 || password.len() > 1024u64 {
+        fail AccountError { message: "invalid username or password length" }
+    }
+    let salt: str = match random_hex(16u64) {
+        .Some(s) => s,
+        .None => fail AccountError { message: "could not change password" },
+    }
+    let hash: str = match password_hash_hex(password, salt) {
+        .Some(h) => h,
+        .None => fail AccountError { message: "could not change password" },
+    }
+    let acct = NewAccount { username: username.clone(), label: username.clone(), salt, hash }
+    match sql_account_set_password(acct) {
+        .Ok(1i64) => {},
+        .Ok(_) => fail AccountError { message: "account does not exist" },
+        .Err(_) => fail AccountError { message: "could not change password" },
+    }
+}
+
 /// Delete every active session of one admin account. Call it after changing or removing an account;
 /// a changed password hash or removed account also invalidates sessions on the next request.
 pub fn revoke_admin_sessions(username: str) needs { sql.Db } fails { AuthError } {
