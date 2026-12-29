@@ -25,6 +25,29 @@ priv struct RegFormField {
     priv csrf_token: str,
     priv version: str,
     priv note__matron_empty: str,
+    priv note__matron_q: str,
+    priv note__matron_search: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "reg_fk_parents")
+priv struct RegFkParent {
+    priv id: i64,
+    priv code: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "reg_fk_others")
+priv struct RegFkOther {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "reg_fk_children")
+priv struct RegFkChild {
+    priv id: i64,
+    priv parent_id: i64,
 }
 
 @derive(Copy)
@@ -342,4 +365,100 @@ test "given a form model with a binary primary key, when models validate, then s
     let message = reg_form_message(m)
     // Then
     assert message.contains("text or numeric primary key")
+}
+
+priv fn reg_named_message(m: Model) -> str {
+    match validate_models([m.clone()]) {
+        .Some(text) => move text,
+        .None => "",
+    }
+}
+
+test "given an empty enum choice list, when models validate, then startup refuses it" {
+    // Given
+    let u = RegUser.c()
+    let empty: Vec<matron.Choice<str>> = []
+    let m = matron.model<RegUser>(.{ list: [matron.col(u.id)], form: [matron.choices(u.email, move empty)] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("must not be empty")
+}
+
+test "given duplicate enum choice values, when models validate, then startup refuses them" {
+    // Given
+    let u = RegUser.c()
+    let m = matron.model<RegUser>(.{ list: [matron.col(u.id)], form: [
+        matron.choices(u.email, [matron.choice("a", "A"), matron.choice("a", "B")]),
+    ] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("same value twice")
+}
+
+test "given the reserved empty enum key, when models validate, then startup refuses it" {
+    // Given
+    let u = RegUser.c()
+    let m = matron.model<RegUser>(.{ list: [matron.col(u.id)], form: [
+        matron.choices(u.email, [matron.choice("__matron_enum_empty_value__", "A")]),
+    ] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("empty or reserved")
+}
+
+test "given a form column ending in the foreign key query suffix, when models validate, then startup refuses it" {
+    // Given
+    let u = RegFormField.c()
+    let m = matron.model<RegFormField>(.{ list: [matron.col(u.id)], form: [matron.input(u.id), matron.input(u.note__matron_q)] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("reserved")
+}
+
+test "given a form column ending in the foreign key search suffix, when models validate, then startup refuses it" {
+    // Given
+    let u = RegFormField.c()
+    let m = matron.model<RegFormField>(.{ list: [matron.col(u.id)], form: [matron.input(u.id), matron.input(u.note__matron_search)] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("reserved")
+}
+
+test "given a foreign key target key and label from different tables, when models validate, then startup refuses it" {
+    // Given
+    let p = RegFkParent.c()
+    let o = RegFkOther.c()
+    let c = RegFkChild.c()
+    let m = matron.model<RegFkChild>(.{ list: [matron.col(c.id)], form: [
+        matron.input(c.id),
+        matron.foreign_key(c.parent_id, p.id, o.name),
+    ] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("target key and display column belong to different tables")
+}
+
+test "given a foreign key field with an empty target table, when models validate, then startup refuses it" {
+    // Given
+    let c = RegFkChild.c()
+    let fake = FormField {
+        table: "reg_fk_children",
+        name: "parent_id",
+        label: .None,
+        input: .I64,
+        renderer: .None,
+        choice: .ForeignKey(ForeignKeySpec { optional: false, key_type: .I64, target_table: "", key_col: "id", label_col: "name" }),
+        invalid: .None,
+    }
+    let m = matron.model<RegFkChild>(.{ list: [matron.col(c.id)], form: [matron.input(c.id), fake] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("needs a target table")
 }

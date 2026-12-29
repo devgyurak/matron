@@ -88,8 +88,63 @@ code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/conflict.html" -w '%{http_code}' \
   "$BASE_URL/~matron/products/edit?id=6")"
 [ "$code" = "409" ] || fail "stale edit returned $code"
 
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/order_new.html" -w '%{http_code}' "$BASE_URL/~matron/orders/new")"
+[ "$code" = "200" ] || fail "order form returned $code"
+grep -q 'Updated Widget' "$TMP/order_new.html" || fail "order form did not show the direct product choice"
+grep -q 'name="warehouse_id__matron_q"' "$TMP/order_new.html" || fail "order form has no foreign-key search"
+grep -q 'name="status"' "$TMP/order_new.html" || fail "order form has no enum select"
+token="$(csrf "$TMP/order_new.html")"
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/order_search.html" -w '%{http_code}' \
+  --data-urlencode "csrf_token=$token" \
+  --data-urlencode "id=2" \
+  --data-urlencode "product_id=6" \
+  --data-urlencode "warehouse_id=" \
+  --data-urlencode "status=active" \
+  --data-urlencode "note=Keep Me" \
+  --data-urlencode "warehouse_id__matron_q=Warehouse 42" \
+  --data-urlencode "warehouse_id__matron_search=1" \
+  "$BASE_URL/~matron/orders/new")"
+[ "$code" = "200" ] || fail "foreign-key search returned $code"
+grep -q 'Warehouse 42' "$TMP/order_search.html" || fail "foreign-key search did not find Warehouse 42"
+grep -q 'Keep Me' "$TMP/order_search.html" || fail "foreign-key search lost other entered values"
+token="$(csrf "$TMP/order_search.html")"
+code="$(curl -sS -b "$JAR" -c "$JAR" -o /dev/null -w '%{http_code}' \
+  --data-urlencode "csrf_token=$token" \
+  --data-urlencode "id=2" \
+  --data-urlencode "product_id=6" \
+  --data-urlencode "warehouse_id=42" \
+  --data-urlencode "status=bogus" \
+  --data-urlencode "note=Smoke order" \
+  "$BASE_URL/~matron/orders/new")"
+[ "$code" = "400" ] || fail "invalid enum value returned $code"
+code="$(curl -sS -b "$JAR" -c "$JAR" -o /dev/null -w '%{http_code}' \
+  --data-urlencode "csrf_token=$token" \
+  --data-urlencode "id=2" \
+  --data-urlencode "product_id=6" \
+  --data-urlencode "warehouse_id=42" \
+  --data-urlencode "status=active" \
+  --data-urlencode "note=Smoke order" \
+  "$BASE_URL/~matron/orders/new")"
+[ "$code" = "303" ] || fail "order create returned $code"
+
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/alert_new.html" -w '%{http_code}' "$BASE_URL/~matron/stock_alerts/new")"
+[ "$code" = "200" ] || fail "stock alert form returned $code"
+token="$(csrf "$TMP/alert_new.html")"
+code="$(curl -sS -b "$JAR" -c "$JAR" -o /dev/null -w '%{http_code}' \
+  --data-urlencode "csrf_token=$token" \
+  --data-urlencode "id=2" \
+  --data-urlencode "product_id=6" \
+  --data-urlencode "message=Smoke alert" \
+  "$BASE_URL/~matron/stock_alerts/new")"
+[ "$code" = "303" ] || fail "stock alert create returned $code"
+
 code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/delete.html" -w '%{http_code}' "$BASE_URL/~matron/products/delete?id=6")"
 [ "$code" = "200" ] || fail "delete confirmation returned $code"
+grep -q 'Rows that will be deleted' "$TMP/delete.html" || fail "preview has no deleted group"
+grep -q 'Rows whose values will change' "$TMP/delete.html" || fail "preview has no update group"
+grep -q 'orders' "$TMP/delete.html" || fail "preview does not show the cascaded order"
+grep -q 'stock_alerts' "$TMP/delete.html" || fail "preview does not show the updated alert"
+grep -q 'type="submit">Delete</button>' "$TMP/delete.html" || fail "allowed delete has no button"
 token="$(csrf "$TMP/delete.html")"
 delver="$(version "$TMP/delete.html")"
 [ -n "$delver" ] || fail "delete confirmation has no version"
@@ -100,6 +155,17 @@ code="$(curl -sS -b "$JAR" -c "$JAR" -o /dev/null -w '%{http_code}' \
 [ "$code" = "303" ] || fail "delete returned $code"
 code="$(curl -sS -b "$JAR" -c "$JAR" -o /dev/null -w '%{http_code}' "$BASE_URL/products/6")"
 [ "$code" = "404" ] || fail "deleted row returned $code"
+code="$(curl -sS -b "$JAR" -c "$JAR" -o /dev/null -w '%{http_code}' "$BASE_URL/orders/2")"
+[ "$code" = "404" ] || fail "cascaded order returned $code"
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/alert_detail.html" -w '%{http_code}' "$BASE_URL/stock_alerts/2")"
+[ "$code" = "200" ] || fail "updated stock alert returned $code"
+grep -q 'Smoke alert' "$TMP/alert_detail.html" || fail "stock alert was deleted instead of updated"
+grep -q 'NULL' "$TMP/alert_detail.html" || fail "stock alert product was not cleared"
+
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/blocked.html" -w '%{http_code}' "$BASE_URL/~matron/products/delete?id=1")"
+[ "$code" = "200" ] || fail "blocked preview returned $code"
+grep -q 'product_reviews' "$TMP/blocked.html" || fail "blocked preview does not show the blocking table"
+if grep -q 'type="submit">Delete</button>' "$TMP/blocked.html"; then fail "blocked preview has a delete button"; fi
 
 code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/home.html" -w '%{http_code}' "$BASE_URL/products")"
 [ "$code" = "200" ] || fail "list before logout returned $code"

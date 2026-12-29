@@ -3,6 +3,37 @@
 /// `MATRON_ADMIN_PASSWORD` on first start.
 namespace shop
 
+@derive(Copy, Eq, Show)
+pub enum ProductStatus {
+    Active,
+    Draft,
+    Archived,
+}
+
+impl sql.ToVal for ProductStatus {
+    fn to_val(v: ProductStatus) -> sql.Val fails { sql.Error } {
+        match v {
+            .Active => sql.Val.Text("active"),
+            .Draft => sql.Val.Text("draft"),
+            .Archived => sql.Val.Text("archived"),
+        }
+    }
+}
+
+impl sql.FromVal for ProductStatus {
+    fn from_val(v: sql.Val) -> ProductStatus fails { sql.Error } {
+        match v {
+            sql.Val.Text(s) => {
+                if s == "active" { ProductStatus.Active }
+                else if s == "draft" { ProductStatus.Draft }
+                else if s == "archived" { ProductStatus.Archived }
+                else { fail sql.Error.Decode }
+            },
+            _ => fail sql.Error.Decode,
+        }
+    }
+}
+
 @derive(sql.Table)
 @sql.Table(name: "products")
 priv struct Product {
@@ -11,6 +42,31 @@ priv struct Product {
     priv category: str,
     priv price: f64,
     priv note: Option<str>,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "warehouses")
+priv struct Warehouse {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "orders")
+priv struct Order {
+    priv id: i64,
+    priv product_id: i64,
+    priv warehouse_id: Option<i64>,
+    priv status: ProductStatus,
+    priv note: Option<str>,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "stock_alerts")
+priv struct StockAlert {
+    priv id: i64,
+    priv product_id: Option<i64>,
+    priv message: str,
 }
 
 priv struct ShopSetupError {
@@ -28,6 +84,9 @@ priv fn shop_env(name: str) -> str needs { std.sys.Env } {
 priv layer ShopSite: matron.Site needs { std.sys.Env } {
     fn models() -> Vec<matron.Model> {
         let p = Product.c()
+        let w = Warehouse.c()
+        let o = Order.c()
+        let s = StockAlert.c()
         [
             matron.model<Product>(.{
                 list: [
@@ -46,6 +105,45 @@ priv layer ShopSite: matron.Site needs { std.sys.Env } {
                     matron.input(p.note),
                 ],
                 page_size: 2u64,
+            }),
+            matron.model<Warehouse>(.{
+                list: [matron.col(w.id).label("ID"), matron.col(w.name).label("Name")],
+                search: [matron.col(w.name)],
+                form: [matron.input(w.id), matron.input(w.name)],
+            }),
+            matron.model<Order>(.{
+                list: [
+                    matron.col(o.id).label("ID"),
+                    matron.col(o.product_id).label("Product"),
+                    matron.col(o.warehouse_id).label("Warehouse"),
+                    matron.col(o.status).label("Status"),
+                    matron.col(o.note).label("Note"),
+                ],
+                search: [matron.col(o.note)],
+                form: [
+                    matron.input(o.id),
+                    matron.foreign_key(o.product_id, p.id, p.name),
+                    matron.optional_foreign_key(o.warehouse_id, w.id, w.name),
+                    matron.choices(o.status, [
+                        matron.choice(ProductStatus.Active, "Active"),
+                        matron.choice(ProductStatus.Draft, "Draft"),
+                        matron.choice(ProductStatus.Archived, "Archived"),
+                    ]),
+                    matron.input(o.note),
+                ],
+            }),
+            matron.model<StockAlert>(.{
+                list: [
+                    matron.col(s.id).label("ID"),
+                    matron.col(s.product_id).label("Product"),
+                    matron.col(s.message).label("Message"),
+                ],
+                search: [matron.col(s.message)],
+                form: [
+                    matron.input(s.id),
+                    matron.optional_foreign_key(s.product_id, p.id, p.name),
+                    matron.input(s.message),
+                ],
             }),
         ]
     }
@@ -80,6 +178,8 @@ priv layer ShopViews: matron.Views needs { matron.Views } {
     fn above_list(table: str) -> html.Html {
         if table == "products" {
             html"<p>Search by product name, category or note.</p>"
+        } else if table == "orders" {
+            html"<p>Orders select a product and search warehouses by name.</p>"
         } else {
             html""
         }
@@ -97,11 +197,41 @@ priv fn setup_database() needs { sql.Db, std.sys.Random, std.sys.Env } fails { s
     sql.exec_script(
         "CREATE TABLE IF NOT EXISTS products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, category TEXT NOT NULL, price DOUBLE PRECISION NOT NULL, note TEXT)",
     )?
+    sql.exec_script(
+        "CREATE TABLE IF NOT EXISTS warehouses (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE)",
+    )?
+    sql.exec_script(
+        "CREATE TABLE IF NOT EXISTS orders (id BIGINT PRIMARY KEY, product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE, warehouse_id BIGINT REFERENCES warehouses(id) ON DELETE SET NULL, status TEXT NOT NULL, note TEXT)",
+    )?
+    sql.exec_script(
+        "CREATE TABLE IF NOT EXISTS order_notes (id BIGINT PRIMARY KEY, order_id BIGINT NOT NULL REFERENCES orders(id) ON DELETE CASCADE, body TEXT NOT NULL)",
+    )?
+    sql.exec_script(
+        "CREATE TABLE IF NOT EXISTS stock_alerts (id BIGINT PRIMARY KEY, product_id BIGINT REFERENCES products(id) ON DELETE SET NULL, message TEXT NOT NULL)",
+    )?
+    sql.exec_script(
+        "CREATE TABLE IF NOT EXISTS product_reviews (id BIGINT PRIMARY KEY, product_id BIGINT NOT NULL REFERENCES products(id), rating BIGINT NOT NULL)",
+    )?
+    let warehouse_count: i64 = sql.scalar("SELECT COUNT(*) FROM warehouses", [])?
+    if warehouse_count == 0i64 {
+        let i: i64 = 1i64
+        while i <= 60i64 {
+            let name: str = if i < 10i64 { "Warehouse 0${i}" } else { "Warehouse ${i}" }
+            let _ = sql.exec("INSERT INTO warehouses (id, name) VALUES (${i}, '${name}')", [])?
+            i += 1i64
+        }
+    }
     let count: i64 = sql.scalar("SELECT COUNT(*) FROM products", [])?
     if count == 0i64 {
         sql.exec_script(
             "INSERT INTO products (id, name, category, price, note) VALUES (1, 'Green Teapot', 'Kitchen', 24.5, 'Hand glazed'), (2, 'Tea Infuser', 'Kitchen', 8.0, NULL), (3, 'Desk Lamp', 'Office', 42.0, 'Warm light'), (4, 'Notebook', 'Office', 6.5, 'Dotted pages'), (5, 'Travel Mug', 'Kitchen', 18.0, 'Leak proof')",
         )?
+        sql.exec_script(
+            "INSERT INTO orders (id, product_id, warehouse_id, status, note) VALUES (1, 1, 1, 'active', 'Seed order')",
+        )?
+        sql.exec_script("INSERT INTO order_notes (id, order_id, body) VALUES (1, 1, 'Leave at reception')")?
+        sql.exec_script("INSERT INTO stock_alerts (id, product_id, message) VALUES (1, 1, 'Low stock')")?
+        sql.exec_script("INSERT INTO product_reviews (id, product_id, rating) VALUES (1, 1, 5)")?
     }
     let accounts: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_accounts", [])?
     if accounts == 0i64 {

@@ -2,6 +2,16 @@
 namespace matron
 
 priv const EMPTY_TEXT_MARKER_SUFFIX: str = "__matron_empty"
+priv const FK_QUERY_SUFFIX: str = "__matron_q"
+priv const FK_SEARCH_SUFFIX: str = "__matron_search"
+priv const ENUM_EMPTY_VALUE_KEY: str = "__matron_enum_empty_value__"
+
+priv fn field_has_empty_marker(f: FormField) -> bool {
+    match f.choice.clone() {
+        .None => f.input is .OptStr,
+        _ => false,
+    }
+}
 
 /// A writable column registered in a model's `form` list.
 pub struct FormField {
@@ -10,6 +20,8 @@ pub struct FormField {
     priv label: Option<str>,
     priv input: InputType,
     priv renderer: Option<WidgetRenderer>,
+    priv choice: FieldChoice = FieldChoice.None,
+    priv invalid: Option<str> = .None,
 }
 
 /// Set a readable label for a form field.
@@ -513,6 +525,146 @@ priv fn empty_text_marker_name(field_name: str) -> str {
     "${field_name}${EMPTY_TEXT_MARKER_SUFFIX}"
 }
 
+priv fn field_default_value(field: FormField) -> DbValue {
+    match field.choice.clone() {
+        .Enum(spec) => {
+            if spec.optional || spec.items.len() == 0u64 {
+                DbValue.Null
+            } else {
+                spec.items[0].value.clone()
+            }
+        },
+        .ForeignKey(_) => DbValue.Null,
+        .None => default_db_value(field.input),
+    }
+}
+
+priv fn enum_stored_key(v: DbValue) -> str {
+    match v {
+        DbValue.Text(s) => if s.len() == 0u64 { ENUM_EMPTY_VALUE_KEY.clone() } else { s.clone() },
+        DbValue.Null => "",
+        other => db_value_text(other.clone()) ?? "",
+    }
+}
+
+priv fn enum_find_choice(spec: EnumChoiceSpec, raw: str) -> Option<DbValue> {
+    for i in 0u64..spec.items.len() {
+        if spec.items[i].key == raw {
+            return .Some(spec.items[i].value.clone())
+        }
+    }
+    .None
+}
+
+priv fn parse_enum_choice(spec: EnumChoiceSpec, present: bool, raw: str) -> Result<DbValue, FieldInvalid> {
+    if !present {
+        return .Err(FieldInvalid {})
+    }
+    if spec.optional && raw.len() == 0u64 {
+        return .Ok(DbValue.Null)
+    }
+    if raw.len() == 0u64 {
+        return .Err(FieldInvalid {})
+    }
+    match enum_find_choice(spec, raw) {
+        .Some(v) => .Ok(v),
+        .None => .Err(FieldInvalid {}),
+    }
+}
+
+priv struct SelectOption {
+    priv key: str,
+    priv label: str,
+    priv selected: bool,
+}
+
+/// Build a select element with the official context-aware HTML buffer. Interpolating an
+/// `Html` fragment inside `<select>` is refused by the `html` package, so options are built
+/// element by element here.
+priv fn render_select(name: str, options: Vec<SelectOption>) -> html.Html {
+    let b = html.Buffer.new()
+    html.Buffer.element_with(mut b, "select", { t => t.attr("name", name.clone()) }, { b2 =>
+        for i in 0u64..options.len() {
+            let opt = options[i]
+            html.Buffer.element_with(mut b2, "option", { t =>
+                t.attr("value", opt.key.clone())
+                t.flag("selected", opt.selected)
+            }, { b3 =>
+                html.Buffer.text(mut b3, opt.label.clone())
+            })
+        }
+    })
+    html.Buffer.finish(b)
+}
+
+priv fn render_enum_select(
+    name: str,
+    spec: EnumChoiceSpec,
+    selected_key: str,
+    null_selected: bool,
+    add_unknown: bool,
+) -> html.Html {
+    let opts: Vec<SelectOption> = []
+    if spec.optional {
+        opts.push(SelectOption { key: "", label: "NULL", selected: null_selected })
+    } else {
+        opts.push(SelectOption { key: "", label: "Select...", selected: selected_key.len() == 0u64 })
+    }
+    let matched: bool = false
+    for i in 0u64..spec.items.len() {
+        let item = spec.items[i]
+        let is_selected: bool = item.key == selected_key
+        if is_selected {
+            matched = true
+        }
+        opts.push(SelectOption { key: item.key.clone(), label: item.label.clone(), selected: is_selected })
+    }
+    if add_unknown && selected_key.len() > 0u64 && !matched {
+        let extra_label: str = if selected_key == ENUM_EMPTY_VALUE_KEY {
+            "(empty string)"
+        } else {
+            selected_key.clone()
+        }
+        opts.push(SelectOption { key: selected_key.clone(), label: extra_label, selected: true })
+    }
+    render_select(name, opts)
+}
+
+priv fn enum_selected_key(spec: EnumChoiceSpec, v: DbValue) -> str {
+    if v is DbValue.Null {
+        return ""
+    }
+    for i in 0u64..spec.items.len() {
+        if db_values_equal(spec.items[i].value.clone(), v) {
+            return spec.items[i].key.clone()
+        }
+    }
+    enum_stored_key(v)
+}
+
+priv fn render_enum_widget(name: str, spec: EnumChoiceSpec, v: DbValue) -> html.Html {
+    let is_null: bool = v is DbValue.Null
+    let selected_key: str = enum_selected_key(spec.clone(), v)
+    let null_selected: bool = spec.optional && is_null
+    render_enum_select(name, spec, selected_key, null_selected, true)
+}
+
+priv fn render_enum_widget_raw(name: str, spec: EnumChoiceSpec, present: bool, raw: str) -> html.Html {
+    let empty: bool = !present || raw.len() == 0u64
+    let null_selected: bool = spec.optional && empty
+    render_enum_select(name, spec, raw, null_selected, true)
+}
+
+priv fn parse_choice_rendered_key(kind: InputType, prev: DbValue, raw: str) -> bool {
+    match prev {
+        DbValue.Null => raw.len() == 0u64,
+        other => match db_value_text(other.clone()) {
+            .Some(_) => raw == fk_key_encode(fk_key_text(kind, other.clone())),
+            .None => false,
+        },
+    }
+}
+
 priv fn parse_typed(kind: InputType, present: bool, raw: str) -> Result<DbValue, FieldInvalid> {
     match kind {
         .Bool => if !present {
@@ -604,22 +756,44 @@ priv fn form_value_supported(kind: InputType, v: DbValue) -> bool {
     }
 }
 
+priv fn form_field_value_supported(field: FormField, v: DbValue) -> bool {
+    match field.choice.clone() {
+        .Enum(spec) => match v {
+            DbValue.Null => spec.optional,
+            DbValue.Bytes(_) => false,
+            _ => true,
+        },
+        .ForeignKey(spec) => match v {
+            DbValue.Null => spec.optional,
+            DbValue.Bytes(_) => false,
+            _ => true,
+        },
+        .None => form_value_supported(field.input, v),
+    }
+}
+
 priv fn form_raw_unchanged(field: FormField, move prev: DbValue, raw: str, empty_marker: bool) -> bool {
-    match field.input {
-        .Str => match prev {
-            DbValue.Text(s) => normalize_newlines(raw) == normalize_newlines(s),
-            _ => false,
+    match field.choice.clone() {
+        .Enum(_) => match prev {
+            DbValue.Null => raw.len() == 0u64,
+            other => raw == enum_stored_key(other),
         },
-        .OptStr => match prev {
-            DbValue.Text(s) => if s.len() == 0u64 {
-                empty_marker && raw.len() == 0u64
-            } else {
-                normalize_newlines(raw) == normalize_newlines(s)
+        .ForeignKey(spec) => parse_choice_rendered_key(spec.key_type, prev, raw),
+        .None => match field.input {
+            .Str => match prev {
+                DbValue.Text(s) => normalize_newlines(raw) == normalize_newlines(s),
+                _ => false,
             },
-            _ => false,
-        },
-        .Bool | .OptBool => false,
-        .F32 | .OptF32 => {
+            .OptStr => match prev {
+                DbValue.Text(s) => if s.len() == 0u64 {
+                    empty_marker && raw.len() == 0u64
+                } else {
+                    normalize_newlines(raw) == normalize_newlines(s)
+                },
+                _ => false,
+            },
+            .Bool | .OptBool => false,
+            .F32 | .OptF32 => {
             let previous: str = db_value_text(prev.clone()) ?? ""
             if raw == previous {
                 true
@@ -712,6 +886,7 @@ priv fn form_raw_unchanged(field: FormField, move prev: DbValue, raw: str, empty
             .None => false,
         },
 
+        }
     }
 }
 
@@ -899,8 +1074,36 @@ priv fn render_widget_custom(move renderer: WidgetRenderer, name: str, v: DbValu
     }
 }
 
+priv fn render_fk_unavailable_widget(name: str, choice: FieldChoice, present: bool, raw: str) -> html.Html {
+    let optional: bool = match choice {
+        .ForeignKey(spec) => spec.optional,
+        _ => false,
+    }
+    let selected: str = if present { raw.clone() } else { "" }
+    if optional {
+        if selected.len() == 0u64 {
+            return html"<select name=\"$name\"><option value=\"\" selected>NULL</option></select>"
+        }
+        return html"<select name=\"$name\"><option value=\"\">NULL</option><option value=\"$selected\" selected>$selected</option></select>"
+    }
+    if selected.len() == 0u64 {
+        return html"<select name=\"$name\"><option value=\"\">Select...</option></select>"
+    }
+    html"<select name=\"$name\"><option value=\"$selected\" selected>$selected</option></select>"
+}
+
 priv fn render_widget_value(field: FormField, v: DbValue) -> html.Html {
-    if !form_value_supported(field.input, v) {
+    match field.choice.clone() {
+        .Enum(spec) => {
+            if !form_field_value_supported(field.clone(), v.clone()) {
+                return render_readonly_value(v)
+            }
+            return render_enum_widget(field.name, spec, v)
+        },
+        .ForeignKey(_) => {},
+        .None => {},
+    }
+    if !form_field_value_supported(field.clone(), v.clone()) {
         return render_readonly_value(v)
     }
     if field.renderer is .Some(r) {
@@ -956,6 +1159,11 @@ priv fn render_widget_value(field: FormField, v: DbValue) -> html.Html {
 }
 
 priv fn render_widget_raw(field: FormField, present: bool, raw: str, empty_marker: bool) -> html.Html {
+    match field.choice.clone() {
+        .Enum(spec) => return render_enum_widget_raw(field.name, spec, present, raw),
+        .ForeignKey(_) => return render_fk_unavailable_widget(field.name, field.choice.clone(), present, raw),
+        .None => {},
+    }
     if field.renderer is .Some(r) {
         match parse_field(field, present, raw, empty_marker) {
             .Ok(v) => match render_widget_custom(r, field.name, v) {

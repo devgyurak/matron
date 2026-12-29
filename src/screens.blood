@@ -135,6 +135,7 @@ th { font-size: 0.875rem; color: var(--matron-muted); }
 .matron-form .matron-field { margin: 0.75rem 0; }
 .matron-form input, .matron-form select, .matron-form textarea { padding: 0.35rem 0.5rem; border: 1px solid var(--matron-border); border-radius: var(--matron-radius); }
 .matron-form button { padding: 0.4rem 0.75rem; border: 1px solid var(--matron-accent); background: var(--matron-accent); color: #fff; border-radius: var(--matron-radius); }
+.matron-submit-proxy { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: clip; }
 .matron-form-error, .matron-field-error { color: #b91c1c; }
 .matron-logout { display: inline-flex; align-items: center; gap: 0.5rem; float: right; }
 .matron-logout button { padding: 0.25rem 0.6rem; border: 1px solid var(--matron-border); border-radius: var(--matron-radius); background: var(--matron-surface); }
