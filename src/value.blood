@@ -97,6 +97,13 @@ priv struct WriteResult {
     priv changed: str,
 }
 
+/// Result of looking up a header that must appear at most once.
+priv enum HeaderLookup {
+    Absent,
+    One(str),
+    Duplicate,
+}
+
 /// Result of a custom action transaction.
 priv enum ActionExecOutcome {
     Done(str),

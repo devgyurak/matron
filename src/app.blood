@@ -355,6 +355,13 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, Actions, Pages, sq
                 reason: move message,
             }
         }
+        if Identity.validate() is .Some(message) {
+            fail http.RouteConflict.InvalidPattern {
+                index: 0u64,
+                path: "",
+                reason: move message,
+            }
+        }
         let has_writes: bool = false
         for i in 0u64..models.len() {
             if model_has_form(models[i]) || model_has_actions(models[i]) {

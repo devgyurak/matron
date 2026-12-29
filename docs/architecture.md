@@ -379,6 +379,22 @@ fragment in `page_shell` with the theme, security headers and a menu containing 
 for the principal; the menu also appears on list, detail, index, form and delete screens. Writes
 belong in custom actions, not pages.
 
+## Proxy authentication
+
+`Identity.ProxyHeader(ProxyConfig)` authenticates a signed JWT from one request header (default
+`x-matron-proxy-token`, configurable). The app chooses the algorithm (`ProxyAlgorithm.Hs256` or
+`.Ed25519`), key, issuer, audience, header and clock leeway (`PROXY_LEEWAY_SECS = 60`); the token's
+`alg` header is checked against the configured algorithm and never selects the verifier. Only
+HMAC-SHA256 (`HS256`) and Ed25519 (`EdDSA`) are supported because official verification provides
+only those; RS256 and ES256 tokens are rejected. Tokens are three base64url-no-padding segments;
+the signature covers the exact header and payload segments. Claims require `iss` equal to config,
+`aud` equal as a string or member of an array, `exp` and optional `nbf` within leeway, and non-empty
+`sub` (optional `name` becomes the label, otherwise `sub`). A missing header is no identity
+(`None`, redirect to login); a malformed, duplicated (checked on the raw request head because
+`http.Request.header` returns one value), wrong-key, wrong-alg, expired, not-yet-valid, wrong
+issuer or wrong audience token raises `AuthError` (`503`) and never echoes the token or key.
+Startup validates the configuration, including a 64-hex-character Ed25519 public key.
+
 ## Matron tables and session accounts
 
 - Apps create Matron tables explicitly with `matron.migrations(start_version)`, passing the next
@@ -486,6 +502,8 @@ belong in custom actions, not pages.
   `CSRF_KEY_MIN_BYTES`, `CSRF_TOKEN_TTL_NS`, `MAX_FORM_BODY_BYTES`, `LOGIN_PATH`, `LOGOUT_PATH`,
   `SESSION_TTL_SECS`, `ARGON_MEM_KIB`, `ARGON_ITERATIONS`, `ARGON_PARALLELISM`,
   `LOGIN_MAX_ATTEMPTS`, `LOGIN_WINDOW_NS`.
+- `ProxyConfig`, `ProxyAlgorithm` (`Hs256`, `Ed25519`), `Identity.ProxyHeader(config)`,
+  `PROXY_HEADER`, `PROXY_LEEWAY_SECS`.
 - `Theme`: `name`, `logo` (local URL starting with `/`), `accent` (hex CSS color) and
   `extra_css: Option<html.Css>`. Additional CSS uses the official safe `html.Css` builders;
   `raw_trusted` is not needed or used.
