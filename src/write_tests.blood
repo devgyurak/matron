@@ -250,6 +250,32 @@ priv layer WriteQtySite: Site {
     fn login_url() -> str { "/login" }
 }
 
+@derive(sql.Table)
+@sql.Table(name: "write_f32s")
+priv struct WriteF32 {
+    priv id: i64,
+    priv price: f32,
+    priv name: str,
+}
+
+priv layer WriteF32Site: Site {
+    fn models() -> Vec<Model> {
+        let p = WriteF32.c()
+        [
+            matron.model<WriteF32>(.{
+                list: [matron.col(p.id), matron.col(p.price), matron.col(p.name)],
+                form: [
+                    matron.input(p.id),
+                    matron.widget(p.price, { name, value => html"<input type=\"number\" name=\"$name\" value=\"$value\">" }),
+                    matron.input(p.name),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
 priv fn write_setup() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL)")?
     sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
@@ -1248,5 +1274,44 @@ test "given stored high precision decimal text, when a different value is submit
         assert res.status == 400u16
         assert price == "12345678901234567.89"
         assert logs.len() == 0u64
+    }
+}
+
+test "given a custom f32 widget, when only the name changes, then the stored f32 value is not rewritten" {
+    // Given
+    provide { WriteF32Site, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_f32s (id BIGINT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, name TEXT NOT NULL)")?
+        sql.exec("INSERT INTO write_f32s (id, price, name) VALUES (1, 123456.789, 'Old')", [])?
+        let form = write_get("/~matron/write_f32s/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let shown_price = extract_hidden(html, "price")
+        // When
+        let res = write_post_form("/~matron/write_f32s/edit?id=1", "csrf_token=${csrf}&version=${version}&price=${shown_price}&name=New")
+        let price: f64 = sql.scalar("SELECT price FROM write_f32s WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert res.status == 303u16
+        assert price == 123456.789f64
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+test "given an f32 value that would round, when create is posted, then it is rejected without a row" {
+    // Given
+    provide { WriteF32Site, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_f32s (id BIGINT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, name TEXT NOT NULL)")?
+        let form = write_get("/~matron/write_f32s/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_f32s/new", "csrf_token=${csrf}&id=1&price=16777217&name=Round")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM write_f32s", [])?
+        // Then
+        assert res.status == 400u16
+        assert count == 0i64
     }
 }

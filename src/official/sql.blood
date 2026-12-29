@@ -495,9 +495,31 @@ priv fn sql_write_create(
             if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
                 fail WriteFailure.Database
             }
-            let key: str = match db_value_text(rows[0].vals[0].clone()) {
+            let returned: DbValue = rows[0].vals[0].clone()
+            let key: str = match db_value_text(returned.clone()) {
                 .Some(text) => text,
                 .None => fail WriteFailure.Database,
+            }
+            let check = sql.begin(4u64, 128u64)
+            check.lit("SELECT ")
+            check.push_ident(pk_col)
+            check.lit(" FROM ")
+            check.push_ident(table)
+            check.lit(" WHERE ")
+            check.push_ident(pk_col)
+            check.lit(" = ")
+            check.push_val(sql_param_of(returned))
+            check.lit(" LIMIT 2")
+            let verify_rows = tx_run_rows(tx, check.finish())?
+            if verify_rows.len() != 1u64 || verify_rows[0].vals.len() != 1u64 {
+                fail WriteFailure.Database
+            }
+            let stored_key: str = match db_value_text(verify_rows[0].vals[0].clone()) {
+                .Some(text) => text,
+                .None => fail WriteFailure.Database,
+            }
+            if stored_key != key {
+                fail WriteFailure.Database
             }
             let revision = match tx_row_revision(tx, table, key) {
                 .Ok(n) => n,
@@ -567,11 +589,9 @@ priv fn sql_write_update(
     sel.push_ident(pk_col)
     sel.lit(" = ")
     sel.push_val(sql_param_of(pk_val.clone()))
-    let dialect = sql.Db.dialect()
-    if dialect is sql.Dialect.Postgres {
+    sel.lit(" LIMIT 2")
+    if sql.Db.dialect() is sql.Dialect.Postgres {
         sel.lit(" FOR UPDATE")
-    } else {
-        sel.lit(" LIMIT 2")
     }
     let sel_q = sel.finish()
     let out: WriteResult = try {
@@ -711,11 +731,9 @@ priv fn sql_write_delete(
     sel.push_ident(pk_col)
     sel.lit(" = ")
     sel.push_val(sql_param_of(pk_val.clone()))
-    let dialect = sql.Db.dialect()
-    if dialect is sql.Dialect.Postgres {
+    sel.lit(" LIMIT 2")
+    if sql.Db.dialect() is sql.Dialect.Postgres {
         sel.lit(" FOR UPDATE")
-    } else {
-        sel.lit(" LIMIT 2")
     }
     let sel_q = sel.finish()
     let del = sql.begin(4u64, 96u64)

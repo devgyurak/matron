@@ -295,9 +295,27 @@ priv fn parse_u64_db(raw: str) -> Option<DbValue> {
     }
 }
 
+priv fn f32_text(v: f32) -> str {
+    "${v}"
+}
+
 priv fn parse_f32_db(raw: str) -> Option<DbValue> {
     match FromDb.from_db<f32>(DbValue.Text(raw.clone())) {
-        .Some(v) => .Some(DbValue.Real(v.to_f64())),
+        .Some(v) => {
+            let a: str = match decimal_normalize(raw) {
+                .Some(text) => text,
+                .None => return .None,
+            }
+            let canonical: str = f32_text(v)
+            let b: str = match decimal_normalize(canonical) {
+                .Some(text) => text,
+                .None => return .None,
+            }
+            if a != b {
+                return .None
+            }
+            .Some(DbValue.Real(v.to_f64()))
+        },
         .None => .None,
     }
 }
@@ -576,7 +594,7 @@ priv fn form_raw_unchanged(field: FormField, move prev: DbValue, raw: str, empty
                 match FromDb.from_db<f32>(prev.clone()) {
                     .Some(before) => match parse_f32_db(raw) {
                         .Some(DbValue.Real(after)) => {
-                            let rendered: str = db_value_text(DbValue.Real(before.to_f64())) ?? ""
+                            let rendered: str = f32_text(before)
                             before.to_f64() == after && raw == rendered
                         },
                         _ => false,

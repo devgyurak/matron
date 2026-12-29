@@ -344,3 +344,26 @@ test "given a trigger that ignores the audit insert, when delete commits, then t
         assert entries.len() == 1u64
     }
 }
+
+test "given an after insert trigger that rewrites the key, when create runs, then the whole change rolls back" {
+    // Given
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        setup_log_items()?
+        sql.exec_script("CREATE TRIGGER rewrite_key AFTER INSERT ON log_items BEGIN UPDATE log_items SET id = NEW.id + 100 WHERE id = NEW.id; END")?
+        // When
+        let result = sql_write_create(
+            "log_items",
+            ["id", "name"],
+            [DbValue.Int(1i64), DbValue.Text("Rewritten")],
+            "id",
+            log_draft("create"),
+            "id,name",
+        )
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM log_items", [])?
+        let entries = log_entries()?
+        // Then
+        assert result is .Err(.Database)
+        assert count == 0i64
+        assert entries.len() == 0u64
+    }
+}

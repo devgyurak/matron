@@ -97,11 +97,13 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 
 - Only columns registered in `form` are writable. A model with empty `form` is read-only: no
   buttons render and every write route returns `403`. Form column names must belong to the
-  table, be unique and avoid the reserved names `csrf_token` and `version`.
+  table, be unique and avoid the reserved names `csrf_token`, `version` and the
+  `__matron_empty` suffix.
 - Matron routes live under `/~matron/...` so they do not collide with table names or row keys.
 - Every form post has the exact `application/x-www-form-urlencoded` media type (optional `;`
   parameters allowed) and is capped at `Site.max_form_bytes()` (default `MAX_FORM_BODY_BYTES`,
-  64 KiB). Oversized bodies are
+  64 KiB) on the route and in Matron. When an app raises `max_form_bytes`, it must also serve
+  with an `http.Config.max_body` at least that high because the server default is 1 MiB. Oversized bodies are
   `413`, wrong content types `415`, and malformed bodies including bad percent escapes or escapes
   that decode to invalid UTF-8 are `400`. Size and media type are checked, then the CSRF token is
   extracted and verified from the raw body, and only then are the remaining fields decoded.
@@ -123,7 +125,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 - Row versions are HMAC fingerprints of all columns of the registered `sql.Table` struct plus a
   per-row `matron_row_versions` counter, keyed by the CSRF key. Forms read the row and its
   revision in one read-only transaction without locking, and create resolves the persisted key
-  from the insert's `RETURNING` value. The key text comes from the stored row read inside the transaction, not the request
+  from the insert's `RETURNING` value, then verifies that row still exists by that key inside the
+  transaction and rolls back otherwise. The key text comes from the stored row read inside the transaction, not the request
   spelling, so case-insensitive or collated keys log and version the stored key. Matron bumps that counter in the same transaction on every
   create, update and delete, so a stale delete form conflicts even when a row with the same key
   and values was recreated. Edit and delete forms send their version; a mismatched version
@@ -133,9 +136,9 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   identical to the rendered stored value, or parses to the same typed value a custom numeric
   widget was given and matches the rendered text, keeps the exact stored value, so unrelated
   saves do not rewrite numeric, boolean or CRLF data or log that column. For `f32`/`f64`, custom
-  widget unchanged checks require the submitted text to match the rendered float; an `f64` input
-  whose decimal text differs from the canonical value of the parsed float is rejected instead of
-  silently rounding.
+  widget unchanged checks require the submitted text to match the rendered float; an `f32` or
+  `f64` input whose decimal text differs from the canonical value of the parsed float is rejected
+  instead of silently rounding.
 - Successful create, update and delete return `303`. Unique and foreign-key violations are
   readable `400` responses on create/update; deleting a referenced row is `409`. Database
   failures are `500` without SQL or row values in the page.
@@ -167,7 +170,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   replaces the username's row with one atomic upsert, and sets `matron_session` as `HttpOnly`,
   `SameSite=Lax`, `Path=/`, with `Secure` unless `Site.session_cookie_secure()` returns false for
   explicit local HTTP development. Sessions live 12 hours; logout deletes the row and clears the
-  cookie; expiry is checked on lookup.
+  cookie; expiry is checked on lookup. Logout redirects to the effective login target, including
+  a custom `Site.login_url()`.
 - Login failures for a missing account and a wrong password do the same Argon2id work and return
   the same `401` page. Failed-attempt counters exist only for existing account names, so
   made-up usernames never enter or fill the bounded map; attempts are reserved before hashing and

@@ -198,7 +198,8 @@ priv fn screen_logout_post(who: Principal, req: http.Request) -> http.Response n
     } catch {
         AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign out could not decide."),
     }
-    let res = http_see_other(LOGIN_PATH)
+    let destination: str = gate_login_url()
+    let res = http_see_other(destination)
     match http_cookie_header(SESSION_COOKIE, "", Option.Some(0u64), Site.session_cookie_secure()) {
         .Some(cookie) => http_with_cookie(res, cookie),
         .None => res,
