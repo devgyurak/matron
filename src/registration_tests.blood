@@ -44,6 +44,24 @@ impl sql.Table for RegNoPk {
     fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
 }
 
+@derive(Copy)
+priv struct RegBlobPk {}
+
+impl sql.Table for RegBlobPk {
+    fn table_name() -> str { "reg_blob_pk" }
+    fn pk_column() -> str { "key" }
+    fn table() -> sql.Query { sql.frag("reg_blob_pk") }
+    fn cols() -> sql.Query { sql.frag("key, name") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("key, name") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "key", sql_type: "BLOB", nullable: false, primary_key: true, unique: true, default_expr: .None },
+            sql.ColumnDef { name: "name", sql_type: "TEXT", nullable: false, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
 priv layer RegBadSite: Site {
     fn models() -> Vec<Model> {
         let u = RegUser.c()
@@ -314,4 +332,14 @@ test "given a form model without a primary key, when models validate, then start
     let message = reg_form_message(m)
     // Then
     assert message.contains("needs a primary key")
+}
+
+test "given a form model with a binary primary key, when models validate, then startup refuses it" {
+    // Given
+    let name_col = sql.internal.derive_col<str>("reg_blob_pk", "name")
+    let m = matron.model<RegBlobPk>(.{ list: [matron.col(name_col)], form: [matron.input(name_col)] })
+    // When
+    let message = reg_form_message(m)
+    // Then
+    assert message.contains("text or numeric primary key")
 }

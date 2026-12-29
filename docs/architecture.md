@@ -102,8 +102,11 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 - Matron routes live under `/~matron/...` so they do not collide with table names or row keys.
 - Every form post has the exact `application/x-www-form-urlencoded` media type (optional `;`
   parameters allowed) and is capped at `Site.max_form_bytes()` (default `MAX_FORM_BODY_BYTES`,
-  64 KiB) on the route and in Matron. When an app raises `max_form_bytes`, it must also serve
-  with an `http.Config.max_body` at least that high because the server default is 1 MiB. Oversized bodies are
+  64 KiB) inside Matron, so oversize posts inside the server limit get Matron's `413` page with
+  its headers. The HTTP server applies its own `http.Config.max_body` first (default 1 MiB);
+  bodies beyond that server limit are refused before Matron sees them, without Matron headers.
+  When an app raises `max_form_bytes`, it must also serve with an `http.Config.max_body` at least
+  that high. Oversized bodies are
   `413`, wrong content types `415`, and malformed bodies including bad percent escapes or escapes
   that decode to invalid UTF-8 are `400`. Size and media type are checked, then the CSRF token is
   extracted and verified from the raw body, and only then are the remaining fields decoded.
@@ -118,7 +121,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   values keep their exact stored text. `matron.widget(column, f)` replaces one input with a typed
   function `fn(str, T) -> html.Html`; a wrong function type is a compile error, like
   `matron.cell`. A field whose stored value cannot be decoded is rendered read-only and left out
-  of the update instead of turning into `NULL`, and a missing non-boolean form field is invalid
+  of the update instead of turning into `NULL` (including a stored `NULL` in a non-optional numeric
+  column), and a missing non-boolean form field is invalid
   (an `Option<bool>` default select has a `NULL` option; an omitted custom checkbox is `NULL`).
 - A failed validation re-renders the form with `400`, keeps the entered values (escaped) and
   marks the field. Missing required fields and unknown or duplicate form fields are rejected.
@@ -182,9 +186,9 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   Argon2id hash; per-client throttling and a concurrent-hash cap are phase 3+ work. Credential
   verification
   (`Identity.authenticate`) returns a `LoginGrant` with the verified credential hash and is
-  separate from session creation (`Identity.open_session`); after verification, login asks
-  `Policy.allows(who, Read, "")` and creates no session when the policy denies (`403`) or fails
-  (`503`). Session creation locks the account row inside its transaction, checks that the current
+  separate from session creation (`Identity.open_session`); after verification, login allows
+  when `Policy` allows `Read` on any registered model (or on `""` when no models are registered),
+  and creates no session when the policy denies (`403`) or fails (`503`). Session creation locks the account row inside its transaction, checks that the current
   password hash still equals the grant's credential hash, and only then upserts the session, so a
   concurrent password change invalidates a login in progress. Logout asks the same policy
   decision before deleting the token. There is no web signup and no default account:

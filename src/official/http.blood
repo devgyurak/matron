@@ -38,10 +38,6 @@ priv fn http_add_post(mut b: http.RouterBuilder, pattern: str, id: u32) fails { 
     b.add(http.Method.Post, pattern, id)?
 }
 
-priv fn http_add_post_limited(mut b: http.RouterBuilder, pattern: str, id: u32, max_body: u64) fails { http.RouteConflict } {
-    b.add(http.Method.Post, pattern, id, http.RoutePolicy { max_body: Option.Some(max_body) })?
-}
-
 priv fn http_add_post_encoded(mut b: http.RouterBuilder, pattern: str, id: u32) fails { http.RouteConflict } {
     b.add(http.Method.Post, pattern, id, http.RoutePolicy { encoding: http.ParamEncoding.Encoded })?
 }

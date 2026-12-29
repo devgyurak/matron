@@ -851,7 +851,7 @@ priv fn sql_account_lookup(username: str) -> Result<Option<AccountRow>, DbFailur
 
 priv fn sql_session_lookup(token_hash: str, now_ns: i64) -> Result<Option<SessionRow>, DbFailure> needs { sql.Db } {
     let b = sql.begin(3u64, 180u64)
-    b.lit("SELECT s.username, s.label FROM ")
+    b.lit("SELECT s.username, a.label FROM ")
     b.push_ident(ADMIN_SESSIONS_TABLE)
     b.lit(" s JOIN ")
     b.push_ident(ADMIN_ACCOUNTS_TABLE)

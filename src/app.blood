@@ -354,15 +354,15 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
         http_add_get_encoded(mut b, "/{table}/{id}", 2u32)?
         http_add_get(mut b, "/{table}/row", 3u32)?
         http_add_get(mut b, "/~matron/{table}/new", 10u32)?
-        http_add_post_limited(mut b, "/~matron/{table}/new", 11u32, form_limit)?
+        http_add_post(mut b, "/~matron/{table}/new", 11u32)?
         http_add_get(mut b, "/~matron/{table}/edit", 12u32)?
-        http_add_post_limited(mut b, "/~matron/{table}/edit", 13u32, form_limit)?
+        http_add_post(mut b, "/~matron/{table}/edit", 13u32)?
         http_add_get(mut b, "/~matron/{table}/delete", 14u32)?
-        http_add_post_limited(mut b, "/~matron/{table}/delete", 15u32, form_limit)?
+        http_add_post(mut b, "/~matron/{table}/delete", 15u32)?
         if session_screens {
             http_add_get(mut b, LOGIN_PATH, 20u32)?
-            http_add_post_limited(mut b, LOGIN_PATH, 21u32, form_limit)?
-            http_add_post_limited(mut b, LOGOUT_PATH, 22u32, form_limit)?
+            http_add_post(mut b, LOGIN_PATH, 21u32)?
+            http_add_post(mut b, LOGOUT_PATH, 22u32)?
         }
     }
 

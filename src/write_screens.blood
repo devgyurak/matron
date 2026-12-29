@@ -57,6 +57,7 @@ priv fn render_form_controls(
     m: Model,
     fields: Vec<FormField>,
     use_initial: bool,
+    blank_numeric: bool,
     initial_values: Vec<DbValue>,
     prev_values: Vec<DbValue>,
     raw_pairs: Vec<(str, str)>,
@@ -69,7 +70,11 @@ priv fn render_form_controls(
         let widget: html.Html = if unsupported {
             render_readonly_value(prev_values[i].clone())
         } else if use_initial {
-            render_widget_value(f, initial_values[i].clone())
+            if blank_numeric && f.renderer is .None && input_is_required_number(f.input) {
+                render_widget_raw(f, false, "", false)
+            } else {
+                render_widget_value(f, initial_values[i].clone())
+            }
         } else {
             let (present, raw) = raw_field(raw_pairs, f.name)
             let marker: bool = if f.input is .OptStr {
@@ -95,6 +100,7 @@ priv fn render_form_page(
     version: Option<str>,
     fields: Vec<FormField>,
     use_initial: bool,
+    blank_numeric: bool,
     initial_values: Vec<DbValue>,
     prev_values: Vec<DbValue>,
     raw_pairs: Vec<(str, str)>,
@@ -104,7 +110,7 @@ priv fn render_form_page(
     cancel_url: str,
     nav: html.Html,
 ) -> html.Html {
-    let controls: html.Html = render_form_controls(m, fields, use_initial, initial_values, prev_values, raw_pairs, errors)
+    let controls: html.Html = render_form_controls(m, fields, use_initial, blank_numeric, initial_values, prev_values, raw_pairs, errors)
     let version_html: html.Html = match version {
         .Some(v) => html"<input type=\"hidden\" name=\"version\" value=\"$v\">",
         .None => html"",
@@ -198,6 +204,7 @@ priv fn form_response(
     version: Option<str>,
     fields: Vec<FormField>,
     use_initial: bool,
+    blank_numeric: bool,
     initial_values: Vec<DbValue>,
     prev_values: Vec<DbValue>,
     raw_pairs: Vec<(str, str)>,
@@ -219,6 +226,7 @@ priv fn form_response(
         version,
         fields,
         use_initial,
+        blank_numeric,
         initial_values,
         prev_values,
         raw_pairs,
@@ -244,6 +252,7 @@ priv fn screen_new_get(m: Model, req: http.Request, who: Principal) -> http.Resp
         new_url(m.meta.table),
         .None,
         fields,
+        true,
         true,
         initial,
         [],
@@ -278,6 +287,7 @@ priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Res
                 .None,
                 fields,
                 false,
+                false,
                 [],
                 [],
                 pairs,
@@ -309,6 +319,7 @@ priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Res
                 new_url(m.meta.table),
                 .None,
                 fields,
+                false,
                 false,
                 [],
                 [],
@@ -370,6 +381,7 @@ priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Res
         .Some(version),
         fields,
         true,
+        false,
         values,
         values,
         [],
@@ -426,6 +438,7 @@ priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Re
                 .Some(version),
                 fields,
                 false,
+                false,
                 [],
                 prev_fields,
                 pairs,
@@ -457,6 +470,7 @@ priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Re
                 edit_url(m.meta.table, raw_id),
                 .Some(version),
                 fields,
+                false,
                 false,
                 [],
                 prev_fields,

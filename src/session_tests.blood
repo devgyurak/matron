@@ -636,3 +636,18 @@ test "given an external login URL, when logout is posted, then a same-origin lin
         assert session_count()? == 0i64
     }
 }
+
+test "given a signed-in session, when the account label changes, then requests use the current label" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        let _ = sql.exec("UPDATE matron_admin_accounts SET label = 'Alice Updated' WHERE username = 'alice'", [])?
+        // When
+        let res = session_get_cookie("/", cookie)
+        // Then
+        assert res.status == 200u16
+        assert session_body(res).contains("Alice Updated")
+    }
+}

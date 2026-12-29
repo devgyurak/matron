@@ -142,6 +142,22 @@ priv fn first_form_error(meta: TableMeta, fields: Vec<FormField>, start: Option<
     found
 }
 
+priv fn form_pk_error(meta: TableMeta, start: Option<str>) -> Option<str> {
+    if start is .Some { .. } {
+        return start.clone()
+    }
+    let .Some(pk_name) = meta.pk else { return .None }
+    for i in 0u64..meta.columns.len() {
+        let col = meta.columns[i]
+        if col.name == pk_name {
+            if col.sql_type.contains("BLOB") || col.sql_type.contains("BYTEA") {
+                return .Some("model `${meta.table}` needs a text or numeric primary key for form writes")
+            }
+        }
+    }
+    .None
+}
+
 /// Build a model from a `sql.Table` struct and its column options.
 /// A column belonging to another table is recorded and stops the app at start.
 pub fn model<T: sql.Table>(move options: ModelOptions) -> Model {
@@ -156,6 +172,8 @@ pub fn model<T: sql.Table>(move options: ModelOptions) -> Model {
     let invalid3: Option<str> = first_form_error(meta, options.form, invalid2)
     let invalid4: Option<str> = if options.form.len() > 0u64 && meta.pk is .None {
         .Some("model `${meta.table}` needs a primary key for form writes")
+    } else if options.form.len() > 0u64 {
+        form_pk_error(meta, invalid3)
     } else {
         invalid3
     }

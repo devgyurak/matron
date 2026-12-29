@@ -1316,3 +1316,72 @@ test "given an f32 value that would round, when create is posted, then it is rej
         assert count == 0i64
     }
 }
+
+test "given a stored NULL in a non-optional numeric column, when the default edit form saves only the name, then the NULL stays NULL" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION, active BOOLEAN NOT NULL)")?
+        sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', NULL, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=n&active=1")
+        let price: Option<f64> = sql.scalar_opt("SELECT price FROM write_products WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert form.status == 200u16
+        assert html.contains("not editable")
+        assert !html.contains("name=\"price\"")
+        assert res.status == 303u16
+        assert price is .None
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+test "given a stored NULL in a non-optional numeric column with a custom widget, when the form saves the name, then NULL stays" {
+    // Given
+    provide { WriteWidgetSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION, active BOOLEAN NOT NULL)")?
+        sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', NULL, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=n&active=1")
+        let price: Option<f64> = sql.scalar_opt("SELECT price FROM write_products WHERE id = 1", [])?
+        // Then
+        assert html.contains("not editable")
+        assert !html.contains("data-widget=\"price\"")
+        assert res.status == 303u16
+        assert price is .None
+    }
+}
+
+test "given an oversized form body, when create is posted, then Matron returns 413 with security headers" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let body = "csrf_token=x&id=1&name=${std.text.repeat("a", 70000u64)}"
+        // When
+        let res = write_post_form("/~matron/write_products/new", body)
+        // Then
+        assert res.status == 413u16
+        assert res.has_header("content-security-policy")
+    }
+}
+
+test "given a custom checkbox boolean value on, when it is parsed, then it is true" {
+    // Given
+    // When
+    let parsed = parse_bool_text("on")
+    // Then
+    assert parsed is .Some(true)
+}
