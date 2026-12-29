@@ -41,6 +41,29 @@ priv struct RelCompParent {
     priv label: str,
 }
 
+@derive(sql.Table)
+@sql.Table(name: "rel_gen")
+priv struct RelGen {
+    priv id: i64,
+    priv name: str,
+    priv upper_name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "rel_case")
+priv struct RelCase {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "rel_def_parents")
+priv struct RelDefParent {
+    priv id: i64,
+    priv tenant_id: str,
+    priv label: str,
+}
+
 priv layer RelSite: Site {
     fn models() -> Vec<Model> {
         let p = RelParent.c()
@@ -48,6 +71,9 @@ priv layer RelSite: Site {
         let n = RelNode.c()
         let ca = RelCycleA.c()
         let cp = RelCompParent.c()
+        let rg = RelGen.c()
+        let rc = RelCase.c()
+        let dp = RelDefParent.c()
         [
             matron.model<RelParent>(.{
                 list: [matron.col(p.id), matron.col(p.name)],
@@ -67,6 +93,18 @@ priv layer RelSite: Site {
             matron.model<RelCompParent>(.{
                 list: [matron.col(cp.id), matron.col(cp.label)],
                 form: [matron.input(cp.id), matron.input(cp.label)],
+            }),
+            matron.model<RelGen>(.{
+                list: [matron.col(rg.id), matron.col(rg.name), matron.col(rg.upper_name)],
+                form: [matron.input(rg.id), matron.input(rg.name)],
+            }),
+            matron.model<RelCase>(.{
+                list: [matron.col(rc.id), matron.col(rc.name)],
+                form: [matron.input(rc.id), matron.input(rc.name)],
+            }),
+            matron.model<RelDefParent>(.{
+                list: [matron.col(dp.id), matron.col(dp.tenant_id), matron.col(dp.label)],
+                form: [matron.input(dp.id), matron.input(dp.tenant_id), matron.input(dp.label)],
             }),
         ]
     }
@@ -498,7 +536,7 @@ test "given an uninterpretable foreign key, when delete is previewed and posted,
     provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         rel_create_common()?
         rel_seed_common()?
-        sql.exec_script("CREATE TABLE rel_broken (id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES rel_missing_parent(id) ON DELETE CASCADE)")?
+        sql.exec_script("CREATE TABLE rel_broken (id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES rel_parents(missing_parent_id) ON DELETE CASCADE)")?
         let preview = write_get("/~matron/rel_parents/delete?id=1")
         let html = write_body(preview)
         let csrf = extract_hidden(html, "csrf_token")
@@ -614,6 +652,160 @@ test "given overlapping cascades over the row limit, when preview renders, then 
         // Then
         assert preview.status == 200u16
         assert html.contains("Too many rows would be affected")
+        assert !html.contains("type=\"submit\">Delete</button>")
+    }
+}
+
+test "given an unrelated table with a broken foreign key, when delete preview renders, then the unrelated table does not block" {
+    // Given
+    provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        rel_create_common()?
+        rel_seed_common()?
+        sql.exec_script("CREATE TABLE rel_broken_unrelated (id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES rel_missing_parent(id) ON DELETE CASCADE)")?
+        // When
+        let preview = write_get("/~matron/rel_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/rel_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent_count: i64 = sql.scalar("SELECT COUNT(*) FROM rel_parents WHERE id = 1", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("type=\"submit\">Delete</button>")
+        assert res.status == 303u16
+        assert parent_count == 0i64
+    }
+}
+
+test "given a model with a generated column, when delete preview and post run, then the token matches" {
+    // Given
+    provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE rel_gen (id BIGINT PRIMARY KEY, name TEXT NOT NULL, upper_name TEXT GENERATED ALWAYS AS (upper(name)) STORED)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO rel_gen (id, name) VALUES (1, 'gen')")?
+        // When
+        let preview = write_get("/~matron/rel_gen/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/rel_gen/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM rel_gen", [])?
+        // Then
+        assert preview.status == 200u16
+        assert res.status == 303u16
+        assert count == 0i64
+    }
+}
+
+test "given a column whose case differs from the struct, when delete post runs, then the token matches" {
+    // Given
+    provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE rel_case (id BIGINT PRIMARY KEY, Name TEXT NOT NULL)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO rel_case (id, Name) VALUES (1, 'Case')")?
+        // When
+        let preview = write_get("/~matron/rel_case/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/rel_case/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM rel_case", [])?
+        // Then
+        assert preview.status == 200u16
+        assert res.status == 303u16
+        assert count == 0i64
+    }
+}
+
+test "given RESTRICT referencing a row also scheduled by cascade, when preview renders, then it blocks" {
+    // Given
+    provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE rel_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL)")?
+        sql.exec_script("CREATE TABLE rel_r_b (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES rel_parents(id) ON DELETE CASCADE)")?
+        sql.exec_script("CREATE TABLE rel_r_c (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES rel_parents(id) ON DELETE CASCADE, b_id BIGINT NOT NULL REFERENCES rel_r_b(id) ON DELETE RESTRICT)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO rel_parents (id, name, code) VALUES (1, 'One', 'P1')")?
+        sql.exec_script("INSERT INTO rel_r_b (id, parent_id) VALUES (1, 1)")?
+        sql.exec_script("INSERT INTO rel_r_c (id, parent_id, b_id) VALUES (1, 1, 1)")?
+        // When
+        let preview = write_get("/~matron/rel_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/rel_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent_count: i64 = sql.scalar("SELECT COUNT(*) FROM rel_parents WHERE id = 1", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("rel_r_c")
+        assert !html.contains("type=\"submit\">Delete</button>")
+        assert res.status == 409u16
+        assert parent_count == 1i64
+    }
+}
+
+test "given a set default pointing to a missing parent row, when delete is requested, then it is blocked" {
+    // Given
+    provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE rel_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL)")?
+        sql.exec_script("CREATE TABLE rel_def_bad (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL DEFAULT 0 REFERENCES rel_parents(id) ON DELETE SET DEFAULT)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO rel_parents (id, name, code) VALUES (1, 'One', 'P1')")?
+        sql.exec_script("INSERT INTO rel_def_bad (id, parent_id) VALUES (10, 1)")?
+        // When
+        let preview = write_get("/~matron/rel_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/rel_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent_count: i64 = sql.scalar("SELECT COUNT(*) FROM rel_parents WHERE id = 1", [])?
+        // Then
+        assert preview.status == 200u16
+        assert !html.contains("type=\"submit\">Delete</button>")
+        assert res.status == 409u16
+        assert parent_count == 1i64
+    }
+}
+
+test "given a composite set default that keeps one column and points to another parent, when delete runs, then it succeeds" {
+    // Given
+    provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE rel_def_parents (id BIGINT PRIMARY KEY, tenant_id TEXT NOT NULL, label TEXT NOT NULL, UNIQUE(tenant_id, id))")?
+        sql.exec_script("CREATE TABLE rel_def_children (id BIGINT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 't', parent_id BIGINT NOT NULL DEFAULT 2, FOREIGN KEY (tenant_id, parent_id) REFERENCES rel_def_parents(tenant_id, id) ON DELETE SET DEFAULT)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO rel_def_parents (id, tenant_id, label) VALUES (1, 't', 'One'), (2, 't', 'Two')")?
+        sql.exec_script("INSERT INTO rel_def_children (id, tenant_id, parent_id) VALUES (10, 't', 1)")?
+        // When
+        let preview = write_get("/~matron/rel_def_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/rel_def_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let tenant: str = sql.scalar("SELECT tenant_id FROM rel_def_children WHERE id = 10", [])?
+        let new_parent: i64 = sql.scalar("SELECT parent_id FROM rel_def_children WHERE id = 10", [])?
+        // Then
+        assert preview.status == 200u16
+        assert res.status == 303u16
+        assert tenant == "t"
+        assert new_parent == 2i64
+    }
+}
+
+test "given a hundred blocking rows, when preview renders, then it shows the blocking group instead of the limit" {
+    // Given
+    provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE rel_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL)")?
+        sql.exec_script("CREATE TABLE rel_many_block (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES rel_parents(id) ON DELETE NO ACTION)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO rel_parents (id, name, code) VALUES (1, 'One', 'P1')")?
+        sql.exec_script("INSERT INTO rel_many_block (id, parent_id) VALUES (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 1), (8, 1), (9, 1), (10, 1), (11, 1), (12, 1), (13, 1), (14, 1), (15, 1), (16, 1), (17, 1), (18, 1), (19, 1), (20, 1), (21, 1), (22, 1), (23, 1), (24, 1), (25, 1), (26, 1), (27, 1), (28, 1), (29, 1), (30, 1), (31, 1), (32, 1), (33, 1), (34, 1), (35, 1), (36, 1), (37, 1), (38, 1), (39, 1), (40, 1), (41, 1), (42, 1), (43, 1), (44, 1), (45, 1), (46, 1), (47, 1), (48, 1), (49, 1), (50, 1), (51, 1), (52, 1), (53, 1), (54, 1), (55, 1), (56, 1), (57, 1), (58, 1), (59, 1), (60, 1), (61, 1), (62, 1), (63, 1), (64, 1), (65, 1), (66, 1), (67, 1), (68, 1), (69, 1), (70, 1), (71, 1), (72, 1), (73, 1), (74, 1), (75, 1), (76, 1), (77, 1), (78, 1), (79, 1), (80, 1), (81, 1), (82, 1), (83, 1), (84, 1), (85, 1), (86, 1), (87, 1), (88, 1), (89, 1), (90, 1), (91, 1), (92, 1), (93, 1), (94, 1), (95, 1), (96, 1), (97, 1), (98, 1), (99, 1), (100, 1)")?
+        // When
+        let preview = write_get("/~matron/rel_parents/delete?id=1")
+        let html = write_body(preview)
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("Rows that block deletion")
+        assert html.contains("rel_many_block")
+        assert !html.contains("Too many rows would be affected")
         assert !html.contains("type=\"submit\">Delete</button>")
     }
 }

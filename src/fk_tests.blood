@@ -24,11 +24,20 @@ priv struct FkRequired {
     priv customer_id: i64,
 }
 
+@derive(sql.Table)
+@sql.Table(name: "fk_dangling")
+priv struct FkDangling {
+    priv id: i64,
+    priv title: str,
+    priv customer_id: Option<i64>,
+}
+
 priv layer FkSite: Site {
     fn models() -> Vec<Model> {
         let c = FkCustomer.c()
         let o = FkOrder.c()
         let r = FkRequired.c()
+        let d = FkDangling.c()
         [
             matron.model<FkOrder>(.{
                 list: [matron.col(o.id), matron.col(o.title), matron.col(o.customer_id)],
@@ -44,6 +53,14 @@ priv layer FkSite: Site {
                     matron.input(r.id),
                     matron.input(r.code),
                     matron.foreign_key(r.customer_id, c.id, c.name),
+                ],
+            }),
+            matron.model<FkDangling>(.{
+                list: [matron.col(d.id), matron.col(d.title), matron.col(d.customer_id)],
+                form: [
+                    matron.input(d.id),
+                    matron.input(d.title),
+                    matron.optional_foreign_key(d.customer_id, c.id, c.name),
                 ],
             }),
         ]
@@ -64,6 +81,13 @@ priv layer FkFailCustomersPolicy: Policy {
             fail AuthError { message: "target policy down" }
         }
         true
+    }
+}
+
+priv fn fk_text_pos(s: str, needle: str) -> u64 {
+    match (try std.text.find(s, needle)) {
+        .Ok(pos) => pos,
+        .Err(_) => 999999u64,
     }
 }
 
@@ -239,6 +263,7 @@ test "given many target rows, when a search is posted, then results appear and o
         assert form.status == 200u16
         assert body.contains("name=\"customer_id__matron_q\"")
         assert body.contains("name=\"customer_id__matron_search\"")
+        assert fk_text_pos(body, "matron-submit-proxy") < fk_text_pos(body, "customer_id__matron_search")
         assert !body.contains("Customer 07")
         assert searched.status == 200u16
         assert searched_body.contains("Customer 07")
@@ -321,6 +346,33 @@ test "given a stored empty text foreign key, when another field is saved, then t
         assert html.contains("Empty ID")
         assert saved.status == 303u16
         assert kept == 1i64
+        assert logs.len() == 1u64
+        assert logs[0].columns == "title"
+    }
+}
+
+test "given a stored foreign key whose target is missing, when another field is saved, then the stored key stays" {
+    // Given
+    provide { FkSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fk_customers (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fk_orders (id BIGINT PRIMARY KEY, title TEXT NOT NULL, customer_id BIGINT REFERENCES fk_customers(id))")?
+        sql.exec_script("CREATE TABLE fk_required (id BIGINT PRIMARY KEY, code TEXT NOT NULL, customer_id BIGINT NOT NULL REFERENCES fk_customers(id))")?
+        sql.exec_script("CREATE TABLE fk_dangling (id BIGINT PRIMARY KEY, title TEXT NOT NULL, customer_id BIGINT)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO fk_dangling (id, title, customer_id) VALUES (1, 'Before', 77)")?
+        let edit = write_get("/~matron/fk_dangling/edit?id=1")
+        let html = write_body(edit)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let saved = write_post_form("/~matron/fk_dangling/edit?id=1", "csrf_token=${csrf}&version=${version}&title=After&customer_id=77")
+        let kept: i64 = sql.scalar("SELECT customer_id FROM fk_dangling WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert edit.status == 200u16
+        assert html.contains("value=\"77\"")
+        assert saved.status == 303u16
+        assert kept == 77i64
         assert logs.len() == 1u64
         assert logs[0].columns == "title"
     }

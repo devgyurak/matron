@@ -66,6 +66,7 @@ priv fn foreign_key_field<K, D>(
     table: str,
     name: str,
     optional: bool,
+    key_type: InputType,
     target_key: sql.Col<K>,
     target_label: sql.Col<D>,
 ) -> FormField {
@@ -86,25 +87,27 @@ priv fn foreign_key_field<K, D>(
         label: .None,
         input: if optional { .OptStr } else { .Str },
         renderer: .None,
-        choice: .ForeignKey(ForeignKeySpec { optional, target_table, key_col, label_col }),
+        choice: .ForeignKey(ForeignKeySpec { optional, key_type, target_table, key_col, label_col }),
         invalid,
     }
 }
 
 /// Register a non-optional foreign key choice. The target key must have the same type.
-pub fn foreign_key<K, D>(
+pub fn foreign_key<K: FormInput, D>(
     c: sql.Col<K>,
     target_key: sql.Col<K>,
     target_label: sql.Col<D>,
 ) -> FormField {
-    foreign_key_field(sql_col_table(c), sql_col_name(c), false, target_key, target_label)
+    let key_type: InputType = K.input_type()
+    foreign_key_field(sql_col_table(c), sql_col_name(c), false, key_type, target_key, target_label)
 }
 
 /// Register a nullable foreign key choice. The target key is non-optional.
-pub fn optional_foreign_key<K, D>(
+pub fn optional_foreign_key<K: FormInput, D>(
     c: sql.Col<Option<K>>,
     target_key: sql.Col<K>,
     target_label: sql.Col<D>,
 ) -> FormField {
-    foreign_key_field(sql_col_table(c), sql_col_name(c), true, target_key, target_label)
+    let key_type: InputType = K.input_type()
+    foreign_key_field(sql_col_table(c), sql_col_name(c), true, key_type, target_key, target_label)
 }

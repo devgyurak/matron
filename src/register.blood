@@ -124,7 +124,12 @@ priv fn choice_field_error(f: FormField) -> Option<str> {
             }
             .None
         },
-        .ForeignKey(_) => .None,
+        .ForeignKey(spec) => {
+            if spec.target_table.len() == 0u64 || spec.key_col.len() == 0u64 || spec.label_col.len() == 0u64 {
+                return .Some("foreign key column `${f.name}` needs a target table, key column and display column")
+            }
+            .None
+        },
     }
 }
 

@@ -21,6 +21,7 @@ priv struct ImpactEvaluation {
 priv enum PreviewLoadOutcome {
     Ok(DeleteImpact, str),
     NotFound,
+    PolicyFailed,
     DbFailed,
 }
 
@@ -87,7 +88,7 @@ priv fn evaluate_impact(who: Principal, impact: DeleteImpact) -> ImpactEvaluatio
     if impact.unresolved || impact.limit_exceeded {
         return ImpactEvaluation {
             policy_failed: false,
-            policy_denied: false,
+            policy_denied: impact.policy_denied,
             unresolved: impact.unresolved,
             limit_exceeded: impact.limit_exceeded,
             has_blocking: impact.blocking.len() > 0u64,
@@ -97,7 +98,7 @@ priv fn evaluate_impact(who: Principal, impact: DeleteImpact) -> ImpactEvaluatio
     }
     let tables: Vec<str> = impact_collect_tables(impact.clone())
     let gates: Vec<TableGate> = []
-    let policy_denied: bool = false
+    let policy_denied: bool = impact.policy_denied
     for i in 0u64..tables.len() {
         let table: str = tables[i].clone()
         let read_allowed: bool = match gate_policy(who, Action.Read, table) {
@@ -239,13 +240,30 @@ priv fn delete_token_fallback(tx: sql.Tx, csrf_key: str, m: Model, move pk_val: 
     .Ok(hmac_sha256_hex(csrf_key, "matron-delete-v1|${base}|${fingerprint}"))
 }
 
+priv fn delete_token_for_impact(
+    tx: sql.Tx,
+    csrf_key: str,
+    m: Model,
+    impact: DeleteImpact,
+    move pk_val: DbValue,
+) -> Result<str, DbFailure> needs { sql.Db } {
+    let token: str = match delete_token_from_impact(tx, csrf_key, m.clone(), impact.clone()) {
+        .Ok(t) => t,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    if token.len() > 0u64 {
+        return .Ok(token)
+    }
+    delete_token_fallback(tx, csrf_key, m, pk_val, impact.fingerprint.clone())
+}
+
 /// Compute the delete preview inside one read-only transaction and sign its version token.
 priv fn load_delete_impact(
     who: Principal,
     m: Model,
     move pk_val: DbValue,
     csrf_key: str,
-) -> PreviewLoadOutcome needs { sql.Db } {
+) -> PreviewLoadOutcome needs { Policy, sql.Db } {
     let who_c: Principal = who.clone()
     let m_c: Model = m.clone()
     let pk_c: DbValue = pk_val
@@ -262,21 +280,14 @@ priv fn load_delete_impact(
         let impact_outcome: ImpactOutcome = compute_impact(tx, who_c.clone(), cat, m_c.meta.table.clone(), pk_name, pk_c.clone())
         match impact_outcome {
             .Ok(impact) => {
-                let mut_token: str = match delete_token_from_impact(tx, key_c.clone(), m_c.clone(), impact.clone()) {
+                let token: str = match delete_token_for_impact(tx, key_c.clone(), m_c.clone(), impact.clone(), pk_c.clone()) {
                     .Ok(t) => t,
                     .Err(_) => return .DbFailed,
-                }
-                let token: str = if mut_token.len() > 0u64 {
-                    mut_token
-                } else {
-                    match delete_token_fallback(tx, key_c.clone(), m_c.clone(), pk_c.clone(), impact.fingerprint.clone()) {
-                        .Ok(t) => t,
-                        .Err(_) => return .DbFailed,
-                    }
                 }
                 .Ok(impact, token)
             },
             .NotFound => .NotFound,
+            .PolicyFailed => .PolicyFailed,
             .DbFailed => .DbFailed,
         }
     })
@@ -340,6 +351,7 @@ priv fn delete_impact_run(
         let impact: DeleteImpact = match compute_impact(tx, who_c.clone(), cat, m_c.meta.table.clone(), pk_name.clone(), pk_c.clone()) {
             .Ok(i) => i,
             .NotFound => return .Ok(DeleteExecOutcome.NotFound),
+            .PolicyFailed => return .Ok(DeleteExecOutcome.PolicyFailed),
             .DbFailed => return .Err(DbFailure {}),
         }
         let eval: ImpactEvaluation = evaluate_impact(who_c.clone(), impact.clone())
@@ -418,6 +430,7 @@ priv fn delete_impact_run(
                 return .Err(DbFailure {})
             }
             let after: DbRow = rows[0].clone()
+            let mut_any_changed: bool = false
             for ci in 0u64..update.columns.len() {
                 let col: str = update.columns[ci].clone()
                 let col_idx: u64 = 0u64
@@ -437,9 +450,13 @@ priv fn delete_impact_run(
                     if !(new_value is DbValue.Null) {
                         return .Err(DbFailure {})
                     }
-                } else if db_values_equal(old_value, new_value) {
-                    return .Err(DbFailure {})
                 }
+                if update.null_columns.contains(col.clone()) || !db_values_equal(old_value, new_value) {
+                    mut_any_changed = true
+                }
+            }
+            if !mut_any_changed {
+                return .Err(DbFailure {})
             }
         }
         .Ok(DeleteExecOutcome.Deleted)

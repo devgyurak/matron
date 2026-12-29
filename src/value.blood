@@ -53,6 +53,7 @@ priv struct EnumChoiceSpec {
 /// Registered foreign-key choice configuration for one form column.
 priv struct ForeignKeySpec {
     priv optional: bool,
+    priv key_type: InputType,
     priv target_table: str,
     priv key_col: str,
     priv label_col: str,

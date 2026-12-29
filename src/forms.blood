@@ -630,9 +630,21 @@ priv fn render_enum_select(
     render_select(name, opts)
 }
 
+priv fn enum_selected_key(spec: EnumChoiceSpec, v: DbValue) -> str {
+    if v is DbValue.Null {
+        return ""
+    }
+    for i in 0u64..spec.items.len() {
+        if db_values_equal(spec.items[i].value.clone(), v) {
+            return spec.items[i].key.clone()
+        }
+    }
+    enum_stored_key(v)
+}
+
 priv fn render_enum_widget(name: str, spec: EnumChoiceSpec, v: DbValue) -> html.Html {
     let is_null: bool = v is DbValue.Null
-    let selected_key: str = enum_stored_key(v)
+    let selected_key: str = enum_selected_key(spec.clone(), v)
     let null_selected: bool = spec.optional && is_null
     render_enum_select(name, spec, selected_key, null_selected, true)
 }

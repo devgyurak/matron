@@ -211,7 +211,7 @@ priv fn validate_fk_value(
             DbValue.Null => return .Invalid,
             other => match relation_target_lookup_value(who, spec, other.clone()) {
                 .Found(_) => return .Value(other),
-                .NotFound => return .Invalid,
+                .NotFound => return .Value(other),
                 .Denied => return .Value(other),
                 .PolicyFailed => return .PolicyFailed,
                 .DbFailed => return .DbFailed,

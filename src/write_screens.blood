@@ -183,6 +183,7 @@ $error_html
 <form class="matron-form" method="post" action="$action_url">
 <input type="hidden" name="csrf_token" value="$csrf_token">
 $version_html
+<button type="submit" class="matron-submit-proxy" tabindex="-1">$submit_label</button>
 $controls
 <p><button type="submit">$submit_label</button> <a href="$cancel_url">Cancel</a></p>
 </form>
@@ -628,6 +629,7 @@ priv fn screen_delete_get(m: Model, req: http.Request, who: Principal) -> http.R
             render_delete_page(m, who, raw_id, version, csrf_token, impact, eval, 200u16)
         },
         .NotFound => gate_error_page(404u16, "Not found", "This row does not exist."),
+        .PolicyFailed => gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
         .DbFailed => gate_error_page(500u16, "Database error", "The row could not be read."),
     }
 }

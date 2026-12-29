@@ -190,9 +190,11 @@ non-optional. The child and target key column types must match; the target key a
 from the same table, which is checked at startup. Every target query asks `Policy.Read` on the
 target table by name (whether or not the target is a registered model). Denial renders no target
 names or rows and rejects a changed non-null key with `403`; an unchanged stored value and clearing
-a nullable key remain possible. Before writing, a non-null key is verified in the target table by
-matching `CAST(key AS TEXT)` and the stored typed key value is used; a missing key is `400` and the
-database stays unchanged.
+a nullable key remain possible. Before writing, a non-null key is parsed with the target key
+column's scalar type (stored at registration) and looked up with a typed parameter, so SQLite and
+PostgreSQL agree on numeric and float keys; the stored typed key value is used, a missing key is
+`400`, and the database stays unchanged. An unchanged stored key whose target row is missing is
+kept on unrelated edits, like an enum value outside its list.
 
 A target with at most `FK_DIRECT_LIMIT` (50) rows renders a direct select. More rows render a
 search input and submit button inside the same form; submitting it re-renders the form with the
@@ -206,11 +208,16 @@ live in `src/relations.blood` so phase 4 row scope has one place to add its cond
 ### Delete impact and execution
 
 The delete preview reads the actual catalog, not registration metadata. SQLite loads
-`sqlite_master`, `PRAGMA table_info` and `PRAGMA foreign_key_list`; PostgreSQL loads table columns,
-primary keys and `pg_constraint` foreign keys with `unnest(conkey, confkey) WITH ORDINALITY`,
-`confdeltype`/`confupdtype`/`confmatchtype`, `pg_attribute` and `pg_class`. Catalog identifiers are
-quoted as identifiers; request text is never used as a table name. The design check confirmed on
-SQLite 3.50 (through the pinned driver) and PostgreSQL 17 that both catalog shapes work; on SQLite
+`sqlite_master`, `PRAGMA table_xinfo` (including generated columns) and `PRAGMA foreign_key_list`;
+PostgreSQL loads table columns with default expressions, primary keys and `pg_constraint` foreign
+keys with `unnest(conkey, confkey) WITH ORDINALITY`, `confdeltype`/`confupdtype`/`confmatchtype`,
+`confdelsetcols` (column-list `SET NULL`/`SET DEFAULT`), `pg_attribute`, `pg_class` and namespace
+names. Constraints whose child or parent is outside the current schema are recorded as unresolved
+facts: a child outside the schema referencing a current parent blocks that parent's delete, while a
+current child referencing an external parent does not silently attach to a same-named local table.
+SQLite FK names are matched case-insensitively against the catalog. Catalog identifiers are quoted
+as identifiers; request text is never used as a table name. The design check confirmed on SQLite
+3.50 (through the pinned driver) and PostgreSQL 17 that both catalog shapes work; on SQLite
 `SELECT ... FROM pragma_foreign_key_list(...)` fails, so PRAGMA queries are used.
 
 Impact is computed as a closure from the deleted row over every foreign key where the current
@@ -219,19 +226,29 @@ columns restricted by the parent row's primary key, so each database's own colla
 rules decide which rows are related. The impact closure proceeds: `CASCADE` adds child rows to the delete set recursively, `SET NULL`/`SET
 DEFAULT` add rows to the update set, and `NO ACTION`/`RESTRICT` add blocking rows. Composite keys,
 multi-hop chains, cycles, self-references, non-primary unique targets and multiple foreign keys to
-the same table are followed; rows already scheduled for delete are not updated or blocked twice. Each per-FK read takes
-`DELETE_IMPACT_LIMIT + 1` rows, so overlapping foreign keys cannot hide enough new rows to pass
-the limit. A table without a primary key blocks only if the FK actually matches rows.
+the same table are followed; rows already scheduled for delete are not updated or blocked twice, except `RESTRICT` children,
+which remain blocking even when another path would delete them because database action order can
+reject the delete. Each per-FK read takes `DELETE_IMPACT_LIMIT + 1` rows, so overlapping foreign
+keys cannot hide enough new rows to pass the limit. A table without a primary key blocks only if
+the FK actually matches rows. An unresolvable foreign key blocks only when its parent or updated
+child can touch the current delete closure, so one unrelated unusual table does not block every
+delete in the app. Composite primary-key log and revision keys length-prefix each component so
+different key tuples cannot collide.
 Any catalog entry that cannot be interpreted (missing table or column, unknown action or match
 kind, an affected row in a table without a primary key) or an `ON UPDATE` action that would react
 to a `SET NULL`/`SET DEFAULT` column change blocks the delete instead of being ignored. A `SET
-NULL` on a non-nullable column and a `SET DEFAULT` on a non-nullable column without a default are
-blocking rows. At most `DELETE_IMPACT_LIMIT` (100) rows may be affected, counting the target row;
-more is refused with a reason and no partial preview or deletion. Each table group shows at most
+NULL` on a non-nullable column, a `SET DEFAULT` on a non-nullable column without a default, or a
+`SET DEFAULT` whose evaluated default tuple points at no remaining parent row are blocking rows.
+`SET NULL`/`SET DEFAULT` column lists restrict the changed columns to the listed columns. At most
+`DELETE_IMPACT_LIMIT` (100) deleted and updated rows may be affected, counting the target row;
+blocking rows do not count toward this limit and are still shown as blockers. More than the limit
+is refused with a reason and no partial preview or deletion. Each table group shows at most
 `DELETE_PREVIEW_ROWS` (20) rows, with a note when more exist.
 
-The preview separates rows that will be deleted, rows whose values will change and rows that block
-deletion. A registered model's rows are shown through its list columns when `Policy.Read` allows
+Before any related table rows are read, `Policy` is asked for the action that table needs
+(`Delete` for cascades, `Update` for value changes, `Read` for blockers and display); a denied or
+failing gate stops that read and fails closed. The preview separates rows that will be deleted,
+rows whose values will change and rows that block deletion. A registered model's rows are shown through its list columns when `Policy.Read` allows
 the table; an unregistered table shows only its name and row count; a table without `Read` shows
 only "There is related data you cannot view." and never its name or values. For every cascaded
 delete table `Policy.Delete` is asked by table name, and for every `SET NULL`/`SET DEFAULT` table
@@ -240,7 +257,9 @@ deletion and hides the denied table's rows; a strategy failure is `503`. A block
 the delete button, and a direct post is refused (`409`, or `403` for related policy denial).
 
 The delete form's signed version token, still 64 hex characters, binds the parent row version to a
-SHA-256 fingerprint of the whole preview: affected table names, row keys, every column value, and
+SHA-256 fingerprint of the whole preview. GET and POST use the same token helper, falling back to
+the model row query when the impact snapshot cannot map every model column (generated columns are
+loaded through `table_xinfo` and column names compare case-insensitively for SQLite): affected table names, row keys, every column value, and
 changed column lists. `GET` computes it in one read-only transaction. `POST` opens one write
 transaction, loads the catalog, locks every table reachable from the target through child foreign
 keys (`LOCK TABLE ... IN EXCLUSIVE MODE` in sorted order on PostgreSQL; SQLite's immediate write

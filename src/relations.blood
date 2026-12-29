@@ -66,9 +66,57 @@ priv fn relation_target_lookup_text(
         GateDecision.Failed => return .PolicyFailed,
         GateDecision.Allowed => {},
     }
-    match sql_fk_target_lookup_text(spec.target_table, spec.key_col, spec.label_col, raw_key) {
+    let key_val: DbValue = match parse_typed(spec.key_type, true, raw_key.clone()) {
+        .Ok(v) => v,
+        .Err(_) => return .NotFound,
+    }
+    match sql_fk_target_lookup_value(spec.target_table, spec.key_col, spec.label_col, key_val) {
         .Ok(.Some(row)) => .Found(row),
         .Ok(.None) => .NotFound,
+        .Err(_) => .DbFailed,
+    }
+}
+
+/// Related foreign-key child query with the table action policy checked before any row is read.
+priv enum FkRowsOutcome {
+    Rows(Vec<DbRow>),
+    Denied,
+    PolicyFailed,
+    DbFailed,
+}
+
+priv fn relation_fk_children(
+    who: Principal,
+    tx: sql.Tx,
+    action: Action,
+    child_table: str,
+    child_cols: [str],
+    parent_table: str,
+    parent_cols: [str],
+    child_key_cols: [str],
+    parent_key_cols: [str],
+    parent_key_vals: Vec<DbValue>,
+    order_cols: [str],
+    limit: u64,
+) -> FkRowsOutcome needs { Policy, sql.Db } {
+    match gate_policy(who, action, child_table) {
+        GateDecision.Denied => return .Denied,
+        GateDecision.Failed => return .PolicyFailed,
+        GateDecision.Allowed => {},
+    }
+    match sql_tx_select_fk_children(
+        tx,
+        child_table,
+        child_cols,
+        parent_table,
+        parent_cols,
+        child_key_cols,
+        parent_key_cols,
+        parent_key_vals,
+        order_cols,
+        limit,
+    ) {
+        .Ok(rows) => .Rows(rows),
         .Err(_) => .DbFailed,
     }
 }
@@ -86,7 +134,7 @@ priv enum FkAction {
 priv struct CatalogColumn {
     priv name: str,
     priv nullable: bool,
-    priv default_present: bool,
+    priv default_expr: Option<str>,
 }
 
 priv struct CatalogTable {
@@ -100,13 +148,20 @@ priv struct ForeignKey {
     priv parent_table: str,
     priv child_cols: Vec<str>,
     priv parent_cols: Vec<str>,
+    priv set_cols: Vec<str>,
     priv on_delete: FkAction,
+}
+
+priv struct UnresolvedFk {
+    priv child_table: str,
+    priv parent_table: str,
+    priv parent_in_catalog: bool,
 }
 
 priv struct Catalog {
     priv tables: Vec<CatalogTable>,
     priv fks: Vec<ForeignKey>,
-    priv unresolved: bool,
+    priv unresolved_fks: Vec<UnresolvedFk>,
 }
 
 priv struct PkPart {
@@ -172,18 +227,36 @@ priv fn parse_pg_action(s: str) -> Option<FkAction> {
     else { .None }
 }
 
-priv fn catalog_table_index(cat: Catalog, name: str) -> Option<u64> {
-    for i in 0u64..cat.tables.len() {
-        if cat.tables[i].name == name {
+priv fn catalog_name_eq(a: str, b: str) -> bool {
+    a == b || std.text.eq_ignore_ascii_case(a, b)
+}
+
+priv fn catalog_tables_find(tables: Vec<CatalogTable>, name: str) -> Option<u64> {
+    for i in 0u64..tables.len() {
+        if tables[i].name == name {
+            return .Some(i)
+        }
+    }
+    for i in 0u64..tables.len() {
+        if catalog_name_eq(tables[i].name, name) {
             return .Some(i)
         }
     }
     .None
 }
 
+priv fn catalog_table_index(cat: Catalog, name: str) -> Option<u64> {
+    catalog_tables_find(cat.tables, name)
+}
+
 priv fn catalog_column_index(table: CatalogTable, name: str) -> Option<u64> {
     for i in 0u64..table.columns.len() {
         if table.columns[i].name == name {
+            return .Some(i)
+        }
+    }
+    for i in 0u64..table.columns.len() {
+        if catalog_name_eq(table.columns[i].name, name) {
             return .Some(i)
         }
     }
@@ -216,44 +289,18 @@ priv fn catalog_sort_pairs(move pairs: Vec<FkPair>) -> Vec<FkPair> {
     pairs
 }
 
-priv fn catalog_valid_column_name(table: CatalogTable, name: str) -> bool {
-    catalog_column_index(table.clone(), name) is .Some { .. }
-}
-
-priv fn catalog_validate(tables: Vec<CatalogTable>, fks: Vec<ForeignKey>) -> bool {
-    for fi in 0u64..fks.len() {
-        let fk = fks[fi]
-        let ci = match catalog_table_index(Catalog { tables: tables.clone(), fks: [], unresolved: false }, fk.child_table) {
-            .Some(i) => i,
-            .None => return false,
-        }
-        let pi = match catalog_table_index(Catalog { tables: tables.clone(), fks: [], unresolved: false }, fk.parent_table) {
-            .Some(i) => i,
-            .None => return false,
-        }
-        if fk.child_cols.len() == 0u64 || fk.child_cols.len() != fk.parent_cols.len() {
-            return false
-        }
-        for k in 0u64..fk.child_cols.len() {
-            if !catalog_valid_column_name(tables[ci], fk.child_cols[k])
-                || !catalog_valid_column_name(tables[pi], fk.parent_cols[k]) {
-                return false
-            }
-            for j in 0u64..k {
-                if fk.child_cols[j] == fk.child_cols[k] || fk.parent_cols[j] == fk.parent_cols[k] {
-                    return false
-                }
-            }
-        }
-    }
-    true
-}
-
-priv fn catalog_add_column(move tables: Vec<CatalogTable>, table_name: str, col_name: str, nullable: bool, default_present: bool) -> Vec<CatalogTable> {
+priv fn catalog_add_column(
+    move tables: Vec<CatalogTable>,
+    table_name: str,
+    col_name: str,
+    nullable: bool,
+    default_expr: Option<str>,
+) -> Vec<CatalogTable> {
     let tables_out = tables
     for i in 0u64..tables_out.len() {
-        if tables_out[i].name == table_name {
-            tables_out[i].columns.push(CatalogColumn { name: col_name.clone(), nullable, default_present })
+        if catalog_name_eq(tables_out[i].name, table_name) {
+            tables_out[i].columns.push(CatalogColumn { name: col_name.clone(), nullable, default_expr: default_expr.clone() })
+            return tables_out
         }
     }
     tables_out
@@ -262,11 +309,104 @@ priv fn catalog_add_column(move tables: Vec<CatalogTable>, table_name: str, col_
 priv fn catalog_add_pk(move tables: Vec<CatalogTable>, table_name: str, col_name: str) -> Vec<CatalogTable> {
     let tables_out = tables
     for i in 0u64..tables_out.len() {
-        if tables_out[i].name == table_name {
+        if catalog_name_eq(tables_out[i].name, table_name) {
             tables_out[i].pk.push(col_name.clone())
+            return tables_out
         }
     }
     tables_out
+}
+
+priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey>) -> (Vec<ForeignKey>, Vec<UnresolvedFk>) {
+    let out: Vec<ForeignKey> = []
+    let bad: Vec<UnresolvedFk> = []
+    for fi in 0u64..raw_fks.len() {
+        let raw = raw_fks[fi].clone()
+        let child_idx: u64 = match catalog_tables_find(tables, raw.child_table.clone()) {
+            .Some(i) => i,
+            .None => {
+                bad.push(UnresolvedFk {
+                    child_table: raw.child_table.clone(),
+                    parent_table: raw.parent_table.clone(),
+                    parent_in_catalog: catalog_tables_find(tables, raw.parent_table.clone()) is .Some { .. },
+                })
+                continue
+            },
+        }
+        let parent_idx: u64 = match catalog_tables_find(tables, raw.parent_table.clone()) {
+            .Some(i) => i,
+            .None => {
+                bad.push(UnresolvedFk {
+                    child_table: tables[child_idx].name.clone(),
+                    parent_table: raw.parent_table.clone(),
+                    parent_in_catalog: false,
+                })
+                continue
+            },
+        }
+        let child_table: CatalogTable = tables[child_idx].clone()
+        let parent_table: CatalogTable = tables[parent_idx].clone()
+        if raw.child_cols.len() == 0u64 || raw.child_cols.len() != raw.parent_cols.len() {
+            bad.push(UnresolvedFk { child_table: child_table.name.clone(), parent_table: parent_table.name.clone(), parent_in_catalog: true })
+            continue
+        }
+        let child_cols: Vec<str> = []
+        let parent_cols: Vec<str> = []
+        let mut_invalid: bool = false
+        for k in 0u64..raw.child_cols.len() {
+            match catalog_column_index(child_table, raw.child_cols[k].clone()) {
+                .Some(ci) => child_cols.push(child_table.columns[ci].name.clone()),
+                .None => mut_invalid = true,
+            }
+            match catalog_column_index(parent_table, raw.parent_cols[k].clone()) {
+                .Some(pi) => parent_cols.push(parent_table.columns[pi].name.clone()),
+                .None => mut_invalid = true,
+            }
+            for j in 0u64..k {
+                if k < child_cols.len() && j < child_cols.len() && child_cols[j] == child_cols[k] {
+                    mut_invalid = true
+                }
+                if k < parent_cols.len() && j < parent_cols.len() && parent_cols[j] == parent_cols[k] {
+                    mut_invalid = true
+                }
+            }
+        }
+        let set_cols: Vec<str> = []
+        if raw.on_delete is .SetNull || raw.on_delete is .SetDefault {
+            let source: Vec<str> = if raw.set_cols.len() == 0u64 { child_cols.clone() } else { raw.set_cols.clone() }
+            for k in 0u64..source.len() {
+                match catalog_column_index(child_table, source[k].clone()) {
+                    .Some(ci) => {
+                        let name = child_table.columns[ci].name.clone()
+                        if !set_cols.contains(name.clone()) {
+                            set_cols.push(name)
+                        }
+                    },
+                    .None => mut_invalid = true,
+                }
+            }
+            if set_cols.len() == 0u64 {
+                mut_invalid = true
+            }
+        } else {
+            for k in 0u64..child_cols.len() {
+                set_cols.push(child_cols[k].clone())
+            }
+        }
+        if mut_invalid {
+            bad.push(UnresolvedFk { child_table: child_table.name.clone(), parent_table: parent_table.name.clone(), parent_in_catalog: true })
+            continue
+        }
+        out.push(ForeignKey {
+            child_table: child_table.name.clone(),
+            parent_table: parent_table.name.clone(),
+            child_cols,
+            parent_cols,
+            set_cols,
+            on_delete: raw.on_delete,
+        })
+    }
+    (out, bad)
 }
 
 /// Load tables, columns, primary keys and every foreign key from the active database catalog.
@@ -279,7 +419,12 @@ priv fn catalog_load(tx: sql.Tx) -> Result<Catalog, DbFailure> needs { sql.Db } 
     for i in 0u64..names.len() {
         tables.push(CatalogTable { name: names[i].clone(), columns: [], pk: [] })
     }
+    let unresolved_fks: Vec<UnresolvedFk> = []
     if sql_is_postgres() {
+        let current_schema: str = match sql_tx_current_schema(tx) {
+            .Ok(s) => s,
+            .Err(_) => return .Err(DbFailure {}),
+        }
         let cols = match sql_tx_pg_columns(tx) {
             .Ok(v) => v,
             .Err(_) => return .Err(DbFailure {}),
@@ -294,8 +439,16 @@ priv fn catalog_load(tx: sql.Tx) -> Result<Catalog, DbFailure> needs { sql.Db } 
                 .None => return .Err(DbFailure {}),
             }
             let nullable: bool = if 2u64 < cols[i].vals.len() { !db_true_value(cols[i].vals[2].clone()) } else { true }
-            let default_present: bool = if 3u64 < cols[i].vals.len() { db_true_value(cols[i].vals[3].clone()) } else { false }
-            tables = catalog_add_column(move tables, table_name.clone(), col_name.clone(), nullable, default_present)
+            let has_default: bool = if 3u64 < cols[i].vals.len() { db_true_value(cols[i].vals[3].clone()) } else { false }
+            let default_expr: Option<str> = if has_default {
+                match cols[i].vals[4].clone() {
+                    DbValue.Text(s) => .Some(s),
+                    _ => .Some("NULL"),
+                }
+            } else {
+                Option<str>.None
+            }
+            tables = catalog_add_column(move tables, table_name.clone(), col_name.clone(), nullable, default_expr)
         }
         let pks = match sql_tx_pg_pks(tx) {
             .Ok(v) => v,
@@ -310,15 +463,14 @@ priv fn catalog_load(tx: sql.Tx) -> Result<Catalog, DbFailure> needs { sql.Db } 
                 .Some(s) => s,
                 .None => return .Err(DbFailure {}),
             }
-            tables = catalog_add_pk(move tables, table_name.clone(), col_name)
+            tables = catalog_add_pk(move tables, table_name, col_name)
         }
         let fk_rows = match sql_tx_pg_fks(tx) {
             .Ok(v) => v,
             .Err(_) => return .Err(DbFailure {}),
         }
-        let fks: Vec<ForeignKey> = []
+        let raw_fks: Vec<ForeignKey> = []
         let i: u64 = 0u64
-        let unresolved: bool = false
         while i < fk_rows.len() {
             let child_table: str = match row_text(fk_rows[i].clone(), 0u64) {
                 .Some(s) => s,
@@ -328,63 +480,79 @@ priv fn catalog_load(tx: sql.Tx) -> Result<Catalog, DbFailure> needs { sql.Db } 
                 .Some(s) => s,
                 .None => return .Err(DbFailure {}),
             }
-            let del_text: str = match row_text(fk_rows[i].clone(), 2u64) {
-                .Some(s) => s,
-                .None => { unresolved = true; "" },
-            }
-            let upd_text: str = match row_text(fk_rows[i].clone(), 3u64) {
-                .Some(s) => s,
-                .None => { unresolved = true; "" },
-            }
-            let match_text: str = match row_text(fk_rows[i].clone(), 4u64) {
-                .Some(s) => s,
-                .None => { unresolved = true; "" },
-            }
+            let del_text: str = row_text(fk_rows[i].clone(), 2u64) ?? ""
+            let upd_text: str = row_text(fk_rows[i].clone(), 3u64) ?? ""
+            let match_text: str = row_text(fk_rows[i].clone(), 4u64) ?? ""
             let conname: str = match row_text(fk_rows[i].clone(), 7u64) {
                 .Some(s) => s,
                 .None => return .Err(DbFailure {}),
             }
+            let child_schema: str = row_text(fk_rows[i].clone(), 8u64) ?? ""
+            let parent_schema: str = row_text(fk_rows[i].clone(), 9u64) ?? ""
+            let child_current: bool = child_schema == current_schema
+            let parent_current: bool = parent_schema == current_schema
             let action: Option<FkAction> = parse_pg_action(del_text.clone())
-            if action is .None || parse_pg_action(upd_text.clone()) is .None || (match_text != "s" && match_text != "f") {
-                unresolved = true
+            let mut_invalid: bool = action is .None
+                || parse_pg_action(upd_text.clone()) is .None
+                || (match_text != "s" && match_text != "f")
+                || !child_current || !parent_current
+            if !child_current || !parent_current {
+                unresolved_fks.push(UnresolvedFk {
+                    child_table: child_table.clone(),
+                    parent_table: parent_table.clone(),
+                    parent_in_catalog: parent_current,
+                })
             }
             let on_delete: FkAction = action ?? FkAction.NoAction
             let child_cols: Vec<str> = []
             let parent_cols: Vec<str> = []
+            let set_cols: Vec<str> = []
             let j: u64 = i
             while j < fk_rows.len() {
+                let same_schema: bool = (row_text(fk_rows[j].clone(), 8u64) ?? "") == child_schema
                 let same_child: bool = (row_text(fk_rows[j].clone(), 0u64) ?? "") == child_table
                 let same_name: bool = (row_text(fk_rows[j].clone(), 7u64) ?? "") == conname
-                if !same_child || !same_name {
+                if !same_schema || !same_child || !same_name {
                     break
                 }
                 match row_text(fk_rows[j].clone(), 5u64) {
-                    .Some(s) => child_cols.push(s),
-                    .None => unresolved = true,
+                    .Some(s) => {
+                        child_cols.push(s.clone())
+                        let flag: bool = if 10u64 < fk_rows[j].vals.len() { db_true_value(fk_rows[j].vals[10].clone()) } else { true }
+                        if flag {
+                            set_cols.push(s)
+                        }
+                    },
+                    .None => mut_invalid = true,
                 }
                 match row_text(fk_rows[j].clone(), 6u64) {
                     .Some(s) => parent_cols.push(s),
-                    .None => unresolved = true,
+                    .None => mut_invalid = true,
                 }
                 j += 1u64
             }
-            fks.push(ForeignKey {
-                child_table: child_table.clone(),
-                parent_table: parent_table.clone(),
-                child_cols,
-                parent_cols,
-                on_delete,
-            })
-            i = j
-            if j == 0u64 {
-                break
+            if child_current && parent_current && !mut_invalid {
+                raw_fks.push(ForeignKey {
+                    child_table: child_table.clone(),
+                    parent_table: parent_table.clone(),
+                    child_cols,
+                    parent_cols,
+                    set_cols,
+                    on_delete,
+                })
+            } else if child_current && parent_current && mut_invalid {
+                unresolved_fks.push(UnresolvedFk { child_table: child_table.clone(), parent_table: parent_table.clone(), parent_in_catalog: true })
             }
+            i = j
+            if j == 0u64 { break }
         }
-        let valid: bool = !unresolved && catalog_validate(tables.clone(), fks.clone())
-        return .Ok(Catalog { tables, fks, unresolved: !valid })
+        let (fks, bad) = catalog_normalize_fks(tables.clone(), raw_fks)
+        for bi in 0u64..bad.len() {
+            unresolved_fks.push(bad[bi].clone())
+        }
+        return .Ok(Catalog { tables, fks, unresolved_fks })
     }
     // SQLite
-    let unresolved: bool = false
     for ti in 0u64..tables.len() {
         let table_name: str = tables[ti].name.clone()
         let info = match sql_tx_sqlite_table_info(tx, table_name.clone()) {
@@ -393,30 +561,36 @@ priv fn catalog_load(tx: sql.Tx) -> Result<Catalog, DbFailure> needs { sql.Db } 
         }
         let pk_parts: Vec<PkPart> = []
         for ri in 0u64..info.len() {
+            if 6u64 < info[ri].vals.len() && db_int_value(info[ri].vals[6].clone()) is .Some(1i64) {
+                continue
+            }
             let col_name: str = match row_text(info[ri].clone(), 1u64) {
                 .Some(s) => s,
                 .None => return .Err(DbFailure {}),
             }
             let notnull: bool = if 3u64 < info[ri].vals.len() { db_true_value(info[ri].vals[3].clone()) } else { false }
-            let default_present: bool = if 4u64 < info[ri].vals.len() {
-                match info[ri].vals[4] {
-                    DbValue.Null => false,
-                    _ => true,
+            let default_expr: Option<str> = if 4u64 < info[ri].vals.len() {
+                match info[ri].vals[4].clone() {
+                    DbValue.Null => Option<str>.None,
+                    DbValue.Text(s) => .Some(s),
+                    other => .Some(db_value_text(other) ?? ""),
                 }
-            } else { false }
+            } else {
+                Option<str>.None
+            }
             let pk_ord: i64 = if 5u64 < info[ri].vals.len() { db_int_value(info[ri].vals[5].clone()) ?? 0i64 } else { 0i64 }
             if pk_ord > 0i64 {
                 pk_parts.push(PkPart { ord: pk_ord, name: col_name.clone() })
             }
             let nullable: bool = !notnull && pk_ord == 0i64
-            tables = catalog_add_column(move tables, table_name, col_name, nullable, default_present)
+            tables = catalog_add_column(move tables, table_name, col_name, nullable, default_expr)
         }
         let pk_names: Vec<str> = catalog_sort_pk(move pk_parts)
         for pki in 0u64..pk_names.len() {
             tables = catalog_add_pk(move tables, table_name, pk_names[pki])
         }
     }
-    let fks: Vec<ForeignKey> = []
+    let raw_fks: Vec<ForeignKey> = []
     for ti in 0u64..tables.len() {
         let child_table: str = tables[ti].name.clone()
         let rows = match sql_tx_sqlite_fks(tx, child_table.clone()) {
@@ -427,18 +601,14 @@ priv fn catalog_load(tx: sql.Tx) -> Result<Catalog, DbFailure> needs { sql.Db } 
         while i < rows.len() {
             let id_val: DbValue = rows[i].vals[0].clone()
             let id_text: str = db_value_text(id_val.clone()) ?? ""
-            let parent_table: str = match row_text(rows[i].clone(), 2u64) {
-                .Some(s) => s,
-                .None => { unresolved = true; "" },
-            }
+            let parent_table: str = row_text(rows[i].clone(), 2u64) ?? ""
             let on_update_text: str = row_text(rows[i].clone(), 5u64) ?? ""
             let on_delete_text: str = row_text(rows[i].clone(), 6u64) ?? ""
             let match_text: str = row_text(rows[i].clone(), 7u64) ?? ""
             let action: Option<FkAction> = parse_sqlite_action(on_delete_text.clone())
-            if action is .None || parse_sqlite_action(on_update_text.clone()) is .None
-                || (match_text != "NONE" && match_text != "SIMPLE") {
-                unresolved = true
-            }
+            let mut_invalid: bool = action is .None
+                || parse_sqlite_action(on_update_text.clone()) is .None
+                || (match_text != "NONE" && match_text != "SIMPLE")
             let on_delete: FkAction = action ?? FkAction.NoAction
             let pairs: Vec<FkPair> = []
             let j: u64 = i
@@ -447,13 +617,10 @@ priv fn catalog_load(tx: sql.Tx) -> Result<Catalog, DbFailure> needs { sql.Db } 
                 if row_id != id_text {
                     break
                 }
-                let child_col: str = match row_text(rows[j].clone(), 3u64) {
-                    .Some(s) => s,
-                    .None => { unresolved = true; "" },
-                }
+                let child_col: str = row_text(rows[j].clone(), 3u64) ?? ""
                 let parent_col: Option<str> = row_text(rows[j].clone(), 4u64)
                 let seq: i64 = db_int_value(rows[j].vals[1].clone()) ?? 0i64
-                pairs.push(FkPair { seq, child: child_col.clone(), parent: parent_col })
+                pairs.push(FkPair { seq, child: child_col, parent: parent_col })
                 j += 1u64
             }
             let ordered: Vec<FkPair> = catalog_sort_pairs(move pairs)
@@ -466,37 +633,48 @@ priv fn catalog_load(tx: sql.Tx) -> Result<Catalog, DbFailure> needs { sql.Db } 
                     .None => parent_cols.push(""),
                 }
             }
-            fks.push(ForeignKey {
-                child_table: child_table.clone(),
-                parent_table: parent_table.clone(),
-                child_cols,
-                parent_cols,
-                on_delete,
-            })
-            i = j
-            if j == 0u64 {
-                break
-            }
-        }
-    }
-    // Resolve SQLite omitted target columns (None in PRAGMA) from the parent primary key by position.
-    for fi in 0u64..fks.len() {
-        let pi = match catalog_table_index(Catalog { tables: tables.clone(), fks: [], unresolved: false }, fks[fi].parent_table) {
-            .Some(i) => i,
-            .None => { unresolved = true; continue }
-        }
-        for ci in 0u64..fks[fi].parent_cols.len() {
-            if fks[fi].parent_cols[ci].len() == 0u64 {
-                if ci < tables[pi].pk.len() {
-                    fks[fi].parent_cols[ci] = tables[pi].pk[ci].clone()
-                } else {
-                    unresolved = true
+            // Fill omitted parent columns from the parent primary key by position.
+            let parent_idx: Option<u64> = catalog_tables_find(tables.clone(), parent_table.clone())
+            if parent_idx is .Some(pi) {
+                let parent_pk: Vec<str> = tables[pi].pk.clone()
+                for ci in 0u64..parent_cols.len() {
+                    if parent_cols[ci].len() == 0u64 {
+                        if ci < parent_pk.len() {
+                            parent_cols[ci] = parent_pk[ci].clone()
+                        } else {
+                            mut_invalid = true
+                        }
+                    }
                 }
+            } else {
+                mut_invalid = true
             }
+            if !mut_invalid {
+                let set_cols: Vec<str> = child_cols.clone()
+                raw_fks.push(ForeignKey {
+                    child_table: child_table.clone(),
+                    parent_table: parent_table.clone(),
+                    child_cols,
+                    parent_cols,
+                    set_cols,
+                    on_delete,
+                })
+            } else {
+                unresolved_fks.push(UnresolvedFk {
+                    child_table: child_table.clone(),
+                    parent_table: parent_table.clone(),
+                    parent_in_catalog: catalog_tables_find(tables.clone(), parent_table) is .Some { .. },
+                })
+            }
+            i = j
+            if j == 0u64 { break }
         }
     }
-    let valid: bool = !unresolved && catalog_validate(tables.clone(), fks.clone())
-    return .Ok(Catalog { tables, fks, unresolved: !valid })
+    let (fks, bad) = catalog_normalize_fks(tables.clone(), raw_fks)
+    for bi in 0u64..bad.len() {
+        unresolved_fks.push(bad[bi].clone())
+    }
+    return .Ok(Catalog { tables, fks, unresolved_fks })
 }
 
 /// Largest number of rows a delete may affect before Matron refuses it.
@@ -524,6 +702,14 @@ priv struct ImpactUpdateRow {
 
 priv struct ImpactBlockRow {
     priv row: ImpactRow,
+    priv strict: bool,
+}
+
+priv struct DefaultCheck {
+    priv parent_table: str,
+    priv parent_cols: Vec<str>,
+    priv default_exprs: Vec<Option<str>>,
+    priv child_row: ImpactRow,
 }
 
 priv struct DeleteImpact {
@@ -532,6 +718,7 @@ priv struct DeleteImpact {
     priv blocking: Vec<ImpactBlockRow>,
     priv unresolved: bool,
     priv limit_exceeded: bool,
+    priv policy_denied: bool,
     priv fingerprint: str,
     priv lock_tables: Vec<str>,
 }
@@ -539,6 +726,7 @@ priv struct DeleteImpact {
 priv enum ImpactOutcome {
     Ok(DeleteImpact),
     NotFound,
+    PolicyFailed,
     DbFailed,
 }
 
@@ -564,6 +752,9 @@ priv fn make_impact_row(table: CatalogTable, vals: Vec<DbValue>, is_root: bool) 
             key_text.push("|")
             key_fp.push("|")
         }
+        if table.pk.len() > 1u64 {
+            key_text.push("${text.len()}:")
+        }
         key_text.push(text.clone())
         key_fp.push(db_value_fingerprint(v.clone()))
         pk_vals.push(v)
@@ -583,6 +774,11 @@ priv fn make_impact_row(table: CatalogTable, vals: Vec<DbValue>, is_root: bool) 
 priv fn impact_row_by_col(row: ImpactRow, name: str) -> Option<DbValue> {
     for i in 0u64..row.cols.len() {
         if row.cols[i] == name {
+            return .Some(row.vals[i].clone())
+        }
+    }
+    for i in 0u64..row.cols.len() {
+        if catalog_name_eq(row.cols[i], name) {
             return .Some(row.vals[i].clone())
         }
     }
@@ -635,6 +831,14 @@ priv fn push_unique_str(mut list: Vec<str>, value: str) {
     list.push(value.clone())
 }
 
+priv fn update_columns_for(action: FkAction, move cols: Vec<str>) -> (Vec<str>, Vec<str>) {
+    if action is .SetNull {
+        (cols.clone(), cols)
+    } else {
+        (cols, [])
+    }
+}
+
 priv fn impact_updated_add(
     move list: Vec<ImpactUpdateRow>,
     row: ImpactRow,
@@ -663,7 +867,8 @@ priv fn impact_updated_add(
 }
 
 priv fn impact_total(deleted: Vec<ImpactRow>, updated: Vec<ImpactUpdateRow>, blocking: Vec<ImpactBlockRow>) -> u64 {
-    deleted.len() + updated.len() + blocking.len()
+    let _ = blocking
+    deleted.len() + updated.len()
 }
 
 priv fn impact_lock_tables(cat: Catalog, root_table: str) -> Vec<str> {
@@ -742,10 +947,25 @@ priv fn table_col_is_nullable(table: CatalogTable, name: str) -> bool {
     }
 }
 
-priv fn table_col_has_default(table: CatalogTable, name: str) -> bool {
-    match catalog_column_index(table.clone(), name) {
-        .Some(i) => table.columns[i].default_present,
-        .None => false,
+priv fn table_col_default_expr(table: CatalogTable, name: str) -> Option<Option<str>> {
+    match catalog_column_index(table, name) {
+        .Some(i) => .Some(table.columns[i].default_expr.clone()),
+        .None => .None,
+    }
+}
+
+priv fn impact_blocking_add(move list: Vec<ImpactBlockRow>, row: ImpactRow, strict: bool) -> Vec<ImpactBlockRow> {
+    match impact_blocking_index(list.clone(), row.table.clone(), row.key_fp.clone()) {
+        .Some(i) => {
+            if strict {
+                list[i].strict = true
+            }
+            list
+        },
+        .None => {
+            list.push(ImpactBlockRow { row: row.clone(), strict })
+            list
+        },
     }
 }
 
@@ -774,9 +994,34 @@ priv fn impact_unresolved(lock_tables: Vec<str>) -> DeleteImpact {
         blocking: [],
         unresolved: true,
         limit_exceeded: false,
+        policy_denied: false,
         fingerprint: "",
         lock_tables: lock_tables.clone(),
     }
+}
+
+priv fn impact_unresolved_touches(unresolved_fks: Vec<UnresolvedFk>, deleted: Vec<ImpactRow>, updated: Vec<ImpactUpdateRow>) -> bool {
+    for i in 0u64..unresolved_fks.len() {
+        let u: UnresolvedFk = unresolved_fks[i].clone()
+        if u.parent_in_catalog {
+            for di in 0u64..deleted.len() {
+                if catalog_name_eq(deleted[di].table, u.parent_table) {
+                    return true
+                }
+            }
+            for ui in 0u64..updated.len() {
+                if catalog_name_eq(updated[ui].row.table, u.parent_table) {
+                    return true
+                }
+            }
+        }
+        for ui in 0u64..updated.len() {
+            if catalog_name_eq(updated[ui].row.table, u.child_table) {
+                return true
+            }
+        }
+    }
+    false
 }
 
 /// Compute every row a delete would remove, update or be blocked by, using the database catalog.
@@ -787,12 +1032,8 @@ priv fn compute_impact(
     root_table: str,
     root_pk_col: str,
     move root_pk_val: DbValue,
-) -> ImpactOutcome needs { sql.Db } {
-    let _ = who
+) -> ImpactOutcome needs { Policy, sql.Db } {
     let lock_tables: Vec<str> = impact_lock_tables(cat.clone(), root_table.clone())
-    if cat.unresolved {
-        return .Ok(impact_unresolved(lock_tables))
-    }
     let root_meta: CatalogTable = match catalog_table_clone(cat.clone(), root_table.clone()) {
         .Some(t) => t,
         .None => return .Ok(impact_unresolved(lock_tables)),
@@ -816,8 +1057,10 @@ priv fn compute_impact(
     let deleted: Vec<ImpactRow> = [root_row]
     let updated: Vec<ImpactUpdateRow> = []
     let blocking: Vec<ImpactBlockRow> = []
+    let default_checks: Vec<DefaultCheck> = []
     let unresolved: bool = false
     let limit_exceeded: bool = false
+    let policy_denied: bool = false
     let idx: u64 = 0u64
     while idx < deleted.len() {
         if unresolved || limit_exceeded {
@@ -829,7 +1072,7 @@ priv fn compute_impact(
                 break
             }
             let fk: ForeignKey = cat.fks[fi].clone()
-            if fk.parent_table != parent_row.table {
+            if !catalog_name_eq(fk.parent_table, parent_row.table) {
                 continue
             }
             if fk_filters_for_parent(fk, parent_row) is .None {
@@ -848,8 +1091,15 @@ priv fn compute_impact(
             }
             let child_cols: Vec<str> = catalog_column_names(child_meta.clone())
             let child_pk: Vec<str> = child_meta.pk.clone()
-            let rows: Vec<DbRow> = match sql_tx_select_fk_children(
+            let action: Action = match fk.on_delete {
+                .Cascade => .Delete,
+                .SetNull | .SetDefault => .Update,
+                .NoAction | .Restrict => .Read,
+            }
+            let rows: Vec<DbRow> = match relation_fk_children(
+                who,
                 tx,
+                action,
                 fk.child_table.clone(),
                 child_cols,
                 parent_row.table,
@@ -860,8 +1110,13 @@ priv fn compute_impact(
                 child_pk,
                 DELETE_IMPACT_LIMIT + 1u64,
             ) {
-                .Ok(r) => r,
-                .Err(_) => return .DbFailed,
+                .Rows(r) => r,
+                .Denied => {
+                    policy_denied = true
+                    continue
+                },
+                .PolicyFailed => return .PolicyFailed,
+                .DbFailed => return .DbFailed,
             }
             if rows.len() > 0u64 && child_meta.pk.len() == 0u64 {
                 unresolved = true
@@ -897,24 +1152,30 @@ priv fn compute_impact(
                             continue
                         }
                         let invalid: bool = false
-                        for ci in 0u64..fk.child_cols.len() {
-                            let nullable: bool = table_col_is_nullable(child_meta, fk.child_cols[ci].clone())
+                        let default_exprs: Vec<Option<str>> = []
+                        for ci in 0u64..fk.set_cols.len() {
+                            let col_name: str = fk.set_cols[ci].clone()
+                            let nullable: bool = table_col_is_nullable(child_meta, col_name.clone())
                             if fk.on_delete is .SetNull && !nullable {
                                 invalid = true
                             }
-                            if fk.on_delete is .SetDefault && !nullable && !table_col_has_default(child_meta, fk.child_cols[ci].clone()) {
-                                invalid = true
+                            if fk.on_delete is .SetDefault {
+                                match table_col_default_expr(child_meta, col_name.clone()) {
+                                    .Some(expr) => {
+                                        if !nullable && expr is .None {
+                                            invalid = true
+                                        }
+                                        default_exprs.push(expr)
+                                    },
+                                    .None => invalid = true,
+                                }
                             }
                         }
+                        if fk.set_cols.len() == 0u64 {
+                            invalid = true
+                        }
                         if invalid {
-                            if impact_blocking_index(blocking.clone(), child_row.table.clone(), child_row.key_fp.clone()) is .None { .. } {
-                                let total_now: u64 = impact_total(deleted.clone(), updated.clone(), blocking.clone())
-                                if total_now + 1u64 > DELETE_IMPACT_LIMIT {
-                                    limit_exceeded = true
-                                    break
-                                }
-                                blocking.push(ImpactBlockRow { row: child_row })
-                            }
+                            blocking = impact_blocking_add(move blocking, child_row, true)
                         } else {
                             let exists: bool = impact_updated_index(updated.clone(), child_row.table.clone(), child_row.key_fp.clone()) is .Some { .. }
                             if !exists {
@@ -924,22 +1185,26 @@ priv fn compute_impact(
                                     break
                                 }
                             }
-                            let null_cols: Vec<str> = if fk.on_delete is .SetNull { fk.child_cols } else { [] }
-                            updated = impact_updated_add(move updated, child_row, fk.child_cols, null_cols)
+                            let (update_cols, null_cols) = update_columns_for(fk.on_delete, fk.set_cols.clone())
+                            if fk.on_delete is .SetDefault {
+                                default_checks.push(DefaultCheck {
+                                    parent_table: fk.parent_table.clone(),
+                                    parent_cols: fk.parent_cols.clone(),
+                                    default_exprs,
+                                    child_row: child_row.clone(),
+                                })
+                            }
+                            updated = impact_updated_add(move updated, child_row, update_cols, null_cols)
                         }
                     },
-                    .NoAction | .Restrict => {
+                    .Restrict => {
+                        blocking = impact_blocking_add(move blocking, child_row, true)
+                    },
+                    .NoAction => {
                         if already_deleted {
                             continue
                         }
-                        if impact_blocking_index(blocking.clone(), child_row.table.clone(), child_row.key_fp.clone()) is .None { .. } {
-                            let total_now: u64 = impact_total(deleted.clone(), updated.clone(), blocking.clone())
-                            if total_now + 1u64 > DELETE_IMPACT_LIMIT {
-                                limit_exceeded = true
-                                break
-                            }
-                            blocking.push(ImpactBlockRow { row: child_row })
-                        }
+                        blocking = impact_blocking_add(move blocking, child_row, false)
                     },
                 }
             }
@@ -949,11 +1214,98 @@ priv fn compute_impact(
     if !unresolved && !limit_exceeded && blocking.len() > 0u64 {
         let filtered: Vec<ImpactBlockRow> = []
         for bi in 0u64..blocking.len() {
-            if impact_deleted_index(deleted.clone(), blocking[bi].row.table.clone(), blocking[bi].row.key_fp.clone()) is .None {
+            if blocking[bi].strict || impact_deleted_index(deleted.clone(), blocking[bi].row.table.clone(), blocking[bi].row.key_fp.clone()) is .None {
                 filtered.push(blocking[bi].clone())
             }
         }
         blocking = filtered
+    }
+    if !unresolved && !limit_exceeded {
+        // Verify every SET DEFAULT resulting tuple still points at a remaining parent row.
+        for di in 0u64..default_checks.len() {
+            if unresolved {
+                break
+            }
+            let check: DefaultCheck = default_checks[di].clone()
+            if impact_deleted_index(deleted.clone(), check.child_row.table.clone(), check.child_row.key_fp.clone()) is .Some { .. } {
+                continue
+            }
+            match gate_policy(who, Action.Read, check.parent_table.clone()) {
+                GateDecision.Denied => {
+                    policy_denied = true
+                    continue
+                },
+                GateDecision.Failed => return .PolicyFailed,
+                GateDecision.Allowed => {},
+            }
+            let values: Vec<DbValue> = []
+            let mut_valid: bool = true
+            let has_null: bool = false
+            for ci in 0u64..check.default_exprs.len() {
+                let value: DbValue = match check.default_exprs[ci].clone() {
+                    .None => DbValue.Null,
+                    .Some(expr) => match sql_tx_eval_default(tx, expr) {
+                        .Ok(v) => v,
+                        .Err(_) => {
+                            mut_valid = false
+                            DbValue.Null
+                        },
+                    },
+                }
+                if value is DbValue.Null {
+                    has_null = true
+                }
+                values.push(value)
+            }
+            if !mut_valid {
+                blocking = impact_blocking_add(move blocking, check.child_row, true)
+                continue
+            }
+            if has_null {
+                continue
+            }
+            let parent_meta: CatalogTable = match catalog_table_clone(cat, check.parent_table.clone()) {
+                .Some(t) => t,
+                .None => {
+                    unresolved = true
+                    break
+                },
+            }
+            if parent_meta.columns.len() == 0u64 || parent_meta.pk.len() == 0u64 {
+                unresolved = true
+                break
+            }
+            let parent_cols: Vec<str> = catalog_column_names(parent_meta.clone())
+            let filters: Vec<(str, DbValue)> = []
+            if check.parent_cols.len() != values.len() {
+                unresolved = true
+                break
+            }
+            for ci in 0u64..check.parent_cols.len() {
+                filters.push((check.parent_cols[ci].clone(), values[ci].clone()))
+            }
+            let parent_rows: Vec<DbRow> = match sql_tx_select_where(tx, check.parent_table.clone(), parent_cols, filters, [], 2u64) {
+                .Ok(r) => r,
+                .Err(_) => return .DbFailed,
+            }
+            let mut_survives: bool = false
+            for ri in 0u64..parent_rows.len() {
+                match make_impact_row(parent_meta, parent_rows[ri].vals.clone(), false) {
+                    .Some(pr) => {
+                        if impact_deleted_index(deleted.clone(), pr.table.clone(), pr.key_fp.clone()) is .None {
+                            mut_survives = true
+                        }
+                    },
+                    .None => {
+                        unresolved = true
+                        break
+                    },
+                }
+            }
+            if !unresolved && !mut_survives {
+                blocking = impact_blocking_add(move blocking, check.child_row, true)
+            }
+        }
     }
     if !unresolved && !limit_exceeded {
         for ui in 0u64..updated.len() {
@@ -963,7 +1315,7 @@ priv fn compute_impact(
             let update_row: ImpactUpdateRow = updated[ui].clone()
             for fi in 0u64..cat.fks.len() {
                 let fk: ForeignKey = cat.fks[fi].clone()
-                if fk.parent_table != update_row.row.table {
+                if !catalog_name_eq(fk.parent_table, update_row.row.table) {
                     continue
                 }
                 let intersects: bool = false
@@ -994,8 +1346,10 @@ priv fn compute_impact(
                 } else {
                     [child_meta.columns[0].name.clone()]
                 }
-                let ref_rows: Vec<DbRow> = match sql_tx_select_fk_children(
+                let ref_rows: Vec<DbRow> = match relation_fk_children(
+                    who,
                     tx,
+                    .Update,
                     fk.child_table.clone(),
                     cols,
                     update_row.row.table,
@@ -1006,8 +1360,13 @@ priv fn compute_impact(
                     [],
                     1u64,
                 ) {
-                    .Ok(r) => r,
-                    .Err(_) => return .DbFailed,
+                    .Rows(r) => r,
+                    .Denied => {
+                        policy_denied = true
+                        break
+                    },
+                    .PolicyFailed => return .PolicyFailed,
+                    .DbFailed => return .DbFailed,
                 }
                 if ref_rows.len() > 0u64 {
                     unresolved = true
@@ -1015,6 +1374,9 @@ priv fn compute_impact(
                 }
             }
         }
+    }
+    if !unresolved && impact_unresolved_touches(cat.unresolved_fks.clone(), deleted.clone(), updated.clone()) {
+        unresolved = true
     }
     let fingerprint: str = if unresolved || limit_exceeded {
         ""
@@ -1027,6 +1389,7 @@ priv fn compute_impact(
         blocking,
         unresolved,
         limit_exceeded,
+        policy_denied,
         fingerprint,
         lock_tables,
     })

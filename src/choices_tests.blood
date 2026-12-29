@@ -209,3 +209,46 @@ test "given an optional enum with a stored empty string outside the list, when a
         assert logs[0].columns == "name"
     }
 }
+
+@derive(sql.Table)
+@sql.Table(name: "choice_flags")
+priv struct ChoiceFlag {
+    priv id: i64,
+    priv active: bool,
+}
+
+priv layer ChoiceBoolSite: Site {
+    fn models() -> Vec<Model> {
+        let f = ChoiceFlag.c()
+        [
+            matron.model<ChoiceFlag>(.{
+                list: [matron.col(f.id), matron.col(f.active)],
+                form: [
+                    matron.input(f.id),
+                    matron.choices(f.active, [
+                        matron.choice(true, "Yes"),
+                        matron.choice(false, "No"),
+                    ]),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+test "given a boolean enum stored as a SQLite integer, when the edit form renders, then the registered choice is selected" {
+    // Given
+    provide { ChoiceBoolSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE choice_flags (id BIGINT PRIMARY KEY, active BOOLEAN NOT NULL)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO choice_flags (id, active) VALUES (1, 1)")?
+        // When
+        let form = write_get("/~matron/choice_flags/edit?id=1")
+        let body = write_body(form)
+        // Then
+        assert form.status == 200u16
+        assert body.contains("value=\"true\" selected>Yes</option>")
+        assert !body.contains(">1</option>")
+    }
+}

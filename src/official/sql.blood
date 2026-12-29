@@ -1203,7 +1203,7 @@ priv fn sql_tx_catalog_tables(tx: sql.Tx) -> Result<Vec<str>, DbFailure> needs {
 /// SQLite PRAGMA table_info for a catalog table name (quoted as an identifier).
 priv fn sql_tx_sqlite_table_info(tx: sql.Tx, table: str) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
     let b = sql.begin(4u64, 120u64)
-    b.lit("PRAGMA table_info(")
+    b.lit("PRAGMA table_xinfo(")
     b.push_ident(table)
     b.lit(")")
     match tx_run_rows(tx, b.finish()) {
@@ -1227,7 +1227,7 @@ priv fn sql_tx_sqlite_fks(tx: sql.Tx, table: str) -> Result<Vec<DbRow>, DbFailur
 /// PostgreSQL foreign keys with ordered child/parent column pairs.
 priv fn sql_tx_pg_fks(tx: sql.Tx) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
     let b = sql.begin(8u64, 1200u64)
-    b.lit("SELECT child_rel.relname, parent_rel.relname, con.confdeltype::text, con.confupdtype::text, con.confmatchtype::text, ca.attname, pa.attname, con.conname FROM pg_constraint con JOIN pg_class child_rel ON child_rel.oid = con.conrelid JOIN pg_class parent_rel ON parent_rel.oid = con.confrelid JOIN pg_namespace n ON n.oid = child_rel.relnamespace JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS u(child_attnum, parent_attnum, ord) ON true JOIN pg_attribute ca ON ca.attrelid = con.conrelid AND ca.attnum = u.child_attnum JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.parent_attnum WHERE con.contype = 'f' AND n.nspname = current_schema() ORDER BY child_rel.relname, con.conname, u.ord")
+    b.lit("SELECT child_rel.relname, parent_rel.relname, con.confdeltype::text, con.confupdtype::text, con.confmatchtype::text, ca.attname, pa.attname, con.conname, cns.nspname, pns.nspname, CASE WHEN con.confdelsetcols IS NULL OR u.child_attnum = ANY(con.confdelsetcols) THEN 1 ELSE 0 END FROM pg_constraint con JOIN pg_class child_rel ON child_rel.oid = con.conrelid JOIN pg_class parent_rel ON parent_rel.oid = con.confrelid JOIN pg_namespace cns ON cns.oid = child_rel.relnamespace JOIN pg_namespace pns ON pns.oid = parent_rel.relnamespace JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS u(child_attnum, parent_attnum, ord) ON true JOIN pg_attribute ca ON ca.attrelid = con.conrelid AND ca.attnum = u.child_attnum JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.parent_attnum WHERE con.contype = 'f' AND (cns.nspname = current_schema() OR pns.nspname = current_schema()) ORDER BY cns.nspname, child_rel.relname, con.conname, u.ord")
     match tx_run_rows(tx, b.finish()) {
         .Ok(rows) => .Ok(rows),
         .Err(_) => .Err(DbFailure {}),
@@ -1237,7 +1237,7 @@ priv fn sql_tx_pg_fks(tx: sql.Tx) -> Result<Vec<DbRow>, DbFailure> needs { sql.D
 /// PostgreSQL columns with nullability and default presence.
 priv fn sql_tx_pg_columns(tx: sql.Tx) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
     let b = sql.begin(4u64, 700u64)
-    b.lit("SELECT c.relname, a.attname, CASE WHEN a.attnotnull THEN 1 ELSE 0 END, CASE WHEN ad.adnum IS NULL THEN 0 ELSE 1 END FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum WHERE c.relkind IN ('r','p') AND n.nspname = current_schema() AND a.attnum > 0 AND NOT a.attisdropped ORDER BY c.relname, a.attnum")
+    b.lit("SELECT c.relname, a.attname, CASE WHEN a.attnotnull THEN 1 ELSE 0 END, CASE WHEN ad.adnum IS NULL THEN 0 ELSE 1 END, COALESCE(pg_get_expr(ad.adbin, ad.adrelid), '') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum WHERE c.relkind IN ('r','p') AND n.nspname = current_schema() AND a.attnum > 0 AND NOT a.attisdropped ORDER BY c.relname, a.attnum")
     match tx_run_rows(tx, b.finish()) {
         .Ok(rows) => .Ok(rows),
         .Err(_) => .Err(DbFailure {}),
@@ -1252,6 +1252,45 @@ priv fn sql_tx_pg_pks(tx: sql.Tx) -> Result<Vec<DbRow>, DbFailure> needs { sql.D
         .Ok(rows) => .Ok(rows),
         .Err(_) => .Err(DbFailure {}),
     }
+}
+
+/// Current PostgreSQL schema name (empty string on SQLite).
+priv fn sql_tx_current_schema(tx: sql.Tx) -> Result<str, DbFailure> needs { sql.Db } {
+    if !sql_is_postgres() {
+        return .Ok("")
+    }
+    let b = sql.begin(2u64, 64u64)
+    b.lit("SELECT current_schema()")
+    let rows = match tx_run_rows(tx, b.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(DbFailure {})
+    }
+    match rows[0].vals[0].clone() {
+        DbValue.Text(s) => .Ok(s),
+        DbValue.Null => .Ok(""),
+        _ => .Err(DbFailure {}),
+    }
+}
+
+/// Evaluate a column default expression inside the transaction, used to predict SET DEFAULT.
+priv fn sql_tx_eval_default(tx: sql.Tx, expr: str) -> Result<DbValue, DbFailure> needs { sql.Db } {
+    if expr.len() == 0u64 {
+        return .Ok(DbValue.Null)
+    }
+    let b = sql.begin(4u64, 128u64)
+    b.lit("SELECT ")
+    b.lit(expr)
+    let rows = match tx_run_rows(tx, b.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(DbFailure {})
+    }
+    .Ok(rows[0].vals[0].clone())
 }
 
 /// Select child rows matching a foreign-key join to one parent row in a transaction. Using a join

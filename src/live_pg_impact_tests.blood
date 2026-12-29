@@ -48,6 +48,28 @@ priv struct LpConcParent {
     priv name: str,
 }
 
+@derive(sql.Table)
+@sql.Table(name: "lp_sc_parents")
+priv struct LpScParent {
+    priv id: i64,
+    priv a: i64,
+    priv b: i64,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_float_targets")
+priv struct LpFloatTarget {
+    priv id: f64,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_float_orders")
+priv struct LpFloatOrder {
+    priv id: i64,
+    priv target_key: f64,
+}
+
 priv layer LiveRelSite: Site {
     fn models() -> Vec<Model> {
         let p = LpRelParent.c()
@@ -56,6 +78,9 @@ priv layer LiveRelSite: Site {
         let ca = LpRelCycleA.c()
         let cp = LpRelCompParent.c()
         let cc = LpConcParent.c()
+        let scp = LpScParent.c()
+        let ft = LpFloatTarget.c()
+        let fo = LpFloatOrder.c()
         [
             matron.model<LpRelParent>(.{
                 list: [matron.col(p.id), matron.col(p.name)],
@@ -80,6 +105,18 @@ priv layer LiveRelSite: Site {
                 list: [matron.col(cc.id), matron.col(cc.name)],
                 form: [matron.input(cc.id), matron.input(cc.name)],
             }),
+            matron.model<LpScParent>(.{
+                list: [matron.col(scp.id), matron.col(scp.a), matron.col(scp.b)],
+                form: [matron.input(scp.id), matron.input(scp.a), matron.input(scp.b)],
+            }),
+            matron.model<LpFloatTarget>(.{
+                list: [matron.col(ft.id), matron.col(ft.label)],
+                form: [matron.input(ft.id), matron.input(ft.label)],
+            }),
+            matron.model<LpFloatOrder>(.{
+                list: [matron.col(fo.id), matron.col(fo.target_key)],
+                form: [matron.input(fo.id), matron.foreign_key(fo.target_key, ft.id, ft.label)],
+            }),
         ]
     }
     fn csrf_key() -> str { WRITE_KEY }
@@ -87,7 +124,7 @@ priv layer LiveRelSite: Site {
 }
 
 priv fn lp_drop_all() -> str {
-    "DROP TABLE IF EXISTS lp_rel_multihop, lp_rel_cascade, lp_rel_setnull, lp_rel_setdefault, lp_rel_restrict, lp_rel_noaction, lp_rel_code_child, lp_rel_multi, lp_rel_comp_children, lp_rel_comp_parents, lp_rel_nodes, lp_rel_cycle_a, lp_rel_cycle_b, lp_rel_parents, lp_conc_children, lp_conc_parents, matron_change_log, matron_row_versions, matron_admin_sessions, matron_admin_accounts, schema_migrations; DROP FUNCTION IF EXISTS lp_conc_sleep()"
+    "DROP TABLE IF EXISTS lp_rel_multihop, lp_rel_cascade, lp_rel_setnull, lp_rel_setdefault, lp_rel_restrict, lp_rel_noaction, lp_rel_code_child, lp_rel_multi, lp_rel_comp_children, lp_rel_comp_parents, lp_rel_nodes, lp_rel_cycle_a, lp_rel_cycle_b, lp_rel_parents, lp_conc_children, lp_conc_parents, lp_sc_children, lp_sc_parents, lp_float_orders, lp_float_targets, matron_change_log, matron_row_versions, matron_admin_sessions, matron_admin_accounts, schema_migrations; DROP FUNCTION IF EXISTS lp_conc_sleep()"
 }
 
 priv fn lp_wait_for_delete() -> () needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
@@ -282,6 +319,141 @@ test "given a PostgreSQL delete in progress, when another connection inserts a c
         assert insert_rejected
         assert parents == 0i64
         assert children == 0i64
+        sql.exec_script(lp_drop_all())?
+    }
+}
+
+@tag("live_pg")
+test "given a foreign key from another PostgreSQL schema, when delete previews, then it blocks" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_cross")?
+        lp_reset_schema(url.clone(), "matron_lp_other")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_cross"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_rel_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL); CREATE TABLE matron_lp_other.lp_cross_child (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES matron_lp_cross.lp_rel_parents(id) ON DELETE CASCADE)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_rel_parents (id, name, code) VALUES (1, 'One', 'P1'); INSERT INTO matron_lp_other.lp_cross_child (id, parent_id) VALUES (1, 1)")?
+        let preview = write_get("/~matron/lp_rel_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/lp_rel_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_rel_parents WHERE id = 1", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("related data could not be determined")
+        assert !html.contains("type=\"submit\">Delete</button>")
+        assert res.status == 409u16
+        assert parent_count == 1i64
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL column-list SET NULL, when delete runs, then only that column changes and is logged" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_sc")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_sc"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_sc_parents (id BIGINT PRIMARY KEY, a BIGINT NOT NULL, b BIGINT NOT NULL, UNIQUE(a, b)); CREATE TABLE lp_sc_children (id BIGINT PRIMARY KEY, a BIGINT NOT NULL, b BIGINT, FOREIGN KEY (a, b) REFERENCES lp_sc_parents(a, b) ON DELETE SET NULL (b))")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_sc_parents (id, a, b) VALUES (1, 10, 20); INSERT INTO lp_sc_children (id, a, b) VALUES (10, 10, 20)")?
+        let preview = write_get("/~matron/lp_sc_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/lp_sc_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let a: i64 = sql.scalar("SELECT a FROM lp_sc_children WHERE id = 10", [])?
+        let b: Option<i64> = sql.scalar_opt("SELECT b FROM lp_sc_children WHERE id = 10", [])?
+        let logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log WHERE table_name = 'lp_sc_children' AND action = 'update' AND row_key = '10' AND columns = 'b'", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("lp_sc_children")
+        assert html.contains("type=\"submit\">Delete</button>")
+        assert res.status == 303u16
+        assert a == 10i64
+        assert b is .None
+        assert logs == 1i64
+        sql.exec_script(lp_drop_all())?
+    }
+}
+
+@tag("live_pg")
+test "given a PostgreSQL float foreign key, when a form is saved, then typed verification accepts the key" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_f64")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_f64"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_float_targets (id DOUBLE PRECISION PRIMARY KEY, label TEXT NOT NULL); CREATE TABLE lp_float_orders (id BIGINT PRIMARY KEY, target_key DOUBLE PRECISION NOT NULL REFERENCES lp_float_targets(id))")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_float_targets (id, label) VALUES (1.0, 'One')")?
+        let form = write_get("/~matron/lp_float_orders/new")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let res = write_post_form("/~matron/lp_float_orders/new", "csrf_token=${csrf}&id=1&target_key=1.0")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_float_orders WHERE id = 1 AND target_key = 1.0", [])?
+        // Then
+        assert form.status == 200u16
+        assert html.contains("value=\"1.0\"")
+        assert html.contains("One")
+        assert res.status == 303u16
+        assert count == 1i64
         sql.exec_script(lp_drop_all())?
     }
 }
