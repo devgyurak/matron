@@ -123,7 +123,7 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   `matron.cell`. A field whose stored value cannot be decoded is rendered read-only and left out
   of the update instead of turning into `NULL` (including a stored `NULL` in a non-optional numeric
   column), and a missing non-boolean form field is invalid
-  (an `Option<bool>` default select has a `NULL` option; an omitted custom checkbox is `NULL`).
+  (an `Option<bool>` default select has a `NULL` option; an omitted custom checkbox on edit keeps stored `false`, changes stored `true` to `false`, and leaves `NULL` as `NULL`).
 - A failed validation re-renders the form with `400`, keeps the entered values (escaped) and
   marks the field. Missing required fields and unknown or duplicate form fields are rejected.
 - Row versions are HMAC fingerprints of all columns of the registered `sql.Table` struct plus a

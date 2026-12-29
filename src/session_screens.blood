@@ -110,12 +110,8 @@ priv fn session_access_allowed(who: Principal) -> bool needs { Site, Policy } fa
     false
 }
 
-priv fn login_invalid_response() -> http.Response needs { Site, std.sys.Random, std.sys.Clock } {
-    let fresh_nonce: str = match random_hex(32u64) {
-        .Some(n) => n,
-        .None => return gate_error_page(503u16, "Sign in unavailable", "A login nonce could not be created."),
-    }
-    login_response_with_nonce(401u16, "Invalid username or password.", fresh_nonce)
+priv fn login_invalid_response(nonce: str) -> http.Response needs { Site, std.sys.Clock } {
+    login_response_with_nonce(401u16, "Invalid username or password.", nonce)
 }
 
 priv fn screen_login_post(req: http.Request) -> http.Response needs { Site, Identity, Policy, std.sys.Random, std.sys.Clock } {
@@ -166,7 +162,7 @@ priv fn screen_login_post(req: http.Request) -> http.Response needs { Site, Iden
     }
     let grant: LoginGrant = match authenticated {
         .Some(g) => g,
-        .None => return login_invalid_response(),
+        .None => return login_invalid_response(nonce),
     }
     let allowed: bool = try {
         session_access_allowed(grant.principal)?
@@ -183,7 +179,7 @@ priv fn screen_login_post(req: http.Request) -> http.Response needs { Site, Iden
     }
     let ticket: SessionTicket = match opened {
         .Some(t) => t,
-        .None => return login_invalid_response(),
+        .None => return login_invalid_response(nonce),
     }
     let secure: bool = Site.session_cookie_secure()
     let res = http_see_other("/")

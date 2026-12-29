@@ -39,6 +39,19 @@ pub struct AccountError {
     pub message: str = "",
 }
 
+priv fn username_valid(username: str) -> bool {
+    if username.len() == 0u64 || username.len() > 128u64 {
+        return false
+    }
+    let bs: [u8] = username
+    for i in 0u64..bs.len() {
+        if bs[i] == 0u8 {
+            return false
+        }
+    }
+    true
+}
+
 priv fn password_hash_hex(password: str, salt_hex: str) -> Option<str> {
     let salt: Vec<u8> = match (try std.enc.hex_decode_vec(salt_hex)) {
         .Ok(s) => s,
@@ -62,7 +75,7 @@ priv fn password_hash_hex(password: str, salt_hex: str) -> Option<str> {
 /// Create one admin account for `Identity.Session`. Run it from app code or a command; there is
 /// no web signup page and no default account.
 pub fn create_admin_account(username: str, password: str) needs { sql.Db, std.sys.Random } fails { AccountError } {
-    if username.len() == 0u64 || username.len() > 128u64 || password.len() == 0u64 || password.len() > 1024u64 {
+    if !username_valid(username) || password.len() == 0u64 || password.len() > 1024u64 {
         fail AccountError { message: "invalid username or password length" }
     }
     let salt: str = match random_hex(16u64) {
@@ -86,7 +99,7 @@ pub fn create_admin_account(username: str, password: str) needs { sql.Db, std.sy
 /// failed-login counters are not cleared by a password change; they expire with the login window
 /// or a process restart.
 pub fn change_admin_password(username: str, password: str) needs { sql.Db, std.sys.Random } fails { AccountError } {
-    if username.len() == 0u64 || username.len() > 128u64 || password.len() == 0u64 || password.len() > 1024u64 {
+    if !username_valid(username) || password.len() == 0u64 || password.len() > 1024u64 {
         fail AccountError { message: "invalid username or password length" }
     }
     let salt: str = match random_hex(16u64) {
@@ -144,14 +157,7 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
     fn authenticate(username: str, password: str) -> Option<LoginGrant> fails { AuthError } {
         let map_key: str = sha256_hex(username)
         let now_mono: u64 = std.sys.Clock.now()
-        let username_bytes: [u8] = username
-        let mut_has_nul: bool = false
-        for i in 0u64..username_bytes.len() {
-            if username_bytes[i] == 0u8 {
-                mut_has_nul = true
-            }
-        }
-        if mut_has_nul || username.len() > 128u64 {
+        if !username_valid(username) {
             let _ = password_hash_hex(password, DUMMY_SALT)
             return .None
         }

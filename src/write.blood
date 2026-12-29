@@ -126,6 +126,15 @@ priv fn validate_form(
             errors.push((f.name.clone(), "Invalid value"))
             continue
         }
+        if f.input is .OptBool && !present && has_prev {
+            match prev[i].clone() {
+                DbValue.Null => values.push(DbValue.Null),
+                DbValue.Bool(b) => if b { values.push(DbValue.Bool(false)) } else { values.push(DbValue.Bool(false)) },
+                DbValue.Int(n) => if n != 0i64 { values.push(DbValue.Bool(false)) } else { values.push(DbValue.Int(0i64)) },
+                _ => values.push(DbValue.Null),
+            }
+            continue
+        }
         let unchanged: bool = if has_prev {
             form_raw_unchanged(f, prev[i].clone(), raw, marker)
         } else {

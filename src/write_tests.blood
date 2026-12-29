@@ -305,6 +305,35 @@ priv layer WriteF32DefaultSite: Site {
     fn login_url() -> str { "/login" }
 }
 
+@derive(sql.Table)
+@sql.Table(name: "write_flags")
+priv struct WriteFlag {
+    priv id: i64,
+    priv seen: Option<bool>,
+    priv name: str,
+}
+
+priv layer WriteFlagSite: Site {
+    fn models() -> Vec<Model> {
+        let f = WriteFlag.c()
+        [
+            matron.model<WriteFlag>(.{
+                list: [matron.col(f.id), matron.col(f.seen), matron.col(f.name)],
+                form: [
+                    matron.input(f.id),
+                    matron.widget(f.seen, { name, value => match value {
+                        .Some(true) => html"<input type=\"checkbox\" name=\"$name\" value=\"1\" checked>",
+                        _ => html"<input type=\"checkbox\" name=\"$name\" value=\"1\">",
+                    } }),
+                    matron.input(f.name),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
 priv fn write_setup() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL)")?
     sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
@@ -1674,5 +1703,27 @@ test "given a row revision table with missing columns, when routes compile, then
         }
         // Then
         assert refused
+    }
+}
+
+test "given a stored false in an Option bool with a custom checkbox, when only the name changes, then false stays false and is not logged" {
+    // Given
+    provide { WriteFlagSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_flags (id BIGINT PRIMARY KEY, seen BOOLEAN, name TEXT NOT NULL)")?
+        sql.exec("INSERT INTO write_flags (id, seen, name) VALUES (1, 0, 'Old')", [])?
+        let form = write_get("/~matron/write_flags/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_flags/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New")
+        let seen: Option<bool> = sql.scalar_opt("SELECT seen FROM write_flags WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert res.status == 303u16
+        assert seen == Option<bool>.Some(false)
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
     }
 }

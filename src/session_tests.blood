@@ -806,3 +806,39 @@ test "given two login pages in one browser, when either tab posts, then the nonc
         assert res.status == 303u16
     }
 }
+
+test "given two login tabs with one failed attempt, when the other tab submits correct credentials, then it still succeeds" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let first = session_get(LOGIN_PATH)
+        let nonce = session_set_cookie(first, "matron_login_csrf")
+        let token = session_hidden(session_body(first), "csrf_token")
+        let second = session_get_cookie(LOGIN_PATH, nonce)
+        let second_token = session_hidden(session_body(second), "csrf_token")
+        let failed = session_post(LOGIN_PATH, nonce, "csrf_token=${token}&username=alice&password=wrong")
+        // When
+        let ok = session_post(LOGIN_PATH, nonce, "csrf_token=${second_token}&username=alice&password=secret-pass")
+        // Then
+        assert failed.status == 401u16
+        assert ok.status == 303u16
+    }
+}
+
+test "given a username with a NUL byte, when an admin account is created, then it is refused" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(false)?
+        // When
+        let refused: bool = try {
+            create_admin_account("a\u{0000}b", "secret-pass")?
+            false
+        } catch {
+            AccountError { .. } => true,
+        }
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_accounts", [])?
+        // Then
+        assert refused
+        assert count == 0i64
+    }
+}
