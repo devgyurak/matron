@@ -166,7 +166,7 @@ test "given a failing log, when create fails, then the row is rolled back" {
         )
         let count: i64 = sql.scalar("SELECT COUNT(*) FROM log_items", [])?
         // Then
-        assert result is .Err(.Constraint)
+        assert result is .Err(.Database)
         assert count == 0i64
     }
 }
@@ -192,7 +192,7 @@ test "given a failing log, when update fails, then the old row remains" {
         )
         let name: str = sql.scalar("SELECT name FROM log_items WHERE id = 1", [])?
         // Then
-        assert result is .Err(.Constraint)
+        assert result is .Err(.Database)
         assert name == "Before"
     }
 }
@@ -208,7 +208,7 @@ test "given a failing log, when delete fails, then the row remains" {
         let result = sql_write_delete("log_items", ["id", "name", "note"], "id", DbValue.Int(1i64), LOG_VERSION_KEY, version, log_draft("delete"))
         let count: i64 = sql.scalar("SELECT COUNT(*) FROM log_items", [])?
         // Then
-        assert result is .Err(.Constraint)
+        assert result is .Err(.Database)
         assert count == 1i64
     }
 }

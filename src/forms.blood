@@ -410,12 +410,20 @@ priv fn decimal_normalize(raw: str) -> Option<str> {
 priv fn parse_f64_db(raw: str) -> Option<DbValue> {
     match FromDb.from_db<f64>(DbValue.Text(raw.clone())) {
         .Some(v) => {
-            if db_value_text(DbValue.Real(v)) is .Some(canonical) {
-                if decimal_normalize(raw) is .Some(a) && decimal_normalize(canonical) is .Some(b) {
-                    if a != b {
-                        return .None
-                    }
-                }
+            let a: str = match decimal_normalize(raw) {
+                .Some(text) => text,
+                .None => return .None,
+            }
+            let canonical: str = match db_value_text(DbValue.Real(v)) {
+                .Some(text) => text,
+                .None => return .None,
+            }
+            let b: str = match decimal_normalize(canonical) {
+                .Some(text) => text,
+                .None => return .None,
+            }
+            if a != b {
+                return .None
             }
             .Some(DbValue.Real(v))
         },
@@ -545,8 +553,8 @@ priv fn form_value_supported(kind: InputType, v: DbValue) -> bool {
     }
 }
 
-priv fn form_raw_unchanged(kind: InputType, move prev: DbValue, raw: str, empty_marker: bool) -> bool {
-    match kind {
+priv fn form_raw_unchanged(field: FormField, move prev: DbValue, raw: str, empty_marker: bool) -> bool {
+    match field.input {
         .Str => match prev {
             DbValue.Text(s) => normalize_newlines(raw) == normalize_newlines(s),
             _ => false,
@@ -560,28 +568,42 @@ priv fn form_raw_unchanged(kind: InputType, move prev: DbValue, raw: str, empty_
             _ => false,
         },
         .Bool | .OptBool => false,
-        .F32 | .OptF32 => match FromDb.from_db<f32>(prev.clone()) {
-            .Some(before) => match parse_f32_db(raw) {
-                .Some(DbValue.Real(after)) => before.to_f64() == after,
-                _ => false,
-            },
-            .None => false,
-        },
-        .F64 | .OptF64 => {
+        .F32 | .OptF32 => {
             let previous: str = db_value_text(prev.clone()) ?? ""
             if raw == previous {
                 true
-            } else {
-                match FromDb.from_db<f64>(prev.clone()) {
-                    .Some(before) => match parse_f64_db(raw) {
+            } else if field.renderer is .Some { .. } {
+                match FromDb.from_db<f32>(prev.clone()) {
+                    .Some(before) => match parse_f32_db(raw) {
                         .Some(DbValue.Real(after)) => {
-                            let rendered: str = db_value_text(DbValue.Real(before)) ?? ""
-                            before == after && (raw == rendered || raw == db_value_text(DbValue.Real(after)).unwrap_or(""))
+                            let rendered: str = db_value_text(DbValue.Real(before.to_f64())) ?? ""
+                            before.to_f64() == after && raw == rendered
                         },
                         _ => false,
                     },
                     .None => false,
                 }
+            } else {
+                false
+            }
+        },
+        .F64 | .OptF64 => {
+            let previous: str = db_value_text(prev.clone()) ?? ""
+            if raw == previous {
+                true
+            } else if field.renderer is .Some { .. } {
+                match FromDb.from_db<f64>(prev.clone()) {
+                    .Some(before) => match parse_f64_db(raw) {
+                        .Some(DbValue.Real(after)) => {
+                            let rendered: str = db_value_text(DbValue.Real(before)) ?? ""
+                            before == after && raw == rendered
+                        },
+                        _ => false,
+                    },
+                    .None => false,
+                }
+            } else {
+                false
             }
         },
         .I8 | .OptI8 => match FromDb.from_db<i8>(prev.clone()) {

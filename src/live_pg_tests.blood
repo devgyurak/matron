@@ -158,11 +158,11 @@ test "given PostgreSQL, when the change log write fails, then create update and 
         let deleted = sql_write_delete("live_pg_log_items", ["id", "name", "note"], "id", DbValue.Int(1i64), LIVE_PG_VERSION_KEY, delete_version, live_pg_log_draft("delete"))
         let count_after_delete: i64 = sql.scalar("SELECT COUNT(*) FROM live_pg_log_items", [])?
         // Then
-        assert created is .Err(.Constraint)
+        assert created is .Err(.Database)
         assert count_after_create == 0i64
-        assert updated is .Err(.Constraint)
+        assert updated is .Err(.Database)
         assert name_after_update == "Before"
-        assert deleted is .Err(.Constraint)
+        assert deleted is .Err(.Database)
         assert count_after_delete == 1i64
         sql.exec_script("DROP TABLE IF EXISTS live_pg_log_items; DROP TABLE IF EXISTS matron_change_log; DROP TABLE IF EXISTS matron_row_versions")?
     }

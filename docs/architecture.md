@@ -100,7 +100,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   table, be unique and avoid the reserved names `csrf_token` and `version`.
 - Matron routes live under `/~matron/...` so they do not collide with table names or row keys.
 - Every form post has the exact `application/x-www-form-urlencoded` media type (optional `;`
-  parameters allowed) and is capped at `MAX_FORM_BODY_BYTES` (64 KiB). Oversized bodies are
+  parameters allowed) and is capped at `Site.max_form_bytes()` (default `MAX_FORM_BODY_BYTES`,
+  64 KiB). Oversized bodies are
   `413`, wrong content types `415`, and malformed bodies including bad percent escapes or escapes
   that decode to invalid UTF-8 are `400`. Size and media type are checked, then the CSRF token is
   extracted and verified from the raw body, and only then are the remaining fields decoded.
@@ -121,8 +122,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   marks the field. Missing required fields and unknown or duplicate form fields are rejected.
 - Row versions are HMAC fingerprints of all columns of the registered `sql.Table` struct plus a
   per-row `matron_row_versions` counter, keyed by the CSRF key. Forms read the row and its
-  revision in one query, and create resolves the persisted key from the insert's `RETURNING`
-  value. The key text comes from the stored row read inside the transaction, not the request
+  revision in one read-only transaction without locking, and create resolves the persisted key
+  from the insert's `RETURNING` value. The key text comes from the stored row read inside the transaction, not the request
   spelling, so case-insensitive or collated keys log and version the stored key. Matron bumps that counter in the same transaction on every
   create, update and delete, so a stale delete form conflicts even when a row with the same key
   and values was recreated. Edit and delete forms send their version; a mismatched version
@@ -131,8 +132,9 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   screens require both their action and `Read` from `Policy`. An edit whose submitted text is
   identical to the rendered stored value, or parses to the same typed value a custom numeric
   widget was given and matches the rendered text, keeps the exact stored value, so unrelated
-  saves do not rewrite numeric, boolean or CRLF data or log that column. An `f64` input whose
-  decimal text differs from the canonical value of the parsed float is rejected instead of
+  saves do not rewrite numeric, boolean or CRLF data or log that column. For `f32`/`f64`, custom
+  widget unchanged checks require the submitted text to match the rendered float; an `f64` input
+  whose decimal text differs from the canonical value of the parsed float is rejected instead of
   silently rounding.
 - Successful create, update and delete return `303`. Unique and foreign-key violations are
   readable `400` responses on create/update; deleting a referenced row is `409`. Database
@@ -193,7 +195,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 ## Public app surface
 
 - `Site`: `models() -> Vec<Model>`, `theme() -> Theme`, `login_url() -> str`,
-  `csrf_key() -> str`, `session_cookie_secure() -> bool`; only the needed methods are overridden.
+  `csrf_key() -> str`, `session_cookie_secure() -> bool`, `max_form_bytes() -> u64`; only the
+  needed methods are overridden.
 - `Model`, `ModelOptions` (`list`, `search`, `form`, `page_size`), `Column`, `Align`, `col(c)`,
   `cell(c, f)`, `input(c)`, `widget(c, f)`, `FormField`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`.
 - Cell functions and widget functions support `bool`, `i8`..`i64`, `u8`..`u64`, `f32`, `f64`,

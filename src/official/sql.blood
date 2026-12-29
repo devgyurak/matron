@@ -251,14 +251,10 @@ priv fn sql_detail_row_revision(
     sel.push_ident(pk_col)
     sel.lit(" = ")
     sel.push_val(sql_param_of(pk_val.clone()))
-    if sql.Db.dialect() is sql.Dialect.Postgres {
-        sel.lit(" FOR UPDATE")
-    } else {
-        sel.lit(" LIMIT 2")
-    }
+    sel.lit(" LIMIT 2")
     let sel_q = sel.finish()
     let result: Result<Option<RevisionedRow>, DbFailure> = try {
-        let loaded: Option<RevisionedRow> = sql.tx_write(|mut tx: sql.Tx| -> Option<RevisionedRow> {
+        let loaded: Option<RevisionedRow> = sql.tx_with(sql.TxMode.Deferred, |mut tx: sql.Tx| -> Option<RevisionedRow> {
             let rows = tx_run_rows(tx, sel_q.clone())?
             if rows.len() == 0u64 {
                 return Option<RevisionedRow>.None
@@ -503,10 +499,20 @@ priv fn sql_write_create(
                 .Some(text) => text,
                 .None => fail WriteFailure.Database,
             }
-            let revision = tx_row_revision(tx, table, key)?
-            let _ = tx_bump_row_revision(tx, table, key, revision)?
+            let revision = match tx_row_revision(tx, table, key) {
+                .Ok(n) => n,
+                .Err(_) => fail WriteFailure.Database,
+            }
+            let _ = match tx_bump_row_revision(tx, table, key, revision) {
+                .Ok(n) => n,
+                .Err(_) => fail WriteFailure.Database,
+            }
             let log_q = build_log_insert(draft, key, log_columns)
-            let logged = sql.Tx.exec(tx, log_q)?
+            let logged = try {
+                sql.Tx.exec(tx, log_q)?
+            } catch {
+                _ => fail WriteFailure.Database,
+            }
             if logged != 1i64 {
                 fail WriteFailure.Database
             }
@@ -643,9 +649,16 @@ priv fn sql_write_update(
             if affected != 1i64 {
                 fail WriteFailure.Database
             }
-            let _ = tx_bump_row_revision(tx, table, stored_key, revision)?
+            let _ = match tx_bump_row_revision(tx, table, stored_key, revision) {
+                .Ok(n) => n,
+                .Err(_) => fail WriteFailure.Database,
+            }
             let log_q = build_log_insert(draft, stored_key, changed)
-            let logged = sql.Tx.exec(tx, log_q)?
+            let logged = try {
+                sql.Tx.exec(tx, log_q)?
+            } catch {
+                _ => fail WriteFailure.Database,
+            }
             if logged != 1i64 {
                 fail WriteFailure.Database
             }
@@ -742,9 +755,16 @@ priv fn sql_write_delete(
             if affected != 1i64 {
                 fail WriteFailure.Database
             }
-            let _ = tx_bump_row_revision(tx, table, stored_key, revision)?
+            let _ = match tx_bump_row_revision(tx, table, stored_key, revision) {
+                .Ok(n) => n,
+                .Err(_) => fail WriteFailure.Database,
+            }
             let log_q = build_log_insert(draft, stored_key, "")
-            let logged = sql.Tx.exec(tx, log_q)?
+            let logged = try {
+                sql.Tx.exec(tx, log_q)?
+            } catch {
+                _ => fail WriteFailure.Database,
+            }
             if logged != 1i64 {
                 fail WriteFailure.Database
             }

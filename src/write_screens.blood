@@ -157,11 +157,11 @@ priv fn csrf_checked_form(
     req: http.Request,
     who: Principal,
     csrf_key: str,
-) -> Result<Vec<(str, str)>, http.Response> needs { std.sys.Clock } {
+) -> Result<Vec<(str, str)>, http.Response> needs { Site, std.sys.Clock } {
     if !csrf_key_valid(csrf_key) {
         return .Err(gate_error_page(503u16, "Service unavailable", "CSRF protection is not configured."))
     }
-    let raw_result = http_read_form_raw(req, MAX_FORM_BODY_BYTES)
+    let raw_result = http_read_form_raw(req, Site.max_form_bytes())
     let raw: str = match raw_result {
         .Ok(t) => t,
         .Err(FormReadError.TooLarge) => return .Err(gate_error_page(413u16, "Payload too large", "The form body is too large.")),

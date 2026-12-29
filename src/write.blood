@@ -114,8 +114,16 @@ priv fn validate_form(
             false
         }
         names.push(f.name.clone())
+        let requires_present: bool = match f.input {
+            .Bool | .OptBool => false,
+            _ => true,
+        }
+        if requires_present && !present {
+            errors.push((f.name.clone(), "Invalid value"))
+            continue
+        }
         let unchanged: bool = if has_prev {
-            form_raw_unchanged(f.input, prev[i].clone(), raw, marker)
+            form_raw_unchanged(f, prev[i].clone(), raw, marker)
         } else {
             false
         }

@@ -86,7 +86,7 @@ priv fn screen_login_post(req: http.Request) -> http.Response needs { Site, Iden
     if !csrf_key_valid(key) {
         return gate_error_page(503u16, "Sign in unavailable", "CSRF protection is not configured.")
     }
-    let raw_result = http_read_form_raw(req, MAX_FORM_BODY_BYTES)
+    let raw_result = http_read_form_raw(req, Site.max_form_bytes())
     let raw: str = match raw_result {
         .Ok(t) => t,
         .Err(FormReadError.TooLarge) => return gate_error_page(413u16, "Payload too large", "The form body is too large."),
@@ -170,7 +170,7 @@ priv fn screen_logout_post(who: Principal, req: http.Request) -> http.Response n
     if !csrf_key_valid(key) {
         return gate_error_page(503u16, "Forbidden", "CSRF protection is not configured.")
     }
-    let raw_result = http_read_form_raw(req, MAX_FORM_BODY_BYTES)
+    let raw_result = http_read_form_raw(req, Site.max_form_bytes())
     let raw: str = match raw_result {
         .Ok(t) => t,
         .Err(FormReadError.TooLarge) => return gate_error_page(413u16, "Payload too large", "The form body is too large."),

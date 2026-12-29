@@ -86,6 +86,7 @@ pub service Site {
     fn login_url() -> str { "/login" }
     fn csrf_key() -> str { "" }
     fn session_cookie_secure() -> bool { true }
+    fn max_form_bytes() -> u64 { MAX_FORM_BODY_BYTES }
 }
 
 /// Extra HTML areas. Override only the functions you need in a wrapping layer.
