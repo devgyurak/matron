@@ -2,7 +2,7 @@
 Package {
     name: "matron"
     version: "0.0.0"
-    // `http` requires these host capabilities even though Matron only calls its pure types.
+    // Matron uses Clock/Random/Env and `http` requires these host capabilities too.
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
     deps: [

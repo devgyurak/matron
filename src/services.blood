@@ -51,6 +51,8 @@ pub service Identity {
 }
 
 /// What the principal may do. Every request calls this before the database or custom areas.
+/// `table` is `""` for site-level decisions: login and logout session checks, and the index when
+/// no models are registered.
 pub service Policy {
     fn allows(who: Principal, action: Action, table: str) -> bool fails { AuthError }
 }

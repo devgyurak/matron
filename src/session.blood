@@ -125,11 +125,6 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
             .Err(_) => fail AuthError { message: "session store unavailable" },
         }
         let exists: bool = account is .Some { .. }
-        if exists {
-            if !reserve_login_attempt(attempts, map_key, now_mono, MAX_LOGIN_TRACKED) {
-                return .None
-            }
-        }
         let label: str = match account {
             .Some(a) => a.label.clone(),
             .None => "",
@@ -141,6 +136,12 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
         let stored_hash: str = match account {
             .Some(a) => a.hash.clone(),
             .None => DUMMY_HASH,
+        }
+        if exists {
+            if !reserve_login_attempt(attempts, map_key, now_mono, MAX_LOGIN_TRACKED) {
+                let _ = password_hash_hex(password, salt)
+                return .None
+            }
         }
         let computed: str = match password_hash_hex(password, salt) {
             .Some(h) => h,

@@ -130,11 +130,16 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   insert must affect exactly one row, otherwise the transaction rolls back. Edit and delete
   screens require both their action and `Read` from `Policy`. An edit whose submitted text is
   identical to the rendered stored value, or parses to the same typed value a custom numeric
-  widget was given, keeps the exact stored value, so unrelated saves do not rewrite numeric,
-  boolean or CRLF data or log that column.
+  widget was given and matches the rendered text, keeps the exact stored value, so unrelated
+  saves do not rewrite numeric, boolean or CRLF data or log that column. An `f64` input whose
+  decimal text differs from the canonical value of the parsed float is rejected instead of
+  silently rounding.
 - Successful create, update and delete return `303`. Unique and foreign-key violations are
   readable `400` responses on create/update; deleting a referenced row is `409`. Database
   failures are `500` without SQL or row values in the page.
+- A database `ON DELETE CASCADE` can remove child rows without Matron checking `Policy` or
+  logging those child rows; Matron only controls the parent row it deletes. Showing what a delete
+  affects and handling cascades belongs to the phase 3 preview.
 - Each write inserts one `matron_change_log` row in the same transaction with timestamp,
   `Principal.id`, `Principal.label`, action, table, row key and the comma-separated changed column
   names. Values are never logged. A failed log insert rolls the change back on SQLite and
@@ -166,7 +171,10 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   made-up usernames never enter or fill the bounded map; attempts are reserved before hashing and
   limited per existing username to five inside a 15-minute window per process. Expired entries
   are purged; when the map is full of live entries, another existing username is refused until
-  entries expire instead of evicting a blocked account. Credential verification
+  entries expire instead of evicting a blocked account. Five failures for a known username can
+  lock that account out for the rest of the window, and missing usernames still run the dummy
+  Argon2id hash; per-client throttling and a concurrent-hash cap are phase 3+ work. Credential
+  verification
   (`Identity.authenticate`) returns a `LoginGrant` with the verified credential hash and is
   separate from session creation (`Identity.open_session`); after verification, login asks
   `Policy.allows(who, Read, "")` and creates no session when the policy denies (`403`) or fails
