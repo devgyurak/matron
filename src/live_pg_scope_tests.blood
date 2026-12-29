@@ -109,6 +109,18 @@ priv layer LpScopePolicy: Policy {
         }
         .None
     }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
 }
 
 priv fn lp_scope_reset_schema(url: str, schema: str) -> () needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {

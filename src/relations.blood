@@ -197,6 +197,7 @@ priv struct UnresolvedFk {
     priv child_table: str,
     priv parent_table: str,
     priv parent_in_catalog: bool,
+    priv on_update: Option<FkAction>,
 }
 
 priv struct Catalog {
@@ -411,6 +412,7 @@ priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey
                     child_table: raw.child_table.clone(),
                     parent_table: raw.parent_table.clone(),
                     parent_in_catalog: catalog_tables_find_mode(tables, raw.parent_table.clone(), case_insensitive) is .Some { .. },
+                    on_update: .Some(raw.on_update),
                 })
                 continue
             },
@@ -422,6 +424,7 @@ priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey
                     child_table: tables[child_idx].name.clone(),
                     parent_table: raw.parent_table.clone(),
                     parent_in_catalog: false,
+                    on_update: .Some(raw.on_update),
                 })
                 continue
             },
@@ -429,7 +432,7 @@ priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey
         let child_table: CatalogTable = tables[child_idx].clone()
         let parent_table: CatalogTable = tables[parent_idx].clone()
         if raw.child_cols.len() == 0u64 || raw.child_cols.len() != raw.parent_cols.len() {
-            bad.push(UnresolvedFk { child_table: child_table.name.clone(), parent_table: parent_table.name.clone(), parent_in_catalog: true })
+            bad.push(UnresolvedFk { child_table: child_table.name.clone(), parent_table: parent_table.name.clone(), parent_in_catalog: true, on_update: .Some(raw.on_update) })
             continue
         }
         let child_cols: Vec<str> = []
@@ -476,7 +479,7 @@ priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey
             }
         }
         if mut_invalid {
-            bad.push(UnresolvedFk { child_table: child_table.name.clone(), parent_table: parent_table.name.clone(), parent_in_catalog: true })
+            bad.push(UnresolvedFk { child_table: child_table.name.clone(), parent_table: parent_table.name.clone(), parent_in_catalog: true, on_update: .Some(raw.on_update) })
             continue
         }
         out.push(ForeignKey {
@@ -537,6 +540,7 @@ priv fn catalog_apply_registered_names(cat: Catalog, names: Vec<str>, case_insen
             child_table: registered_table_name(names, cat.unresolved_fks[i].child_table.clone(), case_insensitive),
             parent_table: registered_table_name(names, cat.unresolved_fks[i].parent_table.clone(), case_insensitive),
             parent_in_catalog: cat.unresolved_fks[i].parent_in_catalog,
+            on_update: cat.unresolved_fks[i].on_update,
         })
     }
     Catalog { tables: out_tables, fks: out_fks, unresolved_fks: out_bad }
@@ -612,7 +616,10 @@ priv fn fk_update_modifies_rows(cat: Catalog, table: str, cols: Vec<str>) -> boo
             catalog_name_eq(u.parent_table, table)
         }
         if same_table {
-            return true
+            match u.on_update {
+                .Some(.NoAction) | .Some(.Restrict) => {},
+                _ => return true,
+            }
         }
     }
     false
@@ -715,6 +722,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
                     child_table: child_table.clone(),
                     parent_table: parent_table.clone(),
                     parent_in_catalog: parent_current,
+                    on_update: upd_action,
                 })
             }
             let on_delete: FkAction = action ?? FkAction.NoAction
@@ -758,7 +766,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
                     full_match: match_text == "f",
                 })
             } else if child_current && parent_current && mut_invalid {
-                unresolved_fks.push(UnresolvedFk { child_table: child_table.clone(), parent_table: parent_table.clone(), parent_in_catalog: true })
+                unresolved_fks.push(UnresolvedFk { child_table: child_table.clone(), parent_table: parent_table.clone(), parent_in_catalog: true, on_update: upd_action })
             }
             i = j
             if j == 0u64 { break }
@@ -898,6 +906,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
                     child_table: child_table.clone(),
                     parent_table: parent_table.clone(),
                     parent_in_catalog: catalog_tables_find_mode(tables.clone(), parent_table, case_insensitive_names) is .Some { .. },
+                    on_update: upd_action,
                 })
             }
             i = j
@@ -1447,9 +1456,15 @@ priv fn compute_impact(
             if rows.len() > 0u64 && (fk.on_delete is .SetNull || fk.on_delete is .SetDefault)
                 && catalog_table_has_generated(child_meta.clone()) {
                 // Planned post-update values cannot recompute generated columns without evaluating
-                // their expressions; refuse to preview a delete whose scope could change.
-                unresolved = true
-                break
+                // their expressions; refuse only when the child update scope could be affected.
+                let child_update_scope: TableScope = match policy_scope_action(who, Action.Update, fk.child_table.clone()) {
+                    .Scoped(scope) => scope,
+                    .Failed => return .PolicyFailed,
+                };
+                if child_update_scope.condition is .Some {
+                    unresolved = true
+                    break
+                }
             }
             for ri in 0u64..rows.len() {
                 if unresolved || limit_exceeded {

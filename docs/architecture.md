@@ -155,7 +155,9 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   instead of silently rounding.
 - Successful create, update and delete return `303`. Unique and foreign-key violations are
   readable `400` responses on create/update; deleting a referenced row is `409`. Database
-  failures are `500` without SQL or row values in the page.
+  failures are `500` without SQL or row values in the page. Constraint failures stay readable
+  even when the conflicting row is outside the caller's row scope: the database constraint decides
+  and no row values are shown, but a client can infer that a conflicting row exists.
 - Delete impact is computed from the database catalog, checked against `Policy` for every
   affected table, logged row by row and verified in the same transaction as the delete. See
   [Relations, choices and delete impact](#relations-choices-and-delete-impact).
@@ -249,9 +251,11 @@ different key tuples cannot collide.
 Any catalog entry that cannot be interpreted (missing table or column, unknown action or match
 kind, an affected row in a table without a primary key) or an `ON UPDATE` action that would react
 to a `SET NULL`/`SET DEFAULT` column change blocks the delete instead of being ignored. A
-`SET NULL`/`SET DEFAULT` update to a child table with generated columns is left unresolved and
-blocks the preview because the planned row cannot recompute generated values without evaluating
-their expressions. A `SET
+`SET NULL`/`SET DEFAULT` update to a child table with generated columns is left unresolved when
+the child's Update scope has a condition, because the planned row cannot recompute generated
+values without evaluating their expressions; an unscoped update is unaffected. An unresolved
+foreign key with `ON UPDATE NO ACTION` or `RESTRICT` does not block parent edits; an unresolved
+modifying or unknown action still does. A `SET
 NULL` on a non-nullable column, a `SET DEFAULT` on a non-nullable column without a default, or a
 `SET DEFAULT` whose evaluated default tuple violates a non-nullable column, fails `MATCH FULL`, or
 points at no remaining parent row are blocking rows; a column-list `SET NULL` that would leave a
@@ -367,17 +371,20 @@ original generated values remain.
 misspelt or foreign table name string or misspelt column does not compile, and startup also checks
 that the column is the primary key, names are unique ASCII `[A-Za-z0-9_-]`, and the model has a key.
 The detail screen shows a link only when `Policy.allows_action(who, name, table)` allows it; unknown
-actions are `404` after policy, denied actions are `403`. The confirmation `GET` shows the row using
-the list columns, a CSRF token and row version. The `POST` checks CSRF before reading other fields,
-then runs one Matron transaction: schema/scope row lookup with `FOR UPDATE` on PostgreSQL, version
-check (`409` on change), `Actions.run` on the row key, revision bump, and change-log insert with
-action `action:<name>` and empty columns. `Actions` is a service whose default layer refuses; an
-app supplies a wrapping layer (`needs { sql.Db, matron.Actions }`, `..`) that receives
-`mut tx: sql.Tx` and performs its writes there. Any handler error rolls back the whole transaction
-and returns `400`; a failed log or database statement returns `500` and rolls back. Custom actions
-use the Read row scope and require both Read and `allows_action`; models with actions require the
-CSRF key and change-log/version tables at startup even without form columns. `Policy.Full` allows
-actions and `Policy.ReadOnly`/the default deny them.
+actions are `404` after policy, denied actions are `403`. The confirmation `GET` uses the common
+layout and page menu, shows the row using the list columns, a CSRF token and row version. The
+`POST` checks CSRF before reading other fields, then runs one Matron transaction: schema/scope row
+lookup with `FOR UPDATE` on PostgreSQL, version check (`409` on change), `Actions.run` on the row
+key, a post-handler check that the target row still exists and remains inside the Read scope,
+revision bump, and change-log insert with action `action:<name>` and empty columns. `Actions` is a
+service whose default layer refuses; an app supplies a wrapping layer
+(`needs { sql.Db, matron.Actions }`, `..`) that receives `mut tx: sql.Tx` and performs its writes
+there. Any handler error rolls back the whole transaction and returns `400`; a handler that deletes
+or rekeys its target row is rolled back with `400`; a handler that moves the row outside the Read
+scope is rolled back with `403`; a failed log or database statement returns `500` and rolls back.
+Custom actions use the Read row scope and require both Read and `allows_action`; models with
+actions require the CSRF key and change-log/version tables at startup even without form columns.
+`Policy.Full` allows actions and `Policy.ReadOnly`/the default deny them.
 
 ## Custom pages
 
@@ -385,12 +392,17 @@ actions and `Policy.ReadOnly`/the default deny them.
 `[A-Za-z0-9_-]` and are validated at startup. The route is GET-only at
 `/~matron/page/{page}/show`. `Policy.allows_page(who, page)` defaults to deny (Full allows,
 ReadOnly denies); denied direct requests are `403` before the page lookup, policy failure is `503`,
-and an allowed unknown page is `404`. `Pages.render(page, who, mut tx)` runs in a Matron read-only
-transaction and returns `html.Html`; the default layer has no content, and apps wrap it with a
-layer (`needs { sql.Db, matron.Pages }`, `..`) to query with `mut tx`. Matron wraps the returned
-fragment in `page_shell` with the theme, security headers and a menu containing only pages allowed
-for the principal; the menu also appears on list, detail, index, form and delete screens. Writes
-belong in custom actions, not pages.
+and an allowed unknown page is `404`. `Pages.render(page, who, mut tx: ReadOnlyTx)` runs in a Matron
+read-only transaction and returns `html.Html`; the default layer has no content, and apps wrap it
+with a layer (`needs { sql.Db, matron.Pages }`, `..`) to query with `tx`. `ReadOnlyTx` exposes only
+`query_as`, `query_one`, `query_opt`, `scalar` and `scalar_opt`, and each rejects SQL whose first
+keyword is not `SELECT` before execution. PostgreSQL also runs the transaction `READ ONLY`; the
+wrapper is what prevents writes through the supplied handle on SQLite, whose driver starts a
+`ReadOnly` transaction as `BEGIN DEFERRED`. An app that injects `sql.Db` directly remains
+responsible for not writing outside the supplied handle. Matron wraps the returned fragment in
+`page_shell` with the theme, security headers and a menu containing only pages allowed for the
+principal; the menu also appears on list, detail, index, form, delete and action confirmation
+screens. Writes belong in custom actions, not pages.
 
 ## Proxy authentication
 
@@ -402,11 +414,15 @@ HMAC-SHA256 (`HS256`) and Ed25519 (`EdDSA`) are supported because official verif
 only those; RS256 and ES256 tokens are rejected. Tokens are three base64url-no-padding segments;
 the signature covers the exact header and payload segments. Claims require `iss` equal to config,
 `aud` equal as a string or member of an array, `exp` and optional `nbf` within leeway, and non-empty
-`sub` (optional `name` becomes the label, otherwise `sub`). A missing header is no identity
-(`None`, redirect to login); a malformed, duplicated (checked on the raw request head because
-`http.Request.header` returns one value), wrong-key, wrong-alg, expired, not-yet-valid, wrong
-issuer or wrong audience token raises `AuthError` (`503`) and never echoes the token or key.
-Startup validates the configuration, including a 64-hex-character Ed25519 public key.
+`sub` (optional `name` becomes the label, otherwise `sub`). An optional `roles` claim is an array
+of non-empty strings of at most 128 bytes and becomes `Principal.roles`; a missing claim gives no
+roles and a wrongly typed claim rejects the token, so `Identity.ProxyHeader` works with
+`Policy.ByRole` without a wrapper. A missing header is no identity (`None`, redirect to login); a
+malformed, duplicated (checked on the raw request head because `http.Request.header` returns one
+value), wrong-key, wrong-alg, expired, not-yet-valid, wrong issuer, wrong audience or wrong roles
+token raises `AuthError` (`503`) and never echoes the token or key. Startup validates the
+configuration, including an HMAC key of at least 32 bytes and a 64-hex-character Ed25519 public
+key.
 
 ## Matron tables and session accounts
 
@@ -418,7 +434,8 @@ Startup validates the configuration, including a 64-hex-character Ed25519 public
   Missing required tables or columns fail app startup with a `http.RouteConflict.InvalidPattern`
   reason naming the table (and startup also verifies the `ON DELETE CASCADE ON UPDATE CASCADE`
   account foreign key on `matron_admin_roles`; PostgreSQL table lookup uses `to_regclass` through
-  the same `search_path` as role queries). Apps combining `Identity.Session` and `Policy.ByRole` also run the
+  the same `search_path` as role queries, while SQLite table lookup compares names
+  case-insensitively). Apps combining `Identity.Session` and `Policy.ByRole` also run the
   separate `matron.role_migrations(start_version)` for `matron_admin_roles`; apps also run
   `matron.role_fk_migration(version)` with a free version from their own sequence (new apps and
   upgrades): it rebuilds the table with a foreign key to `matron_admin_accounts(username)`
@@ -484,6 +501,8 @@ Startup validates the configuration, including a 64-hex-character Ed25519 public
   `ActionError`; `Policy.allows_action(who, action, table)` defaults to deny and `Policy.Full`
   allows it. `Page`, `page(name, label)`, `Pages` service/layer with `Pages.Default`;
   `Policy.allows_page(who, page)` defaults to deny and `Policy.Full` allows it.
+  `ReadOnlyTx` with `query_as`, `query_one`, `query_opt`, `scalar`, `scalar_opt` are the page
+  query surface.
 - `Model`, `ModelOptions` (`list`, `search`, `form`, `actions`, `page_size`), `Column`, `Align`, `col(c)`,
   `cell(c, f)`, `input(c)`, `widget(c, f)`, `FormField`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`.
 - `Choice<T>`, `choice(value, label)`, `choices(c, items)`, `optional_choices(c, items)`,
@@ -492,20 +511,24 @@ Startup validates the configuration, including a 64-hex-character Ed25519 public
 - Cell functions and widget functions support `bool`, `i8`..`i64`, `u8`..`u64`, `f32`, `f64`,
   `str`, and each of those wrapped in `Option<T>`. Unsupported column types use default
   rendering only and cannot be registered as form fields or widgets.
-- `Action` has `Read`, `Create`, `Update`, `Delete`. `Policy` has `allows`, default `scope` and
+- `Action` has `Read`, `Create`, `Update`, `Delete`. `Policy` requires `allows`, `scope`,
   action-specific `scope_for` (`None` allows every row / adds no condition), `validate` and
-  `roles_required` (both default off). `Policy.ReadOnly` allows `Read` only; `Policy.Full` allows
-  every action. `Policy.ByRole(rules)` takes typed rules built with `role_rule(role, column, actions)`
-  or `role_rule_scoped(role, column, actions, scope)`; missing or unknown roles allow nothing,
-  multiple roles union actions and the row scopes of rules granting the requested action, and the
-  table-wide scope, Read scope and action scope are combined by AND. Write routes require both
-  Read and the write action, so a write rule must include Read or be combined with a role that
-  grants Read. A wrapping `Policy` layer must end with `..` so `scope_for`, `validate` and
-  `roles_required` delegate to the wrapped policy; it can add another scope condition in `scope`
-  with `sql.and_all`. `Principal` carries
-  `roles: Vec<str> = []`. `Identity` has optional session operations with defaults that keep
-  phase 1 strategies working: `authenticate`, `open_session`, `logout`, `session_enabled`,
-  `required_tables`.
+  `roles_required`; `allows_action` and `allows_page` default to deny. `Policy.ReadOnly` allows
+  `Read` only; `Policy.Full` allows every action. A custom non-wrapping `Policy` implements all
+  required methods; a wrapping `Policy` layer (`needs { Policy }`) must end with `..` so the
+  required hooks delegate, and omitting a hook without forwarding fails compilation instead of
+  silently allowing all rows. `Policy.ByRole(rules)` takes typed rules built with
+  `role_rule(role, column, actions)` or `role_rule_scoped(role, column, actions, condition)` where
+  the condition comes from `role_eq`, `role_ne`, `role_lt`, `role_le`, `role_gt`, `role_ge`,
+  `role_like`, `role_is_null`, `role_is_not_null`, `role_all` and `role_any`; a condition whose
+  typed column belongs to another table is refused at startup. Missing or unknown roles allow
+  nothing, multiple roles union actions and the row scopes of rules granting the requested action,
+  and the table-wide scope, Read scope and action scope are combined by AND. Write routes require
+  both Read and the write action, so a write rule must include Read or be combined with a role that
+  grants Read. A wrapper can add another scope condition in `scope` with `sql.and_all`.
+  `Principal` carries `roles: Vec<str> = []`. `Identity` has optional session operations with
+  defaults that keep phase 1 strategies working: `authenticate`, `open_session`, `logout`,
+  `session_enabled`, `required_tables`, `validate`.
 - `Identity.Session`, `create_admin_account`, `change_admin_password`, `revoke_admin_sessions`,
   `assign_admin_role`, `revoke_admin_role`, `AccountError`,
   `LoginGrant { principal, credential }` and `SessionTicket { token, principal }` (public fields

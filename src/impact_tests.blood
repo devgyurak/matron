@@ -119,6 +119,22 @@ priv layer RelDenyDeletePolicy: Policy {
         }
         true
     }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
 }
 
 priv layer RelDenyUpdatePolicy: Policy {
@@ -127,6 +143,22 @@ priv layer RelDenyUpdatePolicy: Policy {
             return false
         }
         true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 }
 
@@ -137,6 +169,22 @@ priv layer RelDenyReadPolicy: Policy {
         }
         true
     }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
 }
 
 priv layer RelDenyItemsPolicy: Policy {
@@ -145,6 +193,22 @@ priv layer RelDenyItemsPolicy: Policy {
             return false
         }
         true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 }
 
@@ -155,6 +219,22 @@ priv layer RelDenyIndirectPolicy: Policy {
         }
         true
     }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
 }
 
 priv layer RelFailChildPolicy: Policy {
@@ -163,6 +243,22 @@ priv layer RelFailChildPolicy: Policy {
             fail AuthError { message: "related policy down" }
         }
         true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 }
 
@@ -865,6 +961,22 @@ priv layer RelUpperSite: Site {
 priv layer RelUpperPolicy: Policy {
     fn allows(_who: Principal, _action: Action, table: str) -> bool {
         table == "rel_upper_parents" || table == "rel_upper_children"
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 }
 

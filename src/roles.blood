@@ -9,6 +9,16 @@ pub struct RoleRule {
     priv table: str,
     priv actions: Vec<Action>,
     priv scope: Option<sql.Query>,
+    priv scope_table: Option<str>,
+}
+
+/// One typed row condition for a scoped role rule. Build conditions with `role_eq`,
+/// `role_ne`, `role_lt`, `role_le`, `role_gt`, `role_ge`, `role_in_list`, `role_like`,
+/// `role_is_null`, `role_is_not_null`, `role_all` or `role_any`; `role_rule_scoped` refuses a
+/// condition whose typed column belongs to another table at startup.
+pub struct RoleCondition {
+    priv table: str,
+    priv query: sql.Query,
 }
 
 /// Allow role actions on the table of `c` with no row restriction.
@@ -18,16 +28,93 @@ pub fn role_rule<T>(role: str, c: sql.Col<T>, move actions: Vec<Action>) -> Role
         table: sql_col_table(c),
         actions,
         scope: Option<sql.Query>.None,
+        scope_table: Option<str>.None,
     }
 }
 
-/// Allow role actions on the table of `c` limited to rows matching `scope`.
-pub fn role_rule_scoped<T>(role: str, c: sql.Col<T>, move actions: Vec<Action>, move scope: sql.Query) -> RoleRule {
+/// Build one typed role-scope equality condition.
+pub fn role_eq<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> RoleCondition {
+    RoleCondition { table: sql_col_table(c), query: sql_role_eq(c, x) }
+}
+
+/// Build one typed role-scope inequality condition.
+pub fn role_ne<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> RoleCondition {
+    RoleCondition { table: sql_col_table(c), query: sql_role_ne(c, x) }
+}
+
+/// Build one typed role-scope less-than condition.
+pub fn role_lt<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> RoleCondition {
+    RoleCondition { table: sql_col_table(c), query: sql_role_lt(c, x) }
+}
+
+/// Build one typed role-scope less-than-or-equal condition.
+pub fn role_le<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> RoleCondition {
+    RoleCondition { table: sql_col_table(c), query: sql_role_le(c, x) }
+}
+
+/// Build one typed role-scope greater-than condition.
+pub fn role_gt<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> RoleCondition {
+    RoleCondition { table: sql_col_table(c), query: sql_role_gt(c, x) }
+}
+
+/// Build one typed role-scope greater-than-or-equal condition.
+pub fn role_ge<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> RoleCondition {
+    RoleCondition { table: sql_col_table(c), query: sql_role_ge(c, x) }
+}
+
+/// Build one typed role-scope `LIKE` condition.
+pub fn role_like<T>(c: sql.Col<T>, pat: str) -> RoleCondition {
+    RoleCondition { table: sql_col_table(c), query: sql_role_like(c, pat) }
+}
+
+/// Build one typed role-scope `IS NULL` condition.
+pub fn role_is_null<T>(c: sql.Col<T>) -> RoleCondition {
+    RoleCondition { table: sql_col_table(c), query: sql_role_is_null(c) }
+}
+
+/// Build one typed role-scope `IS NOT NULL` condition.
+pub fn role_is_not_null<T>(c: sql.Col<T>) -> RoleCondition {
+    RoleCondition { table: sql_col_table(c), query: sql_role_is_not_null(c) }
+}
+
+/// Combine typed role-scope conditions with AND. Conditions from different tables are kept
+/// invalid so `Policy.ByRole` refuses the rule at startup.
+pub fn role_all(move conditions: Vec<RoleCondition>) -> RoleCondition {
+    let queries: Vec<sql.Query> = Vec.with_capacity<sql.Query>(conditions.len())
+    let table: str = if conditions.len() > 0u64 { conditions[0].table.clone() } else { "" }
+    let same: bool = conditions.len() > 0u64
+    for i in 0u64..conditions.len() {
+        if conditions[i].table != table {
+            same = false
+        }
+        queries.push(conditions[i].query.clone())
+    }
+    RoleCondition { table: if same { table } else { "" }, query: sql_role_and(queries) }
+}
+
+/// Combine typed role-scope conditions with OR. Conditions from different tables are kept
+/// invalid so `Policy.ByRole` refuses the rule at startup.
+pub fn role_any(move conditions: Vec<RoleCondition>) -> RoleCondition {
+    let queries: Vec<sql.Query> = Vec.with_capacity<sql.Query>(conditions.len())
+    let table: str = if conditions.len() > 0u64 { conditions[0].table.clone() } else { "" }
+    let same: bool = conditions.len() > 0u64
+    for i in 0u64..conditions.len() {
+        if conditions[i].table != table {
+            same = false
+        }
+        queries.push(conditions[i].query.clone())
+    }
+    RoleCondition { table: if same { table } else { "" }, query: sql_role_or(queries) }
+}
+
+/// Allow role actions on the table of `c` limited to rows matching `condition`.
+pub fn role_rule_scoped<T>(role: str, c: sql.Col<T>, move actions: Vec<Action>, move condition: RoleCondition) -> RoleRule {
     RoleRule {
         role: role.clone(),
         table: sql_col_table(c),
         actions,
-        scope: .Some(scope),
+        scope: .Some(condition.query),
+        scope_table: .Some(condition.table),
     }
 }
 
@@ -116,6 +203,14 @@ pub layer Policy.ByRole(move rules: Vec<RoleRule>): Policy {
             }
             if r.actions.len() == 0u64 {
                 return .Some("role rule for `${r.table}` must allow at least one action")
+            }
+            match r.scope_table.clone() {
+                .Some(scope_table) => if scope_table != r.table {
+                    return .Some("role rule for `${r.table}` has a scope column from table `${scope_table}`")
+                },
+                .None => if r.scope is .Some {
+                    return .Some("role rule for `${r.table}` has a scope without a table")
+                },
             }
             if r.scope is .Some {
                 let q = match r.scope.clone() {

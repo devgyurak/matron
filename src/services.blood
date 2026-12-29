@@ -65,18 +65,19 @@ pub service Identity {
 /// logout ask for `Read` on each registered model and allow when any model is readable.
 pub service Policy {
     fn allows(who: Principal, action: Action, table: str) -> bool fails { AuthError }
-    /// Optional row condition for every query on `table`. `None` allows all rows. A condition is a
-    /// typed SQL predicate such as `sql.eq(Order.c().branch, who.id)`; an empty or invalid query is
-    /// refused and the request fails with 503.
-    fn scope(who: Principal, table: str) -> Option<sql.Query> fails { AuthError } { Option<sql.Query>.None }
+    /// Row condition for every query on `table`. `None` allows all rows. A condition is a typed SQL
+    /// predicate such as `sql.eq(Order.c().branch, who.id)`; an empty or invalid query is refused
+    /// and the request fails with 503. Required so a wrapping Policy layer without `..` cannot
+    /// silently fall back to allowing every row.
+    fn scope(who: Principal, table: str) -> Option<sql.Query> fails { AuthError }
+    /// Additional per-action row condition, combined with `scope` by AND. `None` adds no
+    /// condition; a strategy that can deny an action at row level returns an always-false
+    /// condition. Required for the same reason as `scope`.
+    fn scope_for(who: Principal, action: Action, table: str) -> Option<sql.Query> fails { AuthError }
     /// Startup validation for strategy configuration; `Some` stops startup with that reason.
-    /// Additional per-action row condition, combined with `scope` by AND. `None` adds no condition;
-    /// a strategy that can deny an action at row level returns an always-false condition.
-    fn scope_for(who: Principal, action: Action, table: str) -> Option<sql.Query> fails { AuthError } { Option<sql.Query>.None }
-    /// Startup validation for strategy configuration; `Some` stops startup with that reason.
-    fn validate() -> Option<str> { Option<str>.None }
+    fn validate() -> Option<str>
     /// Whether this policy reads roles from the session role table.
-    fn roles_required() -> bool { false }
+    fn roles_required() -> bool
     /// Permission for one registered custom action on `table`; default denies.
     fn allows_action(who: Principal, action: str, table: str) -> bool fails { AuthError } { false }
     /// Permission for one registered custom page; default denies.
@@ -88,12 +89,44 @@ pub layer Policy.ReadOnly: Policy {
     fn allows(_who: Principal, action: Action, _table: str) -> bool {
         action is .Read
     }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
 }
 
 /// The built-in full policy: every authenticated principal may perform every action.
 pub layer Policy.Full: Policy {
     fn allows(_who: Principal, _action: Action, _table: str) -> bool {
         true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 
     fn allows_action(_who: Principal, _action: str, _table: str) -> bool {
@@ -115,9 +148,16 @@ pub service Actions {
 /// Default action handler refuses unregistered actions.
 pub layer Actions.Default: Actions {}
 
-/// Custom page renderers run inside a Matron read-only transaction.
+/// Read-only transaction handle passed to custom page renderers. Only SELECT query methods are
+/// exposed, and query methods reject statements whose first keyword is not SELECT.
+@derive(Copy, Eq, Show)
+pub struct ReadOnlyTx {
+    priv id: u64,
+}
+
+/// Custom page renderers run inside Matron's read-only transaction.
 pub service Pages {
-    fn render(page: str, who: Principal, mut tx: sql.Tx) -> html.Html {
+    fn render(page: str, who: Principal, mut tx: ReadOnlyTx) -> html.Html {
         let _ = page
         let _ = who
         let _ = tx

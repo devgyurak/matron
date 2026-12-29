@@ -87,6 +87,51 @@ priv fn sql_col_name<T>(c: sql.Col<T>) -> str {
     c.name()
 }
 
+/// Typed role-scope predicate builders. Calls to the official `sql` package stay in this file.
+priv fn sql_role_eq<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> sql.Query {
+    sql.eq(c, x)
+}
+
+priv fn sql_role_ne<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> sql.Query {
+    sql.ne(c, x)
+}
+
+priv fn sql_role_lt<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> sql.Query {
+    sql.lt(c, x)
+}
+
+priv fn sql_role_le<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> sql.Query {
+    sql.le(c, x)
+}
+
+priv fn sql_role_gt<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> sql.Query {
+    sql.gt(c, x)
+}
+
+priv fn sql_role_ge<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> sql.Query {
+    sql.ge(c, x)
+}
+
+priv fn sql_role_like<T>(c: sql.Col<T>, pat: str) -> sql.Query {
+    sql.like(c, pat)
+}
+
+priv fn sql_role_is_null<T>(c: sql.Col<T>) -> sql.Query {
+    sql.is_null(c)
+}
+
+priv fn sql_role_is_not_null<T>(c: sql.Col<T>) -> sql.Query {
+    sql.is_not_null(c)
+}
+
+priv fn sql_role_and(parts: Vec<sql.Query>) -> sql.Query {
+    sql.and_all(parts.view_of())
+}
+
+priv fn sql_role_or(parts: Vec<sql.Query>) -> sql.Query {
+    sql.or_all(parts.view_of())
+}
+
 priv fn row_pk_text(cols: [str], pk_col: str, row: DbRow) -> Option<str> {
     for i in 0u64..cols.len() {
         if cols[i] == pk_col && i < row.vals.len() {
@@ -534,6 +579,7 @@ priv fn sql_table_exists_checked(table: str) -> Result<bool, DbFailure> needs { 
     } else {
         b.lit("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ")
         b.push_val(sql.Val.Text(table.clone()))
+        b.lit(" COLLATE NOCASE")
     }
     let rows = run_rows(b.finish())?
     if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
@@ -2372,18 +2418,154 @@ priv struct ActionTxNotFound {}
 @derive(Eq, Show)
 priv struct ActionTxConflict {}
 @derive(Eq, Show)
+priv struct ActionTxForbidden {}
+@derive(Eq, Show)
 priv struct ActionTxRejected {
     priv message: str,
 }
 @derive(Eq, Show)
 priv struct ActionTxDbFail {}
 
-/// Render one custom page inside a read-only transaction.
+/// Whether rendered SQL begins with SELECT after whitespace and SQL comments. Custom pages only
+/// receive SELECT-capable methods on `ReadOnlyTx`, so accidental writes cannot commit through the
+/// supplied handle on SQLite (whose driver maps ReadOnly to BEGIN DEFERRED).
+priv fn sql_is_select_statement(statement: str) -> bool {
+    let bs: [u8] = statement
+    let n: u64 = bs.len()
+    let i: u64 = 0u64
+    let skip: bool = true
+    while i < n && skip {
+        let b: u8 = bs[i]
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            i += 1u64
+        } else if b == '-' && i + 1u64 < n && bs[i + 1u64] == '-' {
+            i += 2u64
+            while i < n && bs[i] != '\n' {
+                i += 1u64
+            }
+        } else if b == '/' && i + 1u64 < n && bs[i + 1u64] == '*' {
+            i += 2u64
+            let closed: bool = false
+            while i + 1u64 < n && !closed {
+                if bs[i] == '*' && bs[i + 1u64] == '/' {
+                    i += 2u64
+                    closed = true
+                } else {
+                    i += 1u64
+                }
+            }
+            if !closed {
+                return false
+            }
+        } else {
+            skip = false
+        }
+    }
+    if i + 6u64 > n {
+        return false
+    }
+    let s0: str = match (try std.bytes.to_str(bs[i..i + 6u64])) {
+        .Ok(text) => text,
+        .Err(_) => return false,
+    }
+    if !std.text.eq_ignore_ascii_case(s0, "SELECT") {
+        return false
+    }
+    if i + 6u64 == n {
+        return true
+    }
+    let next: u8 = bs[i + 6u64]
+    next == ' ' || next == '\t' || next == '\r' || next == '\n' || next == '('
+}
+
+priv fn sql_readonly_rows(tx: ReadOnlyTx, q: sql.Query) -> Result<sql.Rows, sql.Error> needs { sql.Db } {
+    let (statement, params) = match (try q.build(sql.Db.dialect())) {
+        .Ok(pair) => pair,
+        .Err(e) => return .Err(e),
+    }
+    if !sql_is_select_statement(statement.clone()) {
+        return .Err(sql.Error.Usage)
+    }
+    match (try sql.Db.run(sql.TxScope.In(tx.id), sql.BatchKind.Query, statement, params.view_of(), 0u64)) {
+        .Ok(.Rows { rows }) => .Ok(rows),
+        .Ok(.Exec { .. }) => .Err(sql.Error.Internal),
+        .Err(e) => .Err(e),
+    }
+}
+
+/// Run a SELECT query inside the page's read-only transaction and decode all rows.
+pub fn ReadOnlyTx.query_as<T: sql.Row>(tx: ReadOnlyTx, q: sql.Query) -> Vec<T> needs { sql.Db } fails { sql.Error } {
+    let rows = sql_readonly_rows(tx, q)?
+    let map: Vec<u32> = (try sql.resolve_columns(T.columns().view_of(), rows.columns.view_of()))?
+    let map_view: [u32] = map.view_of()
+    let out: Vec<T> = Vec.with_capacity<T>(rows.items.len())
+    for i in 0u64..rows.items.len() {
+        out.push((try T.from_indexed(rows.items[i].clone(), map_view))?)
+    }
+    out
+}
+
+/// Run a SELECT query inside the page's read-only transaction and decode one row.
+pub fn ReadOnlyTx.query_one<T: sql.Row>(tx: ReadOnlyTx, q: sql.Query) -> T needs { sql.Db } fails { sql.Error } {
+    let rows = sql_readonly_rows(tx, q)?
+    if rows.items.len() == 0u64 {
+        fail sql.Error.NotFound
+    }
+    if rows.items.len() > 1u64 {
+        fail sql.Error.Decode
+    }
+    let map: Vec<u32> = (try sql.resolve_columns(T.columns().view_of(), rows.columns.view_of()))?
+    (try T.from_indexed(rows.items[0u64].clone(), map.view_of()))?
+}
+
+/// Run a SELECT query inside the page's read-only transaction and decode zero or one row.
+pub fn ReadOnlyTx.query_opt<T: sql.Row>(tx: ReadOnlyTx, q: sql.Query) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    let rows = sql_readonly_rows(tx, q)?
+    if rows.items.len() == 0u64 {
+        return Option<T>.None
+    }
+    if rows.items.len() > 1u64 {
+        fail sql.Error.Decode
+    }
+    let map: Vec<u32> = (try sql.resolve_columns(T.columns().view_of(), rows.columns.view_of()))?
+    Option<T>.Some { value: (try T.from_indexed(rows.items[0u64].clone(), map.view_of()))? }
+}
+
+/// Run a SELECT query inside the page's read-only transaction and decode one scalar.
+pub fn ReadOnlyTx.scalar<T: sql.FromVal>(tx: ReadOnlyTx, q: sql.Query) -> T needs { sql.Db } fails { sql.Error } {
+    let rows = sql_readonly_rows(tx, q)?
+    if rows.items.len() == 0u64 {
+        fail sql.Error.NotFound
+    }
+    if rows.items.len() > 1u64 || rows.items[0u64].vals.len() != 1u64 {
+        fail sql.Error.Decode
+    }
+    (try sql.FromVal.from_val<T>(rows.items[0u64].vals[0u64].clone()))?
+}
+
+/// Run a SELECT query inside the page's read-only transaction and decode zero or one scalar.
+pub fn ReadOnlyTx.scalar_opt<T: sql.FromVal>(tx: ReadOnlyTx, q: sql.Query) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    let rows = sql_readonly_rows(tx, q)?
+    if rows.items.len() == 0u64 {
+        return Option<T>.None
+    }
+    if rows.items.len() > 1u64 || rows.items[0u64].vals.len() != 1u64 {
+        fail sql.Error.Decode
+    }
+    match rows.items[0u64].vals[0u64].clone() {
+        sql.Val.Null => Option<T>.None,
+        value => Option<T>.Some { value: (try sql.FromVal.from_val<T>(value))? },
+    }
+}
+
+/// Render one custom page inside a read-only transaction. The page receives `ReadOnlyTx`, whose
+/// SELECT-only query methods reject writes even on SQLite (where `TxMode.ReadOnly` is deferred).
 priv fn sql_page_render(page: str, who: Principal) -> Result<html.Html, DbFailure> needs { Pages, sql.Db } {
     let result: Result<html.Html, DbFailure> = try {
         let who_c: Principal = who.clone()
         let body: html.Html = sql.tx_with(sql.TxMode.ReadOnly, |mut tx: sql.Tx| -> html.Html {
-            Pages.render(page.clone(), who_c.clone(), mut tx)
+            let ro: ReadOnlyTx = ReadOnlyTx { id: tx.id() }
+            Pages.render(page.clone(), who_c.clone(), mut ro)
         })?
         .Ok(body)
     } catch {
@@ -2406,6 +2588,7 @@ priv fn sql_action_transaction(
     now_ns: i64,
 ) -> ActionExecOutcome needs { Actions, sql.Db } {
     let .Some(pk_name) = m.meta.pk else { return .DbFailed }
+    let pk_check: DbValue = pk_val.clone()
     let all_cols: Vec<str> = model_columns_csv(m.clone())
     let sel = sql.begin(10u64 + all_cols.len() * 2u64, 280u64)
     sel.lit("SELECT ")
@@ -2432,6 +2615,8 @@ priv fn sql_action_transaction(
     let action_c: str = action_name.clone()
     let version_c: str = submitted_version.clone()
     let key_c: str = csrf_key.clone()
+    let pk_name_c: str = pk_name.clone()
+    let scope_c: TableScope = scope.clone()
     let result: ActionExecOutcome = try {
         let out: ActionExecOutcome = sql.tx_write(|mut tx: sql.Tx| -> ActionExecOutcome {
             let rows = tx_run_rows(tx, sel_q.clone())?
@@ -2464,6 +2649,31 @@ priv fn sql_action_transaction(
                 .Ok(_) => {},
                 .Err(err) => fail ActionTxRejected { message: err.message.clone() },
             }
+            let exists_q = sql.begin(8u64, 192u64)
+            exists_q.lit("SELECT 1 FROM ")
+            exists_q.push_ident(table.clone())
+            exists_q.lit(" WHERE ")
+            exists_q.push_ident(pk_name_c.clone())
+            exists_q.lit(" = ")
+            exists_q.push_val(sql_param_of(pk_check.clone()))
+            exists_q.lit(" LIMIT 1")
+            let exists_rows = tx_run_rows(tx, exists_q.finish())?
+            if exists_rows.len() != 1u64 {
+                fail ActionTxRejected { message: "action handler must keep its target row" }
+            }
+            let scoped_q = sql.begin(8u64, 192u64)
+            scoped_q.lit("SELECT 1 FROM ")
+            scoped_q.push_ident(table.clone())
+            scoped_q.lit(" WHERE ")
+            scoped_q.push_ident(pk_name_c.clone())
+            scoped_q.lit(" = ")
+            scoped_q.push_val(sql_param_of(pk_check.clone()))
+            push_scope_and(mut scoped_q, scope_c.clone())
+            scoped_q.lit(" LIMIT 1")
+            let scoped_rows = tx_run_rows(tx, scoped_q.finish())?
+            if scoped_rows.len() != 1u64 {
+                fail ActionTxForbidden {}
+            }
             let _ = match tx_bump_row_revision(tx, table.clone(), stored_key.clone(), revision) {
                 .Ok(n) => n,
                 .Err(_) => fail ActionTxDbFail {},
@@ -2486,6 +2696,7 @@ priv fn sql_action_transaction(
     } catch {
         ActionTxNotFound { .. } => ActionExecOutcome.NotFound,
         ActionTxConflict { .. } => ActionExecOutcome.Conflict,
+        ActionTxForbidden { .. } => ActionExecOutcome.Forbidden,
         ActionTxRejected { message } => ActionExecOutcome.ActionFailed(message),
         ActionTxDbFail { .. } => ActionExecOutcome.DbFailed,
         sql.Error.Connection

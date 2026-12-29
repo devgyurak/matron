@@ -10,6 +10,29 @@ priv struct ActionItem {
     priv branch: str,
 }
 
+@derive(sql.Table)
+@sql.Table(name: "action_others")
+priv struct ActionOther {
+    priv id: i64,
+}
+
+@derive(Copy)
+priv struct ActionNoPk {}
+
+impl sql.Table for ActionNoPk {
+    fn table_name() -> str { "action_no_pk" }
+    fn pk_column() -> str { "" }
+    fn table() -> sql.Query { sql.frag("action_no_pk") }
+    fn cols() -> sql.Query { sql.frag("label") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("label") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "label", sql_type: "TEXT", nullable: true, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
 priv layer ActionSite: Site {
     fn models() -> Vec<Model> {
         let a = ActionItem.c()
@@ -20,9 +43,14 @@ priv layer ActionSite: Site {
                 actions: [
                     matron.action(a.id, "archive", "Archive"),
                     matron.action(a.id, "fail", "Fail"),
+                    matron.action(a.id, "escape", "Escape"),
+                    matron.action(a.id, "remove", "Remove"),
                 ],
             }),
         ]
+    }
+    fn pages() -> Vec<Page> {
+        [matron.page("action_page", "Action Page")]
     }
     fn csrf_key() -> str { WRITE_KEY }
     fn login_url() -> str { "/login" }
@@ -62,11 +90,39 @@ priv layer ActionScopePolicy: Policy {
         }
         .None
     }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
 }
 
 priv layer ActionDenyPolicy: Policy {
     fn allows(_who: Principal, _action: Action, _table: str) -> bool {
         true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 }
 
@@ -77,6 +133,22 @@ priv layer ActionFailPolicy: Policy {
 
     fn allows_action(_who: Principal, _action: str, _table: str) -> bool fails { AuthError } {
         fail AuthError { message: "action policy down" }
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 }
 
@@ -105,6 +177,26 @@ priv layer TestActions: Actions needs { sql.Db, Actions } {
                 .Err(_) => {},
             }
             .Err(ActionError { message: "handler failed" })
+        } else if name == "escape" {
+            let q = sql.begin(6u64, 120u64)
+            q.lit("UPDATE action_items SET branch = ")
+            q.push_val(sql.Val.Text("west"))
+            q.lit(" WHERE id = CAST(")
+            q.push_val(sql.Val.Text(key.clone()))
+            q.lit(" AS BIGINT)")
+            match (try sql.Tx.exec(tx, q.finish())) {
+                .Ok(n) => if n == 1i64 { .Ok(()) } else { .Err(ActionError { message: "row vanished" }) },
+                .Err(_) => .Err(ActionError { message: "database failed" }),
+            }
+        } else if name == "remove" {
+            let q = sql.begin(4u64, 90u64)
+            q.lit("DELETE FROM action_items WHERE id = CAST(")
+            q.push_val(sql.Val.Text(key.clone()))
+            q.lit(" AS BIGINT)")
+            match (try sql.Tx.exec(tx, q.finish())) {
+                .Ok(n) => if n == 1i64 { .Ok(()) } else { .Err(ActionError { message: "row vanished" }) },
+                .Err(_) => .Err(ActionError { message: "database failed" }),
+            }
         } else {
             .Err(ActionError { message: "unknown action" })
         }
@@ -189,6 +281,7 @@ test "given an allowed action, when confirmation renders, then it shows the row 
         assert body.contains("initial")
         assert body.contains("name=\"csrf_token\"")
         assert body.contains("name=\"version\"")
+        assert body.contains("href=\"/~matron/page/action_page/show\"")
         assert note == "initial"
         assert logs == 0i64
     }
@@ -335,5 +428,107 @@ test "given a model with an action and no CSRF key, when routes compile, then st
         }
         // Then
         assert refused
+    }
+}
+
+test "given a scoped action that moves its row out of scope, when confirmed, then it is 403 and rolled back" {
+    // Given
+    provide { ActionSite, ActionIdentity, ActionScopePolicy, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        let form = write_get("/~matron/action/action_items/escape?id=1")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let res = write_post_form("/~matron/action/action_items/escape?id=1", "csrf_token=${csrf}&version=${version}")
+        let branch: str = sql.scalar("SELECT branch FROM action_items WHERE id = 1", [])?
+        let logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log", [])?
+        let revisions: i64 = sql.scalar("SELECT COUNT(*) FROM matron_row_versions", [])?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 403u16
+        assert branch == "east"
+        assert logs == 0i64
+        assert revisions == 0i64
+    }
+}
+
+test "given an action that deletes its target row, when confirmed, then it is 400 and rolled back" {
+    // Given
+    provide { ActionSite, ActionIdentity, Policy.Full, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        let form = write_get("/~matron/action/action_items/remove?id=1")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let res = write_post_form("/~matron/action/action_items/remove?id=1", "csrf_token=${csrf}&version=${version}")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM action_items WHERE id = 1", [])?
+        let logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log", [])?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 400u16
+        assert write_body(res).contains("target row")
+        assert count == 1i64
+        assert logs == 0i64
+    }
+}
+
+test "given invalid action registrations, when models validate, then each reason names the problem" {
+    // Given
+    let a = ActionItem.c()
+    let o = ActionOther.c()
+    let wrong_table = matron.model<ActionItem>(.{
+        list: [matron.col(a.id), matron.col(a.name)],
+        actions: [matron.action(o.id, "archive", "Archive")],
+    })
+    let non_pk = matron.model<ActionItem>(.{
+        list: [matron.col(a.id), matron.col(a.name)],
+        actions: [matron.action(a.name, "archive", "Archive")],
+    })
+    let bad_name = matron.model<ActionItem>(.{
+        list: [matron.col(a.id), matron.col(a.name)],
+        actions: [matron.action(a.id, "bad name", "Bad")],
+    })
+    let duplicate = matron.model<ActionItem>(.{
+        list: [matron.col(a.id), matron.col(a.name)],
+        actions: [matron.action(a.id, "archive", "Archive"), matron.action(a.id, "archive", "Again")],
+    })
+    let no_pk_col = sql.internal.derive_col<str>("action_no_pk", "label")
+    let no_pk = matron.model<ActionNoPk>(.{
+        list: [matron.col(no_pk_col)],
+        actions: [matron.action(no_pk_col, "archive", "Archive")],
+    })
+    // When
+    let e1 = validate_models([wrong_table])
+    let e2 = validate_models([non_pk])
+    let e3 = validate_models([bad_name])
+    let e4 = validate_models([duplicate])
+    let e5 = validate_models([no_pk])
+    // Then
+    assert e1 is .Some { .. }
+    assert e2 is .Some { .. }
+    assert e3 is .Some { .. }
+    assert e4 is .Some { .. }
+    assert e5 is .Some { .. }
+    match e1 {
+        .Some(msg) => assert msg.contains("belongs to table"),
+        .None => assert false,
+    }
+    match e2 {
+        .Some(msg) => assert msg.contains("primary key"),
+        .None => assert false,
+    }
+    match e3 {
+        .Some(msg) => assert msg.contains("only ASCII"),
+        .None => assert false,
+    }
+    match e4 {
+        .Some(msg) => assert msg.contains("registered twice"),
+        .None => assert false,
+    }
+    match e5 {
+        .Some(msg) => assert msg.contains("needs a primary key"),
+        .None => assert false,
     }
 }

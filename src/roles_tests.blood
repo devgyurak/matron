@@ -10,6 +10,13 @@ priv struct RoleItem {
     priv tenant: str,
 }
 
+@derive(sql.Table)
+@sql.Table(name: "role_others")
+priv struct RoleOther {
+    priv id: i64,
+    priv branch: str,
+}
+
 priv layer RoleSite: Site {
     fn models() -> Vec<Model> {
         let r = RoleItem.c()
@@ -83,8 +90,8 @@ priv fn role_rules() -> Vec<RoleRule> {
     [
         matron.role_rule("reader", r.id, [Action.Read]),
         matron.role_rule("creator", r.id, [Action.Create]),
-        matron.role_rule_scoped("east", r.id, [Action.Read, Action.Update], sql.eq(r.branch, "east")),
-        matron.role_rule_scoped("west", r.id, [Action.Read], sql.eq(r.branch, "west")),
+        matron.role_rule_scoped("east", r.id, [Action.Read, Action.Update], matron.role_eq(r.branch, "east")),
+        matron.role_rule_scoped("west", r.id, [Action.Read], matron.role_eq(r.branch, "west")),
     ]
 }
 
@@ -281,7 +288,7 @@ test "given an empty role name or empty scope, when app routes compile, then sta
     // Given
     let r = RoleItem.c()
     let bad_name: Vec<RoleRule> = [matron.role_rule("", r.id, [Action.Read])]
-    let bad_scope: Vec<RoleRule> = [matron.role_rule_scoped("reader", r.id, [Action.Read], sql.frag(""))]
+    let bad_scope: Vec<RoleRule> = [matron.role_rule_scoped("reader", r.id, [Action.Read], matron.role_all([]))]
     // When
     provide { RoleReadSite, RoleReaderIdentity, Policy.ByRole(bad_name), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         let refused_name: bool = try {
@@ -454,8 +461,8 @@ test "given a session with a role, when the role is revoked, then the next reque
 priv fn role_split_rules() -> Vec<RoleRule> {
     let r = RoleItem.c()
     [
-        matron.role_rule_scoped("ro", r.id, [Action.Read], sql.eq(r.branch, "east")),
-        matron.role_rule_scoped("rw", r.id, [Action.Update], sql.eq(r.branch, "west")),
+        matron.role_rule_scoped("ro", r.id, [Action.Read], matron.role_eq(r.branch, "east")),
+        matron.role_rule_scoped("rw", r.id, [Action.Update], matron.role_eq(r.branch, "west")),
     ]
 }
 
@@ -515,5 +522,40 @@ test "given a policy wrapper ending with dots, when roles and rule validation ar
         // Then
         assert roles_required
         assert refused
+    }
+}
+
+test "given a role scope built from another table's column, when routes compile, then startup refuses naming both tables" {
+    // Given
+    let r = RoleItem.c()
+    let o = RoleOther.c()
+    let rules: Vec<RoleRule> = [
+        matron.role_rule_scoped("east", r.id, [Action.Read], matron.role_eq(o.branch, "east")),
+    ]
+    // When
+    provide { RoleReadSite, RoleEastIdentity, Policy.ByRole(rules), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("scope column from table") && reason.contains("role_others"),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given a mixed-case SQLite role table name, when table existence is checked, then it is found" {
+    // Given
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE MATRON_ADMIN_ROLES (username TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (username, role))")?
+        // When
+        let found: Result<bool, DbFailure> = sql_table_exists_checked(ADMIN_ROLES_TABLE)
+        // Then
+        match found {
+            .Ok(b) => assert b,
+            .Err(_) => assert false,
+        }
     }
 }

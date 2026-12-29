@@ -229,7 +229,7 @@ The largest risk is that Blood itself is an early pre-alpha. It promises no back
 | `sql.Table` has no foreign key information | Relation screens cannot be generated | In phase 3, read the database catalog or take configuration |
 | A custom enum looks like plain `TEXT` | A text input appears instead of choices | Take the choices at model registration |
 | The official `http` seems to have no CSRF protection | Writes are exposed to forged requests | Implement it in phase 2, with refusal tests required |
-| Forged `ProxyHeader` | Anyone who bypasses the proxy becomes an administrator | Require a signed token on every request, including on localhost; reject unsigned, duplicated or invalid headers; support only HMAC-SHA256 and Ed25519 verification available in the official packages |
+| Forged `ProxyHeader` | Anyone who bypasses the proxy becomes an administrator | Require a signed token on every request, including on localhost (decided on 2026-12-29); reject unsigned, duplicated or invalid headers; support only HMAC-SHA256 and Ed25519 verification available in the official packages |
 | The early customization API sets hard | Fixing default screens breaks an app's customization | Promise only area names and CSS variables as public API |
 | Similar tools appear | Nothing sets Matron apart | Keep phase 1 small and release it early |
 

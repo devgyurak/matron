@@ -1,0 +1,16 @@
+/// A Policy wrapper without forwarding `..`: layer_service_mismatch.
+/// expect: missing required op
+/// expect: scope
+namespace matron.refusals
+
+priv layer RefusalBasePolicy: matron.Policy {
+    fn allows(_who: matron.Principal, _action: matron.Action, _table: str) -> bool { true }
+    fn scope(_who: matron.Principal, _table: str) -> Option<sql.Query> { Option<sql.Query>.None }
+    fn scope_for(_who: matron.Principal, _action: matron.Action, _table: str) -> Option<sql.Query> { Option<sql.Query>.None }
+    fn validate() -> Option<str> { Option<str>.None }
+    fn roles_required() -> bool { false }
+}
+
+priv layer RefusalWrapperPolicy: matron.Policy needs { matron.Policy } {
+    fn allows(_who: matron.Principal, _action: matron.Action, _table: str) -> bool { true }
+}

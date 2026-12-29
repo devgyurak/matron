@@ -65,7 +65,7 @@ priv fn render_action_page(
     csrf_token: str,
     row: DbRow,
     who: Principal,
-) -> http.Response needs { Site, Views, Identity, std.sys.Clock } {
+) -> http.Response needs { Site, Views, Identity, Policy, std.sys.Clock } {
     let theme: Theme = Site.theme()
     let banner: html.Html = Views.top_banner()
     let title: str = act.label.clone()
@@ -85,7 +85,11 @@ $details
 </form>
 </main>
 """
-    http_html_response(200u16, page_shell(theme, title, content, session_nav(who)))
+    let nav: html.Html = match nav_with_pages(who) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    http_html_response(200u16, page_shell(theme, title, content, nav))
 }
 
 priv fn screen_action_get(m: Model, act: ModelAction, req: http.Request, who: Principal) -> http.Response needs { Site, Views, Identity, Policy, sql.Db, std.sys.Clock } {
@@ -169,6 +173,7 @@ priv fn screen_action_post(
         .Done(key) => http_see_other(detail_url(m.meta.table, key)),
         .NotFound => gate_error_page(404u16, "Not found", "This row does not exist."),
         .Conflict => gate_error_page(409u16, "Conflict", "This row changed since the form was opened. Reload and try again."),
+        .Forbidden => gate_error_page(403u16, "Forbidden", "This change is outside your permissions."),
         .ActionFailed(message) => gate_error_page(400u16, "Action failed", message),
         .DbFailed => gate_error_page(500u16, "Database error", "The action could not be completed."),
     }

@@ -259,7 +259,7 @@ priv fn shop_rules() -> Vec<matron.RoleRule> {
         matron.role_rule("admin", t.id, [.Read, .Create, .Update, .Delete]),
         matron.role_rule("admin", n.id, [.Read, .Delete]),
         matron.role_rule("admin", r.id, [.Read]),
-        matron.role_rule_scoped("east", t.id, [.Read, .Update], sql.eq(t.branch, "east")),
+        matron.role_rule_scoped("east", t.id, [.Read, .Update], matron.role_eq(t.branch, "east")),
     ]
 }
 
@@ -311,15 +311,15 @@ priv layer ShopActions: matron.Actions needs { sql.Db, matron.Actions } {
 }
 
 priv layer ShopPages: matron.Pages needs { sql.Db, matron.Pages } {
-    fn render(page: str, who: matron.Principal, mut tx: sql.Tx) -> html.Html {
+    fn render(page: str, who: matron.Principal, mut tx: matron.ReadOnlyTx) -> html.Html {
         if page == "branch-summary" {
             let q = sql.begin(2u64, 64u64)
             q.lit("SELECT COUNT(*) FROM tickets")
-            match (try sql.Tx.scalar<i64>(tx, q.finish())) {
+            match (try matron.ReadOnlyTx.scalar<i64>(tx, q.finish())) {
                 .Ok(total) => {
                     let aq = sql.begin(2u64, 80u64)
                     aq.lit("SELECT COUNT(*) FROM tickets WHERE status = 'archived'")
-                    match (try sql.Tx.scalar<i64>(tx, aq.finish())) {
+                    match (try matron.ReadOnlyTx.scalar<i64>(tx, aq.finish())) {
                         .Ok(archived) => html"<h2>Branch summary</h2><p>Total tickets: $total</p><p>Archived tickets: $archived</p><p>Signed in as ${who.label}.</p>",
                         .Err(_) => html"<p>Branch summary is unavailable.</p>",
                     }

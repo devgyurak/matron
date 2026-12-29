@@ -39,6 +39,7 @@ priv struct ProxyClaims {
     priv sub: str,
     priv name: Option<str> = Option<str>.None,
     priv nbf: Option<i64> = Option<i64>.None,
+    priv roles: Option<std.json.Value> = Option<std.json.Value>.None,
 }
 
 priv fn proxy_now_secs() -> i64 needs { std.sys.Clock } {
@@ -102,6 +103,9 @@ priv fn proxy_config_valid(cfg: ProxyConfig) -> Option<str> {
     }
     if cfg.key.len() == 0u64 {
         return .Some("ProxyConfig key must not be empty")
+    }
+    if cfg.algorithm is .Hs256 && cfg.key.len() < 32u64 {
+        return .Some("ProxyConfig HS256 key must be at least 32 bytes")
     }
     if !proxy_header_valid(cfg.header.clone()) {
         return .Some("ProxyConfig header must be a valid header name")
@@ -207,11 +211,37 @@ priv fn proxy_verify(cfg: ProxyConfig, token: str) -> Option<Principal> needs { 
         },
         .None => {},
     }
+    let roles: Vec<str> = []
+    match claims.roles {
+        .None => {},
+        .Some(value) => match value {
+            .List { items } => {
+                for item in items.view_of() {
+                    match item {
+                        .Str { value } => {
+                            if value.len() == 0u64 || value.len() > 128u64 {
+                                return .None
+                            }
+                            let rb: [u8] = value
+                            for j in 0u64..rb.len() {
+                                if rb[j] == 0u8 {
+                                    return .None
+                                }
+                            }
+                            roles.push(value.clone())
+                        },
+                        _ => return .None,
+                    }
+                }
+            },
+            _ => return .None,
+        },
+    }
     let label: str = match claims.name {
         .Some(n) => if n.len() > 0u64 { n } else { claims.sub.clone() },
         .None => claims.sub.clone(),
     }
-    .Some(Principal { id: claims.sub, label })
+    .Some(Principal { id: claims.sub, label, roles })
 }
 
 /// Built-in proxy-header identity. A missing header is no identity; a malformed, duplicated,

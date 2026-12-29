@@ -109,6 +109,7 @@ priv enum ActionExecOutcome {
     Done(str),
     NotFound,
     Conflict,
+    Forbidden,
     ActionFailed(str),
     DbFailed,
 }

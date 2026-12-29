@@ -1,0 +1,240 @@
+/// PostgreSQL integration tests for custom pages and custom actions.
+namespace matron
+
+priv const LP_EXT_WRITE_KEY: str = "0123456789abcdef0123456789abcdef"
+
+@derive(sql.Table)
+@sql.Table(name: "lp_ext_items")
+priv struct LpExtItem {
+    priv id: i64,
+    priv name: str,
+    priv branch: str,
+}
+
+priv layer LpExtSite: Site {
+    fn models() -> Vec<Model> {
+        let i = LpExtItem.c()
+        [
+            matron.model<LpExtItem>(.{
+                list: [matron.col(i.id), matron.col(i.name), matron.col(i.branch)],
+                form: [matron.input(i.id), matron.input(i.name), matron.input(i.branch)],
+                actions: [
+                    matron.action(i.id, "bump", "Bump"),
+                    matron.action(i.id, "leave", "Leave"),
+                ],
+            }),
+        ]
+    }
+    fn pages() -> Vec<Page> {
+        [matron.page("report", "Report")]
+    }
+    fn csrf_key() -> str { LP_EXT_WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LpExtIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "east", label: "East User" })
+    }
+}
+
+priv layer LpExtPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn allows_action(_who: Principal, _action: str, _table: str) -> bool {
+        true
+    }
+
+    fn allows_page(_who: Principal, _page: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table == "lp_ext_items" {
+            return .Some(sql.eq(LpExtItem.c().branch, "east"))
+        }
+        .None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        .None
+    }
+
+    fn validate() -> Option<str> {
+        .None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer LpExtActions: Actions needs { sql.Db, Actions } {
+    fn run(name: str, _table: str, key: str, _who: Principal, mut tx: sql.Tx) -> Result<(), ActionError> {
+        if name == "bump" {
+            let q = sql.begin(6u64, 120u64)
+            q.lit("UPDATE lp_ext_items SET name = ")
+            q.push_val(sql.Val.Text("Bumped"))
+            q.lit(" WHERE id = CAST(")
+            q.push_val(sql.Val.Text(key.clone()))
+            q.lit(" AS BIGINT)")
+            match (try sql.Tx.exec(tx, q.finish())) {
+                .Ok(n) => if n == 1i64 { .Ok(()) } else { .Err(ActionError { message: "row vanished" }) },
+                .Err(_) => .Err(ActionError { message: "database failed" }),
+            }
+        } else if name == "leave" {
+            let q = sql.begin(6u64, 120u64)
+            q.lit("UPDATE lp_ext_items SET branch = ")
+            q.push_val(sql.Val.Text("west"))
+            q.lit(" WHERE id = CAST(")
+            q.push_val(sql.Val.Text(key.clone()))
+            q.lit(" AS BIGINT)")
+            match (try sql.Tx.exec(tx, q.finish())) {
+                .Ok(n) => if n == 1i64 { .Ok(()) } else { .Err(ActionError { message: "row vanished" }) },
+                .Err(_) => .Err(ActionError { message: "database failed" }),
+            }
+        } else {
+            .Err(ActionError { message: "unknown action" })
+        }
+    }
+    ..
+}
+
+priv layer LpExtPages: Pages needs { sql.Db, Pages } {
+    fn render(page: str, _who: Principal, mut tx: ReadOnlyTx) -> html.Html {
+        if page == "report" {
+            let q = sql.begin(2u64, 64u64)
+            q.lit("SELECT COUNT(*) FROM lp_ext_items")
+            match (try ReadOnlyTx.scalar<i64>(tx, q.finish())) {
+                .Ok(n) => {
+                    let wq = sql.begin(4u64, 100u64)
+                    wq.lit("UPDATE lp_ext_items SET name = 'PageWrite' WHERE id = 1 RETURNING id")
+                    let blocked: bool = match (try ReadOnlyTx.scalar<i64>(tx, wq.finish())) {
+                        .Ok(_) => false,
+                        .Err(_) => true,
+                    }
+                    html"<p>Count: $n</p><p>WriteBlocked: $blocked</p>"
+                },
+                .Err(_) => html"<p>Read failed.</p>",
+            }
+        } else {
+            html"<p>Unknown page.</p>"
+        }
+    }
+    ..
+}
+
+priv fn lp_ext_reset_schema(url: str, schema: str) -> () needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
+    let admin_cfg: pg.Config = pg.Config.from_url(url.clone())?
+    let admin = pg.connect(admin_cfg)?
+    defer pg.Conn.close(move admin)
+    let _ = pg.Conn.exec(mut admin, "DROP SCHEMA IF EXISTS ${schema} CASCADE", [], 0u64, pg.PrepareMode.Auto)?
+    let _ = pg.Conn.exec(mut admin, "CREATE SCHEMA ${schema}", [], 0u64, pg.PrepareMode.Auto)?
+}
+
+priv fn lp_ext_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE lp_ext_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, branch TEXT NOT NULL)")?
+    sql.exec_script("INSERT INTO lp_ext_items (id, name, branch) VALUES (1, 'One', 'east'), (2, 'Two', 'west')")?
+    let _ = sql.migrate(migrations(1i64))?
+}
+
+@tag("live_pg")
+test "given PostgreSQL, when a custom action moves its row out of scope, then it rolls back while an in-scope action commits" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_ext_reset_schema(url.clone(), "matron_lp_ext_actions")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_ext_actions"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpExtSite,
+        LpExtIdentity,
+        LpExtPolicy,
+        LpExtActions,
+        LpExtPages,
+        App,
+    } {
+        lp_ext_setup()?
+        let bump_form = http.call_req(http.TestReq.get("/~matron/action/lp_ext_items/bump?id=1"))
+        let bump_body: str = bump_form.body_text() ?? ""
+        let bump_csrf = extract_hidden(bump_body, "csrf_token")
+        let bump_version = extract_hidden(bump_body, "version")
+        // When
+        let bumped = http.call_req(
+            http.TestReq.post("/~matron/action/lp_ext_items/bump?id=1")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body_text("csrf_token=${bump_csrf}&version=${bump_version}"),
+        )
+        let leave_form = http.call_req(http.TestReq.get("/~matron/action/lp_ext_items/leave?id=1"))
+        let leave_body: str = leave_form.body_text() ?? ""
+        let leave_csrf = extract_hidden(leave_body, "csrf_token")
+        let leave_version = extract_hidden(leave_body, "version")
+        let left = http.call_req(
+            http.TestReq.post("/~matron/action/lp_ext_items/leave?id=1")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body_text("csrf_token=${leave_csrf}&version=${leave_version}"),
+        )
+        let name: str = sql.scalar("SELECT name FROM lp_ext_items WHERE id = 1", [])?
+        let branch: str = sql.scalar("SELECT branch FROM lp_ext_items WHERE id = 1", [])?
+        let logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log", [])?
+        // Then
+        assert bump_form.status == 200u16
+        assert leave_form.status == 200u16
+        assert bumped.status == 303u16
+        assert left.status == 403u16
+        assert name == "Bumped"
+        assert branch == "east"
+        assert logs == 1i64
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL, when a custom page runs, then SELECT works and a write query is rejected by ReadOnlyTx" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_ext_reset_schema(url.clone(), "matron_lp_ext_pages")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_ext_pages"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpExtSite,
+        LpExtIdentity,
+        LpExtPolicy,
+        LpExtActions,
+        LpExtPages,
+        App,
+    } {
+        lp_ext_setup()?
+        // When
+        let res = http.call_req(http.TestReq.get("/~matron/page/report/show"))
+        let body: str = res.body_text() ?? ""
+        let name: str = sql.scalar("SELECT name FROM lp_ext_items WHERE id = 1", [])?
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Count: 2")
+        assert body.contains("WriteBlocked: true")
+        assert name == "One"
+    }
+}

@@ -25,7 +25,7 @@ priv layer ProxySite: Site {
 }
 
 priv layer ProxyPages: Pages needs { sql.Db, Pages } {
-    fn render(page: str, who: Principal, mut tx: sql.Tx) -> html.Html {
+    fn render(page: str, who: Principal, mut tx: ReadOnlyTx) -> html.Html {
         let _ = page
         let _ = tx
         html"<p>${who.id}|${who.label}</p>"
@@ -72,6 +72,10 @@ priv fn proxy_b64(text: str) -> str {
 
 priv fn proxy_payload(iss: str, aud_json: str, exp: i64, sub: str, name: str) -> str {
     "{\"iss\":\"${iss}\",\"aud\":${aud_json},\"exp\":${exp},\"sub\":\"${sub}\",\"name\":\"${name}\"}"
+}
+
+priv fn proxy_payload_roles(iss: str, aud_json: str, exp: i64, sub: str, name: str, roles_json: str) -> str {
+    "{\"iss\":\"${iss}\",\"aud\":${aud_json},\"exp\":${exp},\"sub\":\"${sub}\",\"name\":\"${name}\",\"roles\":${roles_json}}"
 }
 
 priv fn proxy_hs_token(header: str, payload: str, key: str) -> str {
@@ -334,6 +338,51 @@ test "given an invalid Ed25519 key or header in configuration, when routes compi
             false
         } catch {
             http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("ProxyConfig"),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given a signed token that includes roles, when Policy.ByRole evaluates it, then the roles are filled without a session" {
+    // Given
+    let rules: Vec<matron.RoleRule> = [matron.role_rule("reader", ProxyItem.c().id, [matron.Action.Read])]
+    provide { ProxySite, Identity.ProxyHeader(proxy_hs_config()), Policy.ByRole(rules), ProxyPages, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        proxy_setup()?
+        let now = proxy_now_secs()
+        let allowed = proxy_hs_token(PROXY_TEST_HEADER, proxy_payload_roles(PROXY_TEST_ISSUER, "\"${PROXY_TEST_AUDIENCE}\"", now + 300i64, "alice", "Alice", "[\"reader\"]"), PROXY_TEST_KEY)
+        let unknown = proxy_hs_token(PROXY_TEST_HEADER, proxy_payload_roles(PROXY_TEST_ISSUER, "\"${PROXY_TEST_AUDIENCE}\"", now + 300i64, "alice", "Alice", "[\"ghost\"]"), PROXY_TEST_KEY)
+        let missing = proxy_hs_token(PROXY_TEST_HEADER, proxy_payload(PROXY_TEST_ISSUER, "\"${PROXY_TEST_AUDIENCE}\"", now + 300i64, "alice", "Alice"), PROXY_TEST_KEY)
+        let malformed = proxy_hs_token(PROXY_TEST_HEADER, proxy_payload_roles(PROXY_TEST_ISSUER, "\"${PROXY_TEST_AUDIENCE}\"", now + 300i64, "alice", "Alice", "\"reader\""), PROXY_TEST_KEY)
+        // When
+        let r1 = proxy_get("/proxy_items", "x-matron-proxy-token", allowed)
+        let r2 = proxy_get("/proxy_items", "x-matron-proxy-token", unknown)
+        let r3 = proxy_get("/proxy_items", "x-matron-proxy-token", missing)
+        let r4 = proxy_get("/proxy_items", "x-matron-proxy-token", malformed)
+        // Then
+        assert r1.status == 200u16
+        assert r2.status == 403u16
+        assert r3.status == 403u16
+        assert r4.status == 503u16
+    }
+}
+
+test "given a short HS256 key, when routes compile, then startup refuses" {
+    // Given
+    let cfg = ProxyConfig {
+        algorithm: .Hs256,
+        key: "short-secret",
+        issuer: PROXY_TEST_ISSUER,
+        audience: PROXY_TEST_AUDIENCE,
+    }
+    // When
+    provide { ProxySite, Identity.ProxyHeader(cfg), Policy.Full, ProxyPages, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("HS256") && reason.contains("32"),
             _ => ?,
         }
         // Then

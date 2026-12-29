@@ -8,6 +8,12 @@ priv struct PageItem {
     priv name: str,
 }
 
+@derive(sql.Row)
+priv struct PageRow {
+    priv id: i64,
+    priv name: str,
+}
+
 priv layer PageSite: Site {
     fn models() -> Vec<Model> {
         let p = PageItem.c()
@@ -17,6 +23,8 @@ priv layer PageSite: Site {
         [
             matron.page("reports", "Reports"),
             matron.page("secret", "Secret"),
+            matron.page("write", "Write"),
+            matron.page("queries", "Queries"),
         ]
     }
     fn login_url() -> str { "/login" }
@@ -54,6 +62,22 @@ priv layer PageReportsPolicy: Policy {
     fn allows_page(_who: Principal, page: str) -> bool {
         page == "reports"
     }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
 }
 
 priv layer PageFailPolicy: Policy {
@@ -64,19 +88,65 @@ priv layer PageFailPolicy: Policy {
     fn allows_page(_who: Principal, _page: str) -> bool fails { AuthError } {
         fail AuthError { message: "page policy down" }
     }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
 }
 
 priv layer TestPages: Pages needs { sql.Db, Pages } {
-    fn render(page: str, who: Principal, mut tx: sql.Tx) -> html.Html {
+    fn render(page: str, who: Principal, mut tx: ReadOnlyTx) -> html.Html {
         if page == "reports" {
             let q = sql.begin(2u64, 64u64)
             q.lit("SELECT COUNT(*) FROM page_items")
-            match (try sql.Tx.scalar<i64>(tx, q.finish())) {
+            match (try ReadOnlyTx.scalar<i64>(tx, q.finish())) {
                 .Ok(n) => html"<p>Total: $n</p><p>By ${who.label}</p>",
                 .Err(_) => html"<p>Database failed.</p>",
             }
         } else if page == "secret" {
             html"<p>Secret content</p>"
+        } else if page == "write" {
+            let q = sql.begin(4u64, 120u64)
+            q.lit("UPDATE page_items SET name = 'changed' WHERE id = 1")
+            match (try ReadOnlyTx.scalar<i64>(tx, q.finish())) {
+                .Ok(_) => html"<p>written</p>",
+                .Err(_) => html"<p>blocked</p>",
+            }
+        } else if page == "queries" {
+            let aq = sql.begin(2u64, 80u64)
+            aq.lit("SELECT id, name FROM page_items ORDER BY id")
+            let oq = sql.begin(4u64, 90u64)
+            oq.lit("SELECT id, name FROM page_items WHERE id = 999")
+            let sq = sql.begin(4u64, 90u64)
+            sq.lit("SELECT id FROM page_items WHERE id = 999")
+            let names: Vec<PageRow> = match (try ReadOnlyTx.query_as<PageRow>(tx, aq.finish())) {
+                .Ok(rows) => rows,
+                .Err(_) => [],
+            }
+            let none: Option<PageRow> = match (try ReadOnlyTx.query_opt<PageRow>(tx, oq.finish())) {
+                .Ok(row) => row,
+                .Err(_) => .None,
+            }
+            let scalar_none: Option<i64> = match (try ReadOnlyTx.scalar_opt<i64>(tx, sq.finish())) {
+                .Ok(v) => v,
+                .Err(_) => .Some(-1i64),
+            }
+            let first: str = if names.len() > 0u64 { names[0].name.clone() } else { "" }
+            let none_missing: bool = none is .None
+            let scalar_missing: bool = scalar_none is .None
+            html"<p>rows: ${names.len()} first: $first none_missing: $none_missing scalar_missing: $scalar_missing</p>"
         } else {
             html"<p>Unknown page.</p>"
         }
@@ -171,6 +241,42 @@ test "given a value with a script tag, when a page renders it, then the value is
         assert res.status == 200u16
         assert body.contains("&lt;script&gt;x&lt;/script&gt;")
         assert !body.contains("<script>x</script>")
+    }
+}
+
+test "given a permitted page, when it uses the remaining read-only query methods, then rows and optional values decode" {
+    // Given
+    provide { PageSite, PageIdentity, Policy.Full, TestPages, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        page_setup()?
+        // When
+        let res = write_get("/~matron/page/queries/show")
+        let body = write_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("rows: 2")
+        assert body.contains("first: One")
+        assert body.contains("none_missing: true")
+        assert body.contains("scalar_missing: true")
+    }
+}
+
+test "given a page that attempts a write, when rendered with GET, then SQLite rejects it and the row stays unchanged" {
+    // Given
+    provide { PageSite, PageIdentity, Policy.Full, TestPages, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        page_setup()?
+        // When
+        let res = write_get("/~matron/page/write/show")
+        let body = write_body(res)
+        let name: str = sql.scalar("SELECT name FROM page_items WHERE id = 1", [])?
+        // Then
+        assert res.status == 200u16
+        assert body.contains("blocked")
+        assert !body.contains("written")
+        assert name == "One"
+        // The connection is writable again after the page transaction.
+        sql.exec_script("INSERT INTO page_items (id, name) VALUES (3, 'Three')")?
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM page_items", [])?
+        assert count == 3i64
     }
 }
 

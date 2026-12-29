@@ -134,6 +134,29 @@ priv struct ScopeGenDelParent {
     priv name: str,
 }
 
+@derive(sql.Table)
+@sql.Table(name: "scope_gen_del_children")
+priv struct ScopeGenDelChild {
+    priv id: i64,
+    priv parent_id: Option<i64>,
+    priv source: str,
+    priv derived: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "scope_unres_parents")
+priv struct ScopeUnresParent {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "scope_unres_cascade_parents")
+priv struct ScopeUnresCascadeParent {
+    priv id: i64,
+    priv name: str,
+}
+
 priv layer ScopeSite: Site {
     fn models() -> Vec<Model> {
         let i = ScopeItem.c()
@@ -203,6 +226,14 @@ priv layer ScopeSite: Site {
                 list: [matron.col(ScopeGenDelParent.c().id), matron.col(ScopeGenDelParent.c().name)],
                 form: [matron.input(ScopeGenDelParent.c().id), matron.input(ScopeGenDelParent.c().name)],
             }),
+            matron.model<ScopeUnresParent>(.{
+                list: [matron.col(ScopeUnresParent.c().id), matron.col(ScopeUnresParent.c().name)],
+                form: [matron.input(ScopeUnresParent.c().id), matron.input(ScopeUnresParent.c().name)],
+            }),
+            matron.model<ScopeUnresCascadeParent>(.{
+                list: [matron.col(ScopeUnresCascadeParent.c().id), matron.col(ScopeUnresCascadeParent.c().name)],
+                form: [matron.input(ScopeUnresCascadeParent.c().id), matron.input(ScopeUnresCascadeParent.c().name)],
+            }),
         ]
     }
     fn csrf_key() -> str { WRITE_KEY }
@@ -261,7 +292,22 @@ priv layer ScopePolicy: Policy {
         if table == "scope_coll_code_children" {
             return .Some(sql.ge(ScopeCollCodeChild.c().parent_code, "a"))
         }
+        if table == "scope_gen_del_children" {
+            return .Some(sql.eq(ScopeGenDelChild.c().parent_id, 1i64))
+        }
         .None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 }
 
@@ -275,6 +321,18 @@ priv layer ScopeFailPolicy: Policy {
             fail AuthError { message: "scope down" }
         }
         .None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 }
 
@@ -298,6 +356,64 @@ priv layer ScopeEmptyPolicy: Policy {
     fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
         .Some(sql.frag(""))
     }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer ScopeAllPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn allows_action(_who: Principal, _action: str, _table: str) -> bool {
+        true
+    }
+
+    fn allows_page(_who: Principal, _page: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        .None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        .None
+    }
+
+    fn validate() -> Option<str> {
+        .None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer ScopeAndPolicy: Policy needs { Policy } {
+    fn scope(who: Principal, table: str) -> Option<sql.Query> fails { AuthError } {
+        let base = Policy.scope(who.clone(), table.clone())?
+        if table == "scope_multi_loose" {
+            let extra = sql.is_null(ScopeMultiLoose.c().item_id)
+            match base {
+                .None => .Some(extra),
+                .Some(q) => .Some(sql.and_all([q, extra])),
+            }
+        } else {
+            base
+        }
+    }
+    ..
 }
 
 priv fn scope_setup() needs { sql.Db } fails { sql.Error } {
@@ -321,6 +437,10 @@ priv fn scope_setup() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE scope_coll_code_children (id BIGINT PRIMARY KEY, parent_code TEXT NOT NULL DEFAULT 'EAST' /* collate binary */ COLLATE NOCASE REFERENCES scope_coll_code_parents(code) ON DELETE SET DEFAULT, label TEXT NOT NULL)")?
     sql.exec_script("CREATE TABLE scope_gen_del_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
     sql.exec_script("CREATE TABLE scope_gen_del_children (id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES scope_gen_del_parents(id) ON DELETE SET NULL, source TEXT NOT NULL, derived TEXT GENERATED ALWAYS AS (upper(source)) STORED)")?
+    sql.exec_script("CREATE TABLE scope_unres_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_unres_children (id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES scope_unres_parents(missing_col) ON UPDATE NO ACTION)")?
+    sql.exec_script("CREATE TABLE scope_unres_cascade_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_unres_cascade_children (id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES scope_unres_cascade_parents(missing_col) ON UPDATE CASCADE)")?
     let _ = sql.migrate(migrations(1i64))?
 }
 
@@ -344,6 +464,8 @@ priv fn scope_seed() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("INSERT INTO scope_coll_code_children (id, parent_code, label) VALUES (1, 'other', 'Coll Child')")?
     sql.exec_script("INSERT INTO scope_gen_del_parents (id, name) VALUES (1, 'Generated Parent')")?
     sql.exec_script("INSERT INTO scope_gen_del_children (id, parent_id, source) VALUES (1, 1, 'A')")?
+    sql.exec_script("INSERT INTO scope_unres_parents (id, name) VALUES (1, 'Unresolved')")?
+    sql.exec_script("INSERT INTO scope_unres_cascade_parents (id, name) VALUES (1, 'Cascade')")?
 }
 
 priv fn scope_seed_many(n: u64) needs { sql.Db } fails { sql.Error } {
@@ -961,5 +1083,82 @@ test "given tricky SQLite table SQL with comments, strings and quoted names, whe
         assert pairs.len() == 1u64
         assert found_name == "branch"
         assert std.text.eq_ignore_ascii_case(found_coll, "NOCASE")
+    }
+}
+
+test "given no row scope, when delete previews a SET NULL on a child with generated columns, then delete stays allowed" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopeAllPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        let preview = write_get("/~matron/scope_gen_del_parents/delete?id=1")
+        let body = write_body(preview)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let posted = write_post_form("/~matron/scope_gen_del_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parents: i64 = sql.scalar("SELECT COUNT(*) FROM scope_gen_del_parents", [])?
+        let child_parent: Option<i64> = sql.scalar_opt("SELECT parent_id FROM scope_gen_del_children WHERE id = 1", [])?
+        // Then
+        assert preview.status == 200u16
+        assert body.contains("type=\"submit\">Delete</button>")
+        assert posted.status == 303u16
+        assert parents == 0i64
+        assert child_parent is .None
+    }
+}
+
+test "given an OR scope inside a wrapping policy, when a second condition is ANDed, then the wrapper stays grouped" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopePolicy, ScopeAndPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        sql.exec_script("INSERT INTO scope_multi_parents (id, name) VALUES (2, 'Second Parent')")?
+        sql.exec_script("INSERT INTO scope_multi_loose (id, item_id, other_id) VALUES (51, NULL, 2)")?
+        // When
+        let res = write_get("/scope_multi_loose")
+        let body = write_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("/scope_multi_loose/51")
+        assert !body.contains("/scope_multi_loose/50")
+    }
+}
+
+test "given an unresolved FK with ON UPDATE NO ACTION, when its parent is edited, then the edit is allowed" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        let form = write_get("/~matron/scope_unres_parents/edit?id=1")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let res = write_post_form("/~matron/scope_unres_parents/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Changed")
+        let name: str = sql.scalar("SELECT name FROM scope_unres_parents WHERE id = 1", [])?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 303u16
+        assert name == "Changed"
+    }
+}
+
+test "given an unresolved FK with ON UPDATE CASCADE, when its parent is edited, then the edit is refused as 403" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        let form = write_get("/~matron/scope_unres_cascade_parents/edit?id=1")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let res = write_post_form("/~matron/scope_unres_cascade_parents/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Changed")
+        let name: str = sql.scalar("SELECT name FROM scope_unres_cascade_parents WHERE id = 1", [])?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 403u16
+        assert name == "Cascade"
     }
 }

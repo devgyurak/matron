@@ -11,5 +11,5 @@ priv struct RefusalRoleItem {
 
 priv fn bad() -> matron.RoleRule {
     let r = RefusalRoleItem.c()
-    matron.role_rule_scoped("reader", r.id, [matron.Action.Read], sql.eq(r.brnch, "east"))
+    matron.role_rule_scoped("reader", r.id, [matron.Action.Read], matron.role_eq(r.brnch, "east"))
 }

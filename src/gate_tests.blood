@@ -52,6 +52,22 @@ priv layer GateOnlyPolicy(move allowed: str): Policy {
     fn allows(_who: Principal, _action: Action, table: str) -> bool {
         table == allowed
     }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
 }
 
 priv layer GateNoIdentity: Identity {
@@ -97,6 +113,22 @@ priv layer GatePolicy(move mode: GatePolicyMode): Policy, GatePolicyCtrl {
 
     fn calls() -> u64 {
         counter.with(|mut n: u64| -> u64 { n })
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 }
 
