@@ -297,6 +297,34 @@ No new Matron table or migration was added; `matron.migrations(start_version)` s
 migrations, so phase 2 apps keep their migration numbers. Phase 2 apps compile and run unchanged
 when they do not register choices or foreign keys.
 
+## Query paths on app tables
+
+Every query that reads or writes an application table is listed here. Phase 4 applies
+`Policy.scope` to each path; a new path must be added to this table and to the scope helper.
+
+| Path | Entry point | App-table query | Function in `src/official/sql.blood` |
+| --- | --- | --- | --- |
+| List | `screen_list` | Count rows with optional search | `sql_count_rows` |
+| List | `screen_list` | One page with optional search and order | `sql_list_rows` |
+| Detail | `screen_detail` | One row by primary key | `sql_detail_row` |
+| Version read (edit GET/POST) | `screen_edit_get`, `screen_edit_post` | One row by primary key plus its revision | `sql_detail_row_revision` |
+| Update | `screen_edit_post` | Lock and read the old row, update columns, verify the stored key, bump revision and log | `sql_write_update` |
+| Create | `screen_new_post` | Insert with `RETURNING`, verify the stored key, bump revision and log | `sql_write_create` |
+| Delete (legacy direct) | internal callers and tests | Lock and read, delete, verify, bump revision and log | `sql_write_delete` |
+| Foreign-key choices (direct list) | `relation_target_rows` | Target key and label rows with optional search | `sql_fk_target_rows` |
+| Foreign-key choices (current label) | `relation_target_lookup_value` / `relation_target_lookup_text` | One target row by typed key (and `f32` widened retry) | `sql_fk_target_lookup_value` |
+| Foreign-key validation | `validate_fk_value` via `relation_target_lookup_value` / `relation_target_lookup_text` | One target row by typed key | `sql_fk_target_lookup_value` |
+| Delete impact (root) | `load_delete_impact`, `delete_impact_run` | Root row by primary key inside the transaction | `sql_tx_select_where` |
+| Delete impact (related rows) | `relation_fk_children` | Child rows joined to the parent row for cascade, update and blocking edges | `sql_tx_select_fk_children` |
+| Delete impact (SET DEFAULT check) | `compute_impact` | Remaining parent row matching the default tuple | `sql_tx_select_where` |
+| Delete token fallback | `delete_token_for_impact` | Root row when the impact snapshot cannot map model columns | `sql_tx_select_where` |
+| Delete execution | `delete_impact_run` | Delete the root row by primary key | `sql_tx_delete_where` |
+| Delete verification | `delete_impact_run` | Confirm cascaded rows are gone and updated rows changed | `sql_tx_select_where` |
+
+Schema and catalog reads (`sql_table_exists`, `sql_table_has_columns` and the catalog loaders in
+`src/relations.blood`) read metadata, not application rows. `matron_*` tables are Matron internals
+and are not subject to row scope.
+
 ## Matron tables and session accounts
 
 - Apps create Matron tables explicitly with `matron.migrations(start_version)`, passing the next
