@@ -1,0 +1,611 @@
+/// Server-rendered create, edit and delete screens.
+namespace matron
+
+priv fn enc_part(s: str) -> str {
+    let out: str = ""
+    std.url.encode_component(mut out, s)
+    out
+}
+
+priv fn list_base_url(table: str) -> str {
+    "/${enc_part(table)}"
+}
+
+priv fn new_url(table: str) -> str {
+    "/~matron/${enc_part(table)}/new"
+}
+
+priv fn edit_url(table: str, id: str) -> str {
+    "/~matron/${enc_part(table)}/edit?id=${enc_part(id)}"
+}
+
+priv fn delete_url(table: str, id: str) -> str {
+    "/~matron/${enc_part(table)}/delete?id=${enc_part(id)}"
+}
+
+priv fn write_failure_message(f: WriteFailure) -> str {
+    match f {
+        .Unique => "A row with this value already exists.",
+        .ForeignKey => "This change conflicts with a related row.",
+        .Constraint => "The database rejected this value.",
+        .NotFound => "This row does not exist.",
+        .Conflict => "This row changed since the form was opened. Reload and try again.",
+        .Database => "The change could not be saved.",
+    }
+}
+
+priv fn field_error(errors: Vec<(str, str)>, name: str) -> str {
+    for i in 0u64..errors.len() {
+        if errors[i].0 == name {
+            return errors[i].1.clone()
+        }
+    }
+    ""
+}
+
+priv fn render_form_field(m: Model, f: FormField, widget: html.Html, error: str) -> html.Html {
+    let label: str = model_form_label(m, f)
+    let err_html: html.Html = if error.len() > 0u64 {
+        html"<p class=\"matron-field-error\">$error</p>"
+    } else {
+        html""
+    }
+    html"<div class=\"matron-field\"><label>$label $widget</label>$err_html</div>"
+}
+
+priv fn render_form_controls(
+    m: Model,
+    fields: Vec<FormField>,
+    use_initial: bool,
+    blank_numeric: bool,
+    initial_values: Vec<DbValue>,
+    prev_values: Vec<DbValue>,
+    raw_pairs: Vec<(str, str)>,
+    errors: Vec<(str, str)>,
+) -> html.Html {
+    let items: Vec<html.Html> = []
+    for i in 0u64..fields.len() {
+        let f = fields[i]
+        let unsupported: bool = i < prev_values.len() && !form_value_supported(f.input, prev_values[i].clone())
+        let widget: html.Html = if unsupported {
+            render_readonly_value(prev_values[i].clone())
+        } else if use_initial {
+            if blank_numeric && f.renderer is .None && input_is_required_number(f.input) {
+                render_widget_raw(f, false, "", false)
+            } else {
+                render_widget_value(f, initial_values[i].clone())
+            }
+        } else {
+            let (present, raw) = raw_field(raw_pairs, f.name)
+            let marker: bool = if f.input is .OptStr {
+                raw_field(raw_pairs, empty_text_marker_name(f.name)).0
+            } else {
+                false
+            }
+            let keep_custom: bool = f.renderer is .Some { .. } && i < prev_values.len()
+                && form_raw_unchanged(f, prev_values[i].clone(), raw, marker)
+            if keep_custom {
+                render_widget_value(f, prev_values[i].clone())
+            } else {
+                render_widget_raw(f, present, raw, marker)
+            }
+        }
+        let err: str = field_error(errors, f.name)
+        items.push(render_form_field(m, f, widget, err))
+    }
+    html"$items"
+}
+
+priv fn render_form_page(
+    m: Model,
+    theme: Theme,
+    banner: html.Html,
+    title: str,
+    action_url: str,
+    csrf_token: str,
+    version: Option<str>,
+    fields: Vec<FormField>,
+    use_initial: bool,
+    blank_numeric: bool,
+    initial_values: Vec<DbValue>,
+    prev_values: Vec<DbValue>,
+    raw_pairs: Vec<(str, str)>,
+    errors: Vec<(str, str)>,
+    global_error: str,
+    submit_label: str,
+    cancel_url: str,
+    nav: html.Html,
+) -> html.Html {
+    let controls: html.Html = render_form_controls(m, fields, use_initial, blank_numeric, initial_values, prev_values, raw_pairs, errors)
+    let version_html: html.Html = match version {
+        .Some(v) => html"<input type=\"hidden\" name=\"version\" value=\"$v\">",
+        .None => html"",
+    }
+    let error_html: html.Html = if global_error.len() > 0u64 {
+        html"<p class=\"matron-form-error\">$global_error</p>"
+    } else {
+        html""
+    }
+    let content = html"""
+<div class="matron-banner">$banner</div>
+<main class="matron-main">
+<h1>$title</h1>
+$error_html
+<form class="matron-form" method="post" action="$action_url">
+<input type="hidden" name="csrf_token" value="$csrf_token">
+$version_html
+$controls
+<p><button type="submit">$submit_label</button> <a href="$cancel_url">Cancel</a></p>
+</form>
+</main>
+"""
+    page_shell(theme, title, content, nav)
+}
+
+priv fn form_initial_values(fields: Vec<FormField>) -> Vec<DbValue> {
+    let vals: Vec<DbValue> = Vec.with_capacity<DbValue>(fields.len())
+    for i in 0u64..fields.len() {
+        vals.push(default_db_value(fields[i].input))
+    }
+    vals
+}
+
+priv fn form_row_values(m: Model, fields: Vec<FormField>, row: DbRow) -> Vec<DbValue> {
+    let vals: Vec<DbValue> = Vec.with_capacity<DbValue>(fields.len())
+    for i in 0u64..fields.len() {
+        match model_column_index(m, fields[i].name) {
+            .Some(idx) => vals.push(row.vals[idx].clone()),
+            .None => vals.push(DbValue.Null),
+        }
+    }
+    vals
+}
+
+priv fn csrf_invalid_page() -> http.Response {
+    gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid.")
+}
+
+priv fn csrf_checked_form(
+    req: http.Request,
+    who: Principal,
+    csrf_key: str,
+) -> Result<Vec<(str, str)>, http.Response> needs { Site, std.sys.Clock } {
+    if !csrf_key_valid(csrf_key) {
+        return .Err(gate_error_page(503u16, "Service unavailable", "CSRF protection is not configured."))
+    }
+    let raw_result = http_read_form_raw(req, Site.max_form_bytes())
+    let raw: str = match raw_result {
+        .Ok(t) => t,
+        .Err(FormReadError.TooLarge) => return .Err(gate_error_page(413u16, "Payload too large", "The form body is too large.")),
+        .Err(FormReadError.BadType) => return .Err(gate_error_page(415u16, "Unsupported media type", "The form body must be urlencoded.")),
+        .Err(FormReadError.Malformed) => return .Err(gate_error_page(400u16, "Bad request", "The form body is malformed.")),
+    }
+    let token: str = match http_raw_form_field(raw, CSRF_FIELD) {
+        .Some(t) => t,
+        .None => return .Err(csrf_invalid_page()),
+    }
+    if !csrf_verify_for(csrf_key, who, token, now_wall_u64()) {
+        return .Err(csrf_invalid_page())
+    }
+    let pairs: Vec<(str, str)> = match http_decode_form(raw) {
+        .Ok(p) => p,
+        .Err(_) => return .Err(gate_error_page(400u16, "Bad request", "The form body is malformed.")),
+    }
+    .Ok(pairs)
+}
+
+priv fn row_pk_value(m: Model, raw_id: str) -> Option<DbValue> {
+    let .Some(pk_name) = m.meta.pk else { return .None }
+    let .Some(pk_idx) = model_column_index(m, pk_name) else { return .None }
+    let sql_type: str = m.meta.columns[pk_idx].sql_type.clone()
+    parse_pk_value(sql_type, raw_id)
+}
+
+priv fn form_response(
+    m: Model,
+    who: Principal,
+    status: u16,
+    title: str,
+    action_url: str,
+    version: Option<str>,
+    fields: Vec<FormField>,
+    use_initial: bool,
+    blank_numeric: bool,
+    initial_values: Vec<DbValue>,
+    prev_values: Vec<DbValue>,
+    raw_pairs: Vec<(str, str)>,
+    errors: Vec<(str, str)>,
+    global_error: str,
+    submit_label: str,
+    cancel_url: str,
+) -> http.Response needs { Site, Views, Identity, std.sys.Clock } {
+    let theme: Theme = Site.theme()
+    let banner: html.Html = Views.top_banner()
+    let csrf_token: str = csrf_token_for(Site.csrf_key(), who, now_wall_u64())
+    let body = render_form_page(
+        m,
+        theme,
+        banner,
+        title,
+        action_url,
+        csrf_token,
+        version,
+        fields,
+        use_initial,
+        blank_numeric,
+        initial_values,
+        prev_values,
+        raw_pairs,
+        errors,
+        global_error,
+        submit_label,
+        cancel_url,
+        session_nav(who),
+    )
+    http_html_response(status, body)
+}
+
+priv fn screen_new_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { Site, Views, Identity, std.sys.Clock } {
+    let _ = req
+    let fields = form_fields_for(m, false)
+    let initial = form_initial_values(fields)
+    let title: str = "New ${m.meta.table}"
+    form_response(
+        m,
+        who,
+        200u16,
+        title,
+        new_url(m.meta.table),
+        .None,
+        fields,
+        true,
+        true,
+        initial,
+        [],
+        [],
+        [],
+        "",
+        "Create",
+        list_base_url(m.meta.table),
+    )
+}
+
+priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
+    let csrf_key: str = Site.csrf_key()
+    let pairs = match csrf_checked_form(req, who, csrf_key) {
+        .Ok(p) => p,
+        .Err(res) => return res,
+    }
+    let fields = form_fields_for(m, false)
+    let allowed = form_allowed_keys(fields, false)
+    if !form_keys_valid(pairs, allowed) {
+        return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
+    }
+    let validated = match validate_form(m, pairs, false, []) {
+        .Ok(v) => v,
+        .Err(errors) => {
+            return form_response(
+                m,
+                who,
+                400u16,
+                "New ${m.meta.table}",
+                new_url(m.meta.table),
+                .None,
+                fields,
+                false,
+                false,
+                [],
+                [],
+                pairs,
+                errors,
+                "Fix the highlighted fields.",
+                "Create",
+                list_base_url(m.meta.table),
+            )
+        },
+    }
+    let now_ns: i64 = now_wall_ns()
+    match write_create_record(m, who, validated, now_ns, csrf_key) {
+        .Ok(res) => http_see_other(detail_url(m.meta.table, res.row_key)),
+        .Err(failure) => {
+            if failure is .NotFound {
+                return gate_error_page(404u16, "Not found", "This row does not exist.")
+            }
+            if failure is .Conflict {
+                return gate_error_page(409u16, "Conflict", write_failure_message(failure))
+            }
+            if failure is .Database {
+                return gate_error_page(500u16, "Database error", write_failure_message(failure))
+            }
+            form_response(
+                m,
+                who,
+                400u16,
+                "New ${m.meta.table}",
+                new_url(m.meta.table),
+                .None,
+                fields,
+                false,
+                false,
+                [],
+                [],
+                pairs,
+                [],
+                write_failure_message(failure),
+                "Create",
+                list_base_url(m.meta.table),
+            )
+        },
+    }
+}
+
+priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
+    let raw_id: str = match http_query_value(req, "id") {
+        .Some(id) => move id,
+        .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+    }
+    let .Some(pk_val) = row_pk_value(m, raw_id) else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let all_cols = model_columns_csv(m)
+    let .Some(pk_name) = m.meta.pk else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let versioned: Option<RevisionedRow> = match sql_detail_row_revision(m.meta.table, all_cols.view_of(), pk_name, pk_val) {
+        .Ok(r) => r,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
+    }
+    let .Some(loaded) = versioned else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let revision: i64 = loaded.revision
+    let found: DbRow = loaded.row
+    let canonical_id: str = match model_column_index(m, pk_name) {
+        .Some(pk_idx) => match db_value_text(found.vals[pk_idx].clone()) {
+            .Some(text) => text,
+            .None => raw_id.clone(),
+        },
+        .None => raw_id.clone(),
+    }
+    let version: str = row_version_token(
+        Site.csrf_key(),
+        m.meta.table,
+        canonical_id,
+        revision,
+        all_cols.view_of(),
+        found,
+    )
+    let fields = form_fields_for(m, true)
+    let values = form_row_values(m, fields, found)
+    let title: str = "Edit ${m.meta.table}"
+    form_response(
+        m,
+        who,
+        200u16,
+        title,
+        edit_url(m.meta.table, raw_id),
+        .Some(version),
+        fields,
+        true,
+        false,
+        values,
+        values,
+        [],
+        [],
+        "",
+        "Save",
+        detail_url(m.meta.table, raw_id),
+    )
+}
+
+priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
+    let csrf_key: str = Site.csrf_key()
+    let pairs = match csrf_checked_form(req, who, csrf_key) {
+        .Ok(p) => p,
+        .Err(res) => return res,
+    }
+    let raw_id: str = match http_query_value(req, "id") {
+        .Some(id) => move id,
+        .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+    }
+    let .Some(pk_val) = row_pk_value(m, raw_id) else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let fields = form_fields_for(m, true)
+    let allowed = form_allowed_keys(fields, true)
+    if !form_keys_valid(pairs, allowed) {
+        return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
+    }
+    let (has_version, version) = raw_field(pairs, "version")
+    if !has_version || version.len() != 64u64 {
+        return gate_error_page(400u16, "Bad request", "The form is missing its version.")
+    }
+    let all_cols = model_columns_csv(m)
+    let .Some(pk_name) = m.meta.pk else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let versioned: Option<RevisionedRow> = match sql_detail_row_revision(m.meta.table, all_cols.view_of(), pk_name, pk_val.clone()) {
+        .Ok(r) => r,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
+    }
+    let .Some(loaded) = versioned else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let found: DbRow = loaded.row
+    let canonical_id: str = match model_column_index(m, pk_name) {
+        .Some(pk_idx) => match db_value_text(found.vals[pk_idx].clone()) {
+            .Some(text) => text,
+            .None => raw_id.clone(),
+        },
+        .None => raw_id.clone(),
+    }
+    let current_version: str = row_version_token(
+        csrf_key,
+        m.meta.table,
+        canonical_id,
+        loaded.revision,
+        all_cols.view_of(),
+        found,
+    )
+    if !ct_eq_str(current_version, version) {
+        return gate_error_page(409u16, "Conflict", "This row changed since the form was opened. Reload and try again.")
+    }
+    let prev_fields = form_row_values(m, fields.clone(), found)
+    let validated = match validate_form(m, pairs, true, prev_fields) {
+        .Ok(v) => v,
+        .Err(errors) => {
+            return form_response(
+                m,
+                who,
+                400u16,
+                "Edit ${m.meta.table}",
+                edit_url(m.meta.table, raw_id),
+                .Some(version),
+                fields,
+                false,
+                false,
+                [],
+                prev_fields,
+                pairs,
+                errors,
+                "Fix the highlighted fields.",
+                "Save",
+                detail_url(m.meta.table, raw_id),
+            )
+        },
+    }
+    let now_ns: i64 = now_wall_ns()
+    match write_update_record(m, who, pk_val, version, validated, now_ns, csrf_key) {
+        .Ok(_) => http_see_other(detail_url(m.meta.table, raw_id)),
+        .Err(failure) => {
+            if failure is .NotFound {
+                return gate_error_page(404u16, "Not found", "This row does not exist.")
+            }
+            if failure is .Conflict {
+                return gate_error_page(409u16, "Conflict", write_failure_message(failure))
+            }
+            if failure is .Database {
+                return gate_error_page(500u16, "Database error", write_failure_message(failure))
+            }
+            form_response(
+                m,
+                who,
+                400u16,
+                "Edit ${m.meta.table}",
+                edit_url(m.meta.table, raw_id),
+                .Some(version),
+                fields,
+                false,
+                false,
+                [],
+                prev_fields,
+                pairs,
+                [],
+                write_failure_message(failure),
+                "Save",
+                detail_url(m.meta.table, raw_id),
+            )
+        },
+    }
+}
+
+priv fn screen_delete_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
+    let raw_id: str = match http_query_value(req, "id") {
+        .Some(id) => move id,
+        .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+    }
+    let .Some(pk_val) = row_pk_value(m, raw_id) else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let pk_name: str = match m.meta.pk {
+        .Some(pk) => pk.clone(),
+        .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+    }
+    let all_cols = model_columns_csv(m)
+    let versioned: Option<RevisionedRow> = match sql_detail_row_revision(m.meta.table, all_cols.view_of(), pk_name, pk_val) {
+        .Ok(r) => r,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
+    }
+    let .Some(loaded) = versioned else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let revision: i64 = loaded.revision
+    let found: DbRow = loaded.row
+    let canonical_id: str = match model_column_index(m, pk_name) {
+        .Some(pk_idx) => match db_value_text(found.vals[pk_idx].clone()) {
+            .Some(text) => text,
+            .None => raw_id.clone(),
+        },
+        .None => raw_id.clone(),
+    }
+    let version: str = row_version_token(
+        Site.csrf_key(),
+        m.meta.table,
+        canonical_id,
+        revision,
+        all_cols.view_of(),
+        found,
+    )
+    let theme: Theme = Site.theme()
+    let banner: html.Html = Views.top_banner()
+    let csrf_token: str = csrf_token_for(Site.csrf_key(), who, now_wall_u64())
+    let action = delete_url(m.meta.table, raw_id)
+    let cancel = detail_url(m.meta.table, raw_id)
+    let key: str = raw_id.clone()
+    let title: str = "Delete ${m.meta.table}"
+    let content = html"""
+<div class="matron-banner">$banner</div>
+<main class="matron-main">
+<h1>$title</h1>
+<p>Delete row <strong>$key</strong> from ${m.meta.table}?</p>
+<form class="matron-form" method="post" action="$action">
+<input type="hidden" name="csrf_token" value="$csrf_token">
+<input type="hidden" name="version" value="$version">
+<p><button type="submit">Delete</button> <a href="$cancel">Cancel</a></p>
+</form>
+</main>
+"""
+    http_html_response(200u16, page_shell(theme, title, content, session_nav(who)))
+}
+
+priv fn screen_delete_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, std.sys.Clock } {
+    let csrf_key: str = Site.csrf_key()
+    let pairs = match csrf_checked_form(req, who, csrf_key) {
+        .Ok(p) => p,
+        .Err(res) => return res,
+    }
+    let allowed: Vec<str> = [CSRF_FIELD.clone(), "version"]
+    if !form_keys_valid(pairs, allowed) {
+        return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
+    }
+    let (has_version, version) = raw_field(pairs, "version")
+    if !has_version || version.len() != 64u64 {
+        return gate_error_page(400u16, "Bad request", "The form is missing its version.")
+    }
+    let raw_id: str = match http_query_value(req, "id") {
+        .Some(id) => move id,
+        .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+    }
+    let .Some(pk_val) = row_pk_value(m, raw_id) else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let now_ns: i64 = now_wall_ns()
+    match write_delete_record(m, who, pk_val, version, now_ns, csrf_key) {
+        .Ok(_) => http_see_other(list_base_url(m.meta.table)),
+        .Err(failure) => {
+            if failure is .NotFound {
+                return gate_error_page(404u16, "Not found", "This row does not exist.")
+            }
+            if failure is .ForeignKey || failure is .Constraint {
+                return gate_error_page(409u16, "Conflict", "This change conflicts with a related row.")
+            }
+            if failure is .Conflict {
+                return gate_error_page(409u16, "Conflict", write_failure_message(failure))
+            }
+            if failure is .Database {
+                return gate_error_page(500u16, "Database error", write_failure_message(failure))
+            }
+            gate_error_page(400u16, "Bad request", write_failure_message(failure))
+        },
+    }
+}

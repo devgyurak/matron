@@ -18,6 +18,50 @@ priv struct RegOrder {
     priv total: i64,
 }
 
+@derive(sql.Table)
+@sql.Table(name: "reg_form_fields")
+priv struct RegFormField {
+    priv id: i64,
+    priv csrf_token: str,
+    priv version: str,
+    priv note__matron_empty: str,
+}
+
+@derive(Copy)
+priv struct RegNoPk {}
+
+impl sql.Table for RegNoPk {
+    fn table_name() -> str { "reg_no_pk" }
+    fn pk_column() -> str { "" }
+    fn table() -> sql.Query { sql.frag("reg_no_pk") }
+    fn cols() -> sql.Query { sql.frag("label") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("label") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "label", sql_type: "TEXT", nullable: true, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
+@derive(Copy)
+priv struct RegBlobPk {}
+
+impl sql.Table for RegBlobPk {
+    fn table_name() -> str { "reg_blob_pk" }
+    fn pk_column() -> str { "key" }
+    fn table() -> sql.Query { sql.frag("reg_blob_pk") }
+    fn cols() -> sql.Query { sql.frag("key, name") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("key, name") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "key", sql_type: "BLOB", nullable: false, primary_key: true, unique: true, default_expr: .None },
+            sql.ColumnDef { name: "name", sql_type: "TEXT", nullable: false, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
 priv layer RegBadSite: Site {
     fn models() -> Vec<Model> {
         let u = RegUser.c()
@@ -189,7 +233,7 @@ test "given a column from another table, when app routes compile, then startup f
     // Given
     // When
     let result = try {
-        provide { RegBadSite, RegIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, sql.sqlite.Memory, App } {
+        provide { RegBadSite, RegIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
             let _ = http.compile_app()?
             false
         }
@@ -206,4 +250,96 @@ test "given a column from another table, when app routes compile, then startup f
     }
     // Then
     assert result
+}
+
+priv fn reg_form_message(m: Model) -> str {
+    match validate_models([m.clone()]) {
+        .Some(text) => move text,
+        .None => "",
+    }
+}
+
+test "given a form column named csrf_token, when models validate, then startup refuses it as reserved" {
+    // Given
+    let u = RegFormField.c()
+    let m = matron.model<RegFormField>(.{ list: [matron.col(u.id)], form: [matron.input(u.id), matron.input(u.csrf_token)] })
+    // When
+    let message = reg_form_message(m)
+    // Then
+    assert message.contains("reserved")
+}
+
+test "given a form column named version, when models validate, then startup refuses it as reserved" {
+    // Given
+    let u = RegFormField.c()
+    let m = matron.model<RegFormField>(.{ list: [matron.col(u.id)], form: [matron.input(u.id), matron.input(u.version)] })
+    // When
+    let message = reg_form_message(m)
+    // Then
+    assert message.contains("reserved")
+}
+
+test "given a form column ending in the empty marker suffix, when models validate, then startup refuses it as reserved" {
+    // Given
+    let u = RegFormField.c()
+    let m = matron.model<RegFormField>(.{ list: [matron.col(u.id)], form: [matron.input(u.id), matron.input(u.note__matron_empty)] })
+    // When
+    let message = reg_form_message(m)
+    // Then
+    assert message.contains("reserved")
+}
+
+test "given the same form column twice, when models validate, then startup refuses it as registered twice" {
+    // Given
+    let u = RegFormField.c()
+    let m = matron.model<RegFormField>(.{ list: [matron.col(u.id)], form: [matron.input(u.id), matron.input(u.id)] })
+    // When
+    let message = reg_form_message(m)
+    // Then
+    assert message.contains("registered twice")
+}
+
+test "given a form column from another table, when models validate, then startup names both tables" {
+    // Given
+    let u = RegUser.c()
+    let o = RegOrder.c()
+    let m = matron.model<RegUser>(.{ list: [matron.col(u.id)], form: [matron.input(u.id), matron.input(o.id)] })
+    // When
+    let message = reg_form_message(m)
+    // Then
+    assert message.contains("belongs to table")
+    assert message.contains("reg_orders")
+    assert message.contains("reg_users")
+}
+
+test "given a form column that is not a table column, when models validate, then startup refuses it" {
+    // Given
+    let u = RegUser.c()
+    let fake = FormField { table: "reg_users", name: "missing_col", label: .None, input: .Str, renderer: .None }
+    let m = matron.model<RegUser>(.{ list: [matron.col(u.id)], form: [matron.input(u.id), fake] })
+    // When
+    let message = reg_form_message(m)
+    // Then
+    assert message.contains("is not a column of table")
+    assert message.contains("missing_col")
+}
+
+test "given a form model without a primary key, when models validate, then startup refuses it" {
+    // Given
+    let label = sql.internal.derive_col<str>("reg_no_pk", "label")
+    let m = matron.model<RegNoPk>(.{ list: [matron.col(label)], form: [matron.input(label)] })
+    // When
+    let message = reg_form_message(m)
+    // Then
+    assert message.contains("needs a primary key")
+}
+
+test "given a form model with a binary primary key, when models validate, then startup refuses it" {
+    // Given
+    let name_col = sql.internal.derive_col<str>("reg_blob_pk", "name")
+    let m = matron.model<RegBlobPk>(.{ list: [matron.col(name_col)], form: [matron.input(name_col)] })
+    // When
+    let message = reg_form_message(m)
+    // Then
+    assert message.contains("text or numeric primary key")
 }

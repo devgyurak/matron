@@ -22,7 +22,7 @@ priv layer RefusalIdentity: matron.Identity {
 }
 
 fn compile_without_policy() fails { http.RouteConflict } {
-    provide { RefusalSite, RefusalIdentity, RefusalFakeDb, matron.App } {
+    provide { RefusalSite, RefusalIdentity, std.sys.Clock.Fixed, std.sys.Random.Fixed, RefusalFakeDb, matron.App } {
         let _ = http.compile_app()?
     }
 }

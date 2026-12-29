@@ -18,20 +18,55 @@ pub struct AuthError {
 @derive(Copy, Eq, Show)
 pub enum Action {
     Read,
+    Create,
+    Update,
+    Delete,
 }
 
-/// Who is asking. Every request starts here.
+/// A verified login whose credential hash must still be current when a session is opened.
+pub struct LoginGrant {
+    pub principal: Principal,
+    pub credential: str,
+}
+
+/// A newly created session ticket returned by a session-capable identity strategy.
+pub struct SessionTicket {
+    pub token: str,
+    pub principal: Principal,
+}
+
+/// Who is asking. Every request starts here. `None` means no session (or nobody may sign in);
+/// a restricting wrapper must `fail AuthError` for blocked clients, which also blocks login.
 pub service Identity {
     fn identify(req: http.Request) -> Option<Principal> fails { AuthError }
+    /// Session strategies verify credentials without creating a session.
+    fn authenticate(username: str, password: str) -> Option<LoginGrant> fails { AuthError } { .None }
+    /// Session strategies create a session for an already verified login grant.
+    fn open_session(grant: LoginGrant) -> Option<SessionTicket> fails { AuthError } { .None }
+    /// Session strategies invalidate one session token on the server.
+    fn logout(token: str) -> () fails { AuthError } { () }
+    /// Whether this strategy exposes the built-in login and logout screens.
+    fn session_enabled() -> bool { false }
+    /// Tables this strategy needs at startup.
+    fn required_tables() -> Vec<str> { [] }
 }
 
 /// What the principal may do. Every request calls this before the database or custom areas.
+/// `table` is `""` for site-level decisions when no models are registered (the index). Login and
+/// logout ask for `Read` on each registered model and allow when any model is readable.
 pub service Policy {
     fn allows(who: Principal, action: Action, table: str) -> bool fails { AuthError }
 }
 
-/// The built-in read-only policy: every authenticated principal may read every table.
+/// The built-in read-only policy: every authenticated principal may read, nothing else.
 pub layer Policy.ReadOnly: Policy {
+    fn allows(_who: Principal, action: Action, _table: str) -> bool {
+        action is .Read
+    }
+}
+
+/// The built-in full policy: every authenticated principal may perform every action.
+pub layer Policy.Full: Policy {
     fn allows(_who: Principal, _action: Action, _table: str) -> bool {
         true
     }
@@ -50,6 +85,9 @@ pub service Site {
     fn models() -> Vec<Model> { Vec.new<Model>() }
     fn theme() -> Theme { Theme {} }
     fn login_url() -> str { "/login" }
+    fn csrf_key() -> str { "" }
+    fn session_cookie_secure() -> bool { true }
+    fn max_form_bytes() -> u64 { MAX_FORM_BODY_BYTES }
 }
 
 /// Extra HTML areas. Override only the functions you need in a wrapping layer.

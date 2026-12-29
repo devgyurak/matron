@@ -24,6 +24,12 @@ priv struct DbRow {
     priv vals: Vec<DbValue>,
 }
 
+/// One row read together with its `matron_row_versions` revision.
+priv struct RevisionedRow {
+    priv row: DbRow,
+    priv revision: i64,
+}
+
 /// Table metadata read from `sql.Table` at registration.
 priv struct TableMeta {
     priv table: str,
@@ -34,3 +40,96 @@ priv struct TableMeta {
 /// Failure of a Matron query. The message is fixed and never contains SQL or values.
 @derive(Copy, Eq, Show)
 priv struct DbFailure {}
+
+/// Write failure categories the screens turn into readable messages.
+@derive(Copy, Eq)
+priv enum WriteFailure {
+    Unique,
+    ForeignKey,
+    Constraint,
+    NotFound,
+    Conflict,
+    Database,
+}
+
+/// Change log fields known before the database assigns a row key.
+priv struct ChangeLogDraft {
+    priv at: i64,
+    priv actor_id: str,
+    priv actor_label: str,
+    priv action: str,
+    priv table_name: str,
+}
+
+/// Result of a committed write.
+priv struct WriteResult {
+    priv row_key: str,
+    priv changed: str,
+}
+
+priv fn db_value_text(move v: DbValue) -> Option<str> {
+    match move v {
+        DbValue.Int(i) => .Some("$i"),
+        DbValue.Real(f) => .Some("$f"),
+        DbValue.Bool(b) => .Some("$b"),
+        DbValue.Text(s) => .Some(s),
+        DbValue.Null | DbValue.Bytes(_) => .None,
+    }
+}
+
+priv fn db_value_fingerprint(v: DbValue) -> str {
+    match v {
+        DbValue.Null => "N",
+        DbValue.Bool(b) => if b { "B1" } else { "B0" },
+        DbValue.Int(i) => "I$i",
+        DbValue.Real(f) => "F${f}",
+        DbValue.Text(s) => {
+            let bs: [u8] = s
+            "T${std.enc.hex_str(bs)}"
+        },
+        DbValue.Bytes(b) => "Y${std.enc.hex_str(b.view_of())}",
+    }
+}
+
+priv fn db_values_equal(a: DbValue, b: DbValue) -> bool {
+    match (a, b) {
+        (DbValue.Null, DbValue.Null) => true,
+        (DbValue.Bool(x), DbValue.Bool(y)) => x == y,
+        (DbValue.Bool(x), DbValue.Int(y)) => x == (y != 0i64),
+        (DbValue.Int(x), DbValue.Bool(y)) => (x != 0i64) == y,
+        (DbValue.Int(x), DbValue.Int(y)) => x == y,
+        (DbValue.Real(x), DbValue.Real(y)) => x == y,
+        (DbValue.Text(x), DbValue.Text(y)) => x == y,
+        (DbValue.Bytes(x), DbValue.Bytes(y)) => std.bytes.eq(x.view_of(), y.view_of()),
+        _ => false,
+    }
+}
+
+/// Signed fingerprint of the current row values and revision, used as the edit or delete version.
+priv fn row_version_token(key: str, table: str, pk_text: str, revision: i64, cols: [str], row: DbRow) -> str {
+    let msg: str = "matron-row-v1|${table.len()}|${table}|${pk_text.len()}|${pk_text}|R${revision}"
+    for i in 0u64..cols.len() {
+        let col: str = cols[i]
+        let val: DbValue = row.vals[i].clone()
+        msg.push("|${col.len()}|${col}|${db_value_fingerprint(val)}")
+    }
+    hmac_sha256_hex(key, msg)
+}
+
+priv struct AccountRow {
+    priv label: str,
+    priv salt: str,
+    priv hash: str,
+}
+
+priv struct NewAccount {
+    priv username: str,
+    priv label: str,
+    priv salt: str,
+    priv hash: str,
+}
+
+priv struct SessionRow {
+    priv username: str,
+    priv label: str,
+}

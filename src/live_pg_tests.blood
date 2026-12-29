@@ -91,3 +91,105 @@ test "given PostgreSQL, when list search page and detail run, then rows come bac
         sql.exec_script("DROP TABLE IF EXISTS live_pg_products")?
     }
 }
+
+priv const LIVE_PG_VERSION_KEY: str = "0123456789abcdef0123456789abcdef"
+
+priv fn live_pg_log_draft(move action: str) -> ChangeLogDraft {
+    ChangeLogDraft {
+        at: 1000i64,
+        actor_id: "live",
+        actor_label: "Live Tester",
+        action,
+        table_name: "live_pg_log_items",
+    }
+}
+
+priv fn live_pg_log_item_row() -> DbRow needs { sql.Db } {
+    match sql_detail_row("live_pg_log_items", ["id", "name", "note"], "id", DbValue.Int(1i64)) {
+        .Ok(.Some(row)) => row,
+        _ => DbRow { vals: [] },
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL, when the change log write fails, then create update and delete roll back" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+    } {
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_log_items; DROP TABLE IF EXISTS matron_change_log; DROP TABLE IF EXISTS matron_row_versions; CREATE TABLE live_pg_log_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, note TEXT); CREATE TABLE matron_change_log (at BIGINT NOT NULL CHECK (at < 0), actor_id TEXT NOT NULL, actor_label TEXT NOT NULL, action TEXT NOT NULL, table_name TEXT NOT NULL, row_key TEXT NOT NULL, columns TEXT NOT NULL); CREATE TABLE matron_row_versions (table_name TEXT NOT NULL, row_key TEXT NOT NULL, revision BIGINT NOT NULL, PRIMARY KEY (table_name, row_key))")?
+        let created = sql_write_create(
+            "live_pg_log_items",
+            ["id", "name"],
+            [DbValue.Int(1i64), DbValue.Text("Rolled")],
+            "id",
+            live_pg_log_draft("create"),
+            "id,name",
+        )
+        let count_after_create: i64 = sql.scalar("SELECT COUNT(*) FROM live_pg_log_items", [])?
+        sql.exec("INSERT INTO live_pg_log_items (id, name, note) VALUES (1, 'Before', 'n')", [])?
+        let row = live_pg_log_item_row()
+        let version = row_version_token(LIVE_PG_VERSION_KEY, "live_pg_log_items", "1", 0i64, ["id", "name", "note"], row)
+        let updated = sql_write_update(
+            "live_pg_log_items",
+            ["id", "name", "note"],
+            "id",
+            DbValue.Int(1i64),
+            ["name"],
+            [DbValue.Text("After")],
+            LIVE_PG_VERSION_KEY,
+            version,
+            live_pg_log_draft("update"),
+        )
+        let name_after_update: str = sql.scalar("SELECT name FROM live_pg_log_items WHERE id = 1", [])?
+        let delete_row = live_pg_log_item_row()
+        let delete_version = row_version_token(LIVE_PG_VERSION_KEY, "live_pg_log_items", "1", 0i64, ["id", "name", "note"], delete_row)
+        let deleted = sql_write_delete("live_pg_log_items", ["id", "name", "note"], "id", DbValue.Int(1i64), LIVE_PG_VERSION_KEY, delete_version, live_pg_log_draft("delete"))
+        let count_after_delete: i64 = sql.scalar("SELECT COUNT(*) FROM live_pg_log_items", [])?
+        // Then
+        assert created is .Err(.Database)
+        assert count_after_create == 0i64
+        assert updated is .Err(.Database)
+        assert name_after_update == "Before"
+        assert deleted is .Err(.Database)
+        assert count_after_delete == 1i64
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_log_items; DROP TABLE IF EXISTS matron_change_log; DROP TABLE IF EXISTS matron_row_versions")?
+        // A form that omits the primary key still gets a stored key from RETURNING.
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_auto; CREATE TABLE live_pg_auto (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE matron_change_log (at BIGINT NOT NULL, actor_id TEXT NOT NULL, actor_label TEXT NOT NULL, action TEXT NOT NULL, table_name TEXT NOT NULL, row_key TEXT NOT NULL, columns TEXT NOT NULL); CREATE TABLE matron_row_versions (table_name TEXT NOT NULL, row_key TEXT NOT NULL, revision BIGINT NOT NULL, PRIMARY KEY (table_name, row_key))")?
+        let auto_draft = ChangeLogDraft {
+            at: 4000i64,
+            actor_id: "live",
+            actor_label: "Live Tester",
+            action: "create",
+            table_name: "live_pg_auto",
+        }
+        let auto_created = sql_write_create(
+            "live_pg_auto",
+            ["name"],
+            [DbValue.Text("Auto")],
+            "id",
+            auto_draft,
+            "name",
+        )
+        let auto_name: str = sql.scalar("SELECT name FROM live_pg_auto WHERE id = 1", [])?
+        let auto_logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log WHERE table_name = 'live_pg_auto' AND row_key = '1'", [])?
+        let auto_revisions: i64 = sql.scalar("SELECT COUNT(*) FROM matron_row_versions WHERE table_name = 'live_pg_auto' AND row_key = '1' AND revision = 1", [])?
+        let .Ok(auto_result) = auto_created else { assert false; return }
+        assert auto_result.row_key == "1"
+        assert auto_name == "Auto"
+        assert auto_logs == 1i64
+        assert auto_revisions == 1i64
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_auto; DROP TABLE IF EXISTS matron_change_log; DROP TABLE IF EXISTS matron_row_versions")?
+    }
+}
