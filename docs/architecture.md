@@ -325,14 +325,24 @@ Schema and catalog reads (`sql_table_exists`, `sql_table_has_columns` and the ca
 `src/relations.blood`) read metadata, not application rows. `matron_*` tables are Matron internals
 and are not subject to row scope.
 
-Every listed function takes a `TableScope` built from `Policy.scope(who, table)` and adds its
-condition to the query; no application-table query function accepts an unscoped call. `None` from
-`Policy.scope` allows every row, an empty or invalid `Query` and an `AuthError` answer `503` before
-any query. Rows outside the scope are indistinguishable from missing rows (`404`, hidden counts and
-pages, filtered foreign-key choices). Create and update verify the resulting row inside their
-transaction and roll back with `403` when it falls outside the scope. Related rows in delete
-impact are read with the child and parent scopes; an out-of-scope related row blocks the delete
-and shows only "There is related data you cannot view." without fetching or naming the row.
+Every listed function takes a `TableScope` built from `Policy.scope(who, table)`,
+`Policy.scope_for(who, Read, table)` and the action-specific `scope_for`, combined by AND; no
+application-table query function accepts an unscoped call. `None` allows every row, an empty or
+invalid `Query` and an `AuthError` answer `503` before any query (delete preview and execution
+resolve the root scope before opening a transaction or reading the catalog). Rows outside the
+scope are indistinguishable from missing rows (`404`, hidden counts and pages, filtered
+foreign-key choices); a list `q` with no registered search columns is ignored instead of forming
+invalid SQL. Create and update verify the resulting row inside their transaction and roll back
+with `403` when it falls outside the scope. An update that changes a column referenced by an
+`ON UPDATE CASCADE`, `SET NULL` or `SET DEFAULT` foreign key (including a generated column or a
+SQLite column whose catalog case differs) is refused with `403` and rolled back rather than
+changing related rows without their own checks and audit entries. Related rows in delete impact
+are read with the child action scope and an explicit unrestricted scope on the already-authorized
+parent row; an out-of-scope related row blocks the delete and shows only "There is related data
+you cannot view." without fetching or naming the row. `SET NULL`/`SET DEFAULT` previews merge all
+planned changes per child and evaluate the final row against the child's update scope, using the
+real row for unchanged columns so collation rules match, and block when that result would leave
+scope.
 
 ## Matron tables and session accounts
 
@@ -343,14 +353,19 @@ and shows only "There is related data you cannot view." without fetching or nami
   version below an already applied app migration. Matron never creates tables at request time.
   Missing required tables or columns fail app startup with a `http.RouteConflict.InvalidPattern`
   reason naming the table. Apps combining `Identity.Session` and `Policy.ByRole` also run the
-  separate single migration `matron.role_migrations(start_version)` for `matron_admin_roles`
-  (`username`, `role`, primary key both); that table is required only for that combination, so
-  session-only and phase 1-3 apps keep their migration numbers and schema.
-  `matron_admin_roles` stores one row per `(username, role)` pair. `assign_admin_role` requires an
-  existing account and upserts idempotently; `revoke_admin_role` removes one pair. Sessions load
-  roles on every `identify` through the session lookup (skipping the query when the table does not
-  exist), so a revocation or assignment applies on the next request without touching the session
-  row; login also loads roles for the pre-session policy check.
+  separate `matron.role_migrations(start_version)` for `matron_admin_roles`; apps also run
+  `matron.role_fk_migration(version)` with a free version from their own sequence (new apps and
+  upgrades): it rebuilds the table with a foreign key to `matron_admin_accounts(username)`
+  (`ON DELETE CASCADE ON UPDATE CASCADE`) while preserving grants that belong to existing
+  accounts. That table is required only for that combination, so session-only and phase 1-3 apps
+  keep their migration numbers and schema. `matron_admin_roles` stores one row per
+  `(username, role)` pair; deleting an account removes its roles so a replacement with the same
+  username inherits nothing. `assign_admin_role` requires an existing
+  account, locks it on PostgreSQL and upserts idempotently; `revoke_admin_role` removes one pair.
+  Sessions load roles on every `identify` through the session lookup (skipping the query only when
+  the catalog confirms the table is absent; catalog errors propagate as `503`), so a revocation or
+  assignment applies on the next request without touching the session row; login also loads roles
+  for the pre-session policy check.
 - `matron_admin_accounts` stores `username` (primary key), `label`, random `password_salt` and
   `password_hash` (Argon2id, 19 MiB, two iterations, one lane, 32-byte output). `password_hash`
   is compared with `std.crypto.ct_eq`.
@@ -407,12 +422,14 @@ and shows only "There is related data you cannot view." without fetching or nami
 - Cell functions and widget functions support `bool`, `i8`..`i64`, `u8`..`u64`, `f32`, `f64`,
   `str`, and each of those wrapped in `Option<T>`. Unsupported column types use default
   rendering only and cannot be registered as form fields or widgets.
-- `Action` has `Read`, `Create`, `Update`, `Delete`. `Policy` has `allows`, default `scope`
-  (`None` allows every row), `validate` and `roles_required` (both default off). `Policy.ReadOnly`
-  allows `Read` only; `Policy.Full` allows every action. `Policy.ByRole(rules)` takes typed rules
-  built with `role_rule(role, column, actions)` or `role_rule_scoped(role, column, actions, scope)`;
-  missing or unknown roles allow nothing, multiple roles union actions and row scopes, and an app
-  layer wrapping `Policy` can add another scope condition with `sql.and_all`. `Principal` carries
+- `Action` has `Read`, `Create`, `Update`, `Delete`. `Policy` has `allows`, default `scope` and
+  action-specific `scope_for` (`None` allows every row / adds no condition), `validate` and
+  `roles_required` (both default off). `Policy.ReadOnly` allows `Read` only; `Policy.Full` allows
+  every action. `Policy.ByRole(rules)` takes typed rules built with `role_rule(role, column, actions)`
+  or `role_rule_scoped(role, column, actions, scope)`; missing or unknown roles allow nothing,
+  multiple roles union actions and the row scopes of rules granting the requested action, and the
+  table-wide scope, Read scope and action scope are combined by AND; an app layer wrapping `Policy`
+  can add another scope condition with `sql.and_all`. `Principal` carries
   `roles: Vec<str> = []`. `Identity` has optional session operations with defaults that keep
   phase 1 strategies working: `authenticate`, `open_session`, `logout`, `session_enabled`,
   `required_tables`.
@@ -420,7 +437,7 @@ and shows only "There is related data you cannot view." without fetching or nami
   `assign_admin_role`, `revoke_admin_role`, `AccountError`,
   `LoginGrant { principal, credential }` and `SessionTicket { token, principal }` (public fields
   so app-written session strategies can return them), `migrations(start_version)`,
-  `role_migrations(start_version)`,
+  `role_migrations(start_version)`, `role_fk_migration(version)`,
   `CHANGE_LOG_TABLE`, `ADMIN_ACCOUNTS_TABLE`,
   `ADMIN_SESSIONS_TABLE`, `ADMIN_ROLES_TABLE`, `ROW_VERSIONS_TABLE`,
   `CSRF_KEY_MIN_BYTES`, `CSRF_TOKEN_TTL_NS`, `MAX_FORM_BODY_BYTES`, `LOGIN_PATH`, `LOGOUT_PATH`,

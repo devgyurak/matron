@@ -26,6 +26,60 @@ priv struct ScopeOrder {
     priv item_id: Option<i64>,
 }
 
+@derive(sql.Table)
+@sql.Table(name: "scope_codes")
+priv struct ScopeCode {
+    priv id: i64,
+    priv code: str,
+    priv branch: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "scope_loose")
+priv struct ScopeLoose {
+    priv id: i64,
+    priv parent_id: Option<i64>,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "scope_multi_parents")
+priv struct ScopeMultiParent {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "scope_multi_loose")
+priv struct ScopeMultiLoose {
+    priv id: i64,
+    priv item_id: Option<i64>,
+    priv other_id: Option<i64>,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "scope_coll_parents")
+priv struct ScopeCollParent {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "scope_coll")
+priv struct ScopeColl {
+    priv id: i64,
+    priv parent_id: Option<i64>,
+    priv branch: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "scope_gen_codes")
+priv struct ScopeGenCode {
+    priv id: i64,
+    priv source: str,
+    priv code: str,
+}
+
 priv layer ScopeSite: Site {
     fn models() -> Vec<Model> {
         let i = ScopeItem.c()
@@ -49,6 +103,35 @@ priv layer ScopeSite: Site {
                     matron.input(o.title),
                     matron.optional_foreign_key(o.item_id, i.id, i.name),
                 ],
+            }),
+            matron.model<ScopeCode>(.{
+                list: [matron.col(ScopeCode.c().id), matron.col(ScopeCode.c().code), matron.col(ScopeCode.c().branch)],
+                form: [
+                    matron.input(ScopeCode.c().id),
+                    matron.input(ScopeCode.c().code),
+                    matron.input(ScopeCode.c().branch),
+                ],
+            }),
+            matron.model<ScopeLoose>(.{
+                list: [matron.col(ScopeLoose.c().id), matron.col(ScopeLoose.c().parent_id), matron.col(ScopeLoose.c().label)],
+            }),
+            matron.model<ScopeMultiParent>(.{
+                list: [matron.col(ScopeMultiParent.c().id), matron.col(ScopeMultiParent.c().name)],
+                form: [matron.input(ScopeMultiParent.c().id), matron.input(ScopeMultiParent.c().name)],
+            }),
+            matron.model<ScopeMultiLoose>(.{
+                list: [matron.col(ScopeMultiLoose.c().id), matron.col(ScopeMultiLoose.c().item_id), matron.col(ScopeMultiLoose.c().other_id)],
+            }),
+            matron.model<ScopeCollParent>(.{
+                list: [matron.col(ScopeCollParent.c().id), matron.col(ScopeCollParent.c().name)],
+                form: [matron.input(ScopeCollParent.c().id), matron.input(ScopeCollParent.c().name)],
+            }),
+            matron.model<ScopeColl>(.{
+                list: [matron.col(ScopeColl.c().id), matron.col(ScopeColl.c().parent_id), matron.col(ScopeColl.c().branch)],
+            }),
+            matron.model<ScopeGenCode>(.{
+                list: [matron.col(ScopeGenCode.c().id), matron.col(ScopeGenCode.c().source), matron.col(ScopeGenCode.c().code)],
+                form: [matron.input(ScopeGenCode.c().id), matron.input(ScopeGenCode.c().source)],
             }),
         ]
     }
@@ -87,6 +170,18 @@ priv layer ScopePolicy: Policy {
         if table == "scope_children" {
             return .Some(sql.eq(ScopeChild.c().branch, who.id.clone()))
         }
+        if table == "scope_codes" {
+            return .Some(sql.eq(ScopeCode.c().branch, who.id.clone()))
+        }
+        if table == "scope_loose" {
+            return .Some(sql.is_not_null(ScopeLoose.c().parent_id))
+        }
+        if table == "scope_multi_loose" {
+            return .Some(sql.or_all([sql.is_not_null(ScopeMultiLoose.c().item_id), sql.is_not_null(ScopeMultiLoose.c().other_id)]))
+        }
+        if table == "scope_coll" {
+            return .Some(sql.eq(ScopeColl.c().branch, "east"))
+        }
         .None
     }
 }
@@ -104,6 +199,18 @@ priv layer ScopeFailPolicy: Policy {
     }
 }
 
+priv layer ScopeNoSearchSite: Site {
+    fn models() -> Vec<Model> {
+        let i = ScopeItem.c()
+        [
+            matron.model<ScopeItem>(.{
+                list: [matron.col(i.id), matron.col(i.name), matron.col(i.branch)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
 priv layer ScopeEmptyPolicy: Policy {
     fn allows(_who: Principal, _action: Action, _table: str) -> bool {
         true
@@ -118,12 +225,30 @@ priv fn scope_setup() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE scope_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, branch TEXT NOT NULL)")?
     sql.exec_script("CREATE TABLE scope_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES scope_items(id) ON DELETE CASCADE, label TEXT NOT NULL, branch TEXT NOT NULL)")?
     sql.exec_script("CREATE TABLE scope_orders (id BIGINT PRIMARY KEY, title TEXT NOT NULL, item_id BIGINT REFERENCES scope_items(id))")?
+    sql.exec_script("CREATE TABLE scope_codes (id BIGINT PRIMARY KEY, Code TEXT NOT NULL UNIQUE, branch TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_code_children (id BIGINT PRIMARY KEY, parent_code TEXT NOT NULL REFERENCES scope_codes(Code) ON UPDATE CASCADE, label TEXT NOT NULL, branch TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_loose (id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES scope_items(id) ON DELETE SET NULL, label TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_multi_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_multi_loose (id BIGINT PRIMARY KEY, item_id BIGINT REFERENCES scope_multi_parents(id) ON DELETE SET NULL, other_id BIGINT REFERENCES scope_multi_parents(id) ON DELETE SET NULL)")?
+    sql.exec_script("CREATE TABLE scope_coll_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_coll (id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES scope_coll_parents(id) ON DELETE SET NULL, branch TEXT COLLATE NOCASE NOT NULL)")?
+    sql.exec_script("CREATE TABLE scope_gen_codes (id BIGINT PRIMARY KEY, source TEXT NOT NULL, code TEXT GENERATED ALWAYS AS (upper(source)) STORED UNIQUE)")?
+    sql.exec_script("CREATE TABLE scope_gen_children (id BIGINT PRIMARY KEY, parent_code TEXT NOT NULL REFERENCES scope_gen_codes(code) ON UPDATE CASCADE)")?
     let _ = sql.migrate(migrations(1i64))?
 }
 
 priv fn scope_seed() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("INSERT INTO scope_items (id, name, branch) VALUES (1, 'East One', 'east'), (2, 'West One', 'west'), (3, 'East Two', 'east')")?
     sql.exec_script("INSERT INTO scope_children (id, parent_id, label, branch) VALUES (10, 1, 'EastChild', 'east'), (11, 1, 'WestChild', 'west')")?
+    sql.exec_script("INSERT INTO scope_codes (id, code, branch) VALUES (1, 'CODE1', 'east')")?
+    sql.exec_script("INSERT INTO scope_code_children (id, parent_code, label, branch) VALUES (30, 'CODE1', 'Hidden Child', 'west')")?
+    sql.exec_script("INSERT INTO scope_loose (id, parent_id, label) VALUES (40, 3, 'Loose Child')")?
+    sql.exec_script("INSERT INTO scope_multi_parents (id, name) VALUES (1, 'Multi Parent')")?
+    sql.exec_script("INSERT INTO scope_multi_loose (id, item_id, other_id) VALUES (50, 1, 1)")?
+    sql.exec_script("INSERT INTO scope_coll_parents (id, name) VALUES (1, 'Coll Parent')")?
+    sql.exec_script("INSERT INTO scope_coll (id, parent_id, branch) VALUES (60, 1, 'EAST')")?
+    sql.exec_script("INSERT INTO scope_gen_codes (id, source) VALUES (1, 'a')")?
+    sql.exec_script("INSERT INTO scope_gen_children (id, parent_code) VALUES (70, 'A')")?
 }
 
 priv fn scope_seed_many(n: u64) needs { sql.Db } fails { sql.Error } {
@@ -485,6 +610,82 @@ test "given an empty scope condition, when the list is requested, then it is 503
     }
 }
 
+test "given a scoped model with no search columns, when a query parameter is present, then the scoped list still loads" {
+    // Given
+    // When
+    provide { ScopeNoSearchSite, ScopeIdentity, ScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        let res = write_get("/scope_items?q=East")
+        let body = write_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("East One")
+        assert !body.contains("West One")
+    }
+}
+
+test "given an update that cascades to an out-of-scope child, when the edit is posted, then it is 403 and rolled back" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        let form = write_get("/~matron/scope_codes/edit?id=1")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let res = write_post_form(
+            "/~matron/scope_codes/edit?id=1",
+            "csrf_token=${csrf}&version=${version}&code=CODE2&branch=east",
+        )
+        let parent: str = sql.scalar("SELECT code FROM scope_codes WHERE id = 1", [])?
+        let child: str = sql.scalar("SELECT parent_code FROM scope_code_children WHERE id = 30", [])?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 403u16
+        assert parent == "CODE1"
+        assert child == "CODE1"
+        assert scope_log_count()? == 0i64
+    }
+}
+
+test "given a related row that would leave its update scope, when delete is previewed and posted, then it is blocked" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        // When
+        let preview = write_get("/~matron/scope_items/delete?id=3")
+        let body = write_body(preview)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        let posted = write_post_form("/~matron/scope_items/delete?id=3", "csrf_token=${csrf}&version=${version}")
+        let item: i64 = sql.scalar("SELECT COUNT(*) FROM scope_items WHERE id = 3", [])?
+        let child: Option<i64> = sql.scalar_opt("SELECT parent_id FROM scope_loose WHERE id = 40", [])?
+        // Then
+        assert preview.status == 200u16
+        assert !body.contains("type=\"submit\">Delete</button>")
+        assert body.contains("You may not delete or change related data.")
+        assert posted.status == 403u16
+        assert item == 1i64
+        assert child is .Some { .. }
+        assert scope_log_count()? == 0i64
+    }
+}
+
+test "given a failing scope on delete preview, when the preview is requested, then it is 503" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopeFailPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        // When
+        let res = write_get("/~matron/scope_items/delete?id=1")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
 test "given a failing scope on a foreign-key target, when a form is requested, then it is 503" {
     // Given
     provide { ScopeSite, ScopeIdentity, ScopeFailPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
@@ -494,5 +695,69 @@ test "given a failing scope on a foreign-key target, when a form is requested, t
         let res = write_get("/~matron/scope_orders/new")
         // Then
         assert res.status == 503u16
+    }
+}
+
+test "given a child with two set null references, when delete preview runs, then the combined row leaving scope blocks it" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        // When
+        let preview = write_get("/~matron/scope_multi_parents/delete?id=1")
+        let body = write_body(preview)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        let posted = write_post_form("/~matron/scope_multi_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent: i64 = sql.scalar("SELECT COUNT(*) FROM scope_multi_parents WHERE id = 1", [])?
+        // Then
+        assert preview.status == 200u16
+        assert !body.contains("type=\"submit\">Delete</button>")
+        assert body.contains("You may not delete or change related data.")
+        assert posted.status == 403u16
+        assert parent == 1i64
+        assert scope_log_count()? == 0i64
+    }
+}
+
+test "given a nocase child scope, when delete preview clears an unrelated foreign key, then delete stays allowed" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        // When
+        let preview = write_get("/~matron/scope_coll_parents/delete?id=1")
+        let body = write_body(preview)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        let posted = write_post_form("/~matron/scope_coll_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let child_parent: Option<i64> = sql.scalar_opt("SELECT parent_id FROM scope_coll WHERE id = 60", [])?
+        // Then
+        assert preview.status == 200u16
+        assert body.contains("type=\"submit\">Delete</button>")
+        assert posted.status == 303u16
+        assert child_parent is .None
+    }
+}
+
+test "given a generated key referenced by a cascade, when its source column is edited, then it is 403 and rolled back" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        let form = write_get("/~matron/scope_gen_codes/edit?id=1")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let res = write_post_form("/~matron/scope_gen_codes/edit?id=1", "csrf_token=${csrf}&version=${version}&source=b")
+        let source: str = sql.scalar("SELECT source FROM scope_gen_codes WHERE id = 1", [])?
+        let child: str = sql.scalar("SELECT parent_code FROM scope_gen_children WHERE id = 70", [])?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 403u16
+        assert source == "a"
+        assert child == "A"
+        assert scope_log_count()? == 0i64
     }
 }

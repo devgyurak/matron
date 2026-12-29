@@ -1,0 +1,47 @@
+/// PostgreSQL role table migration and cascade tests.
+namespace matron
+
+priv fn lp_roles_reset_schema(url: str, schema: str) -> () needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
+    let admin_cfg: pg.Config = pg.Config.from_url(url)?
+    let admin = pg.connect(admin_cfg)?
+    defer pg.Conn.close(move admin)
+    let _ = pg.Conn.exec(mut admin, "DROP SCHEMA IF EXISTS ${schema} CASCADE", [], 0u64, pg.PrepareMode.Auto)?
+    let _ = pg.Conn.exec(mut admin, "CREATE SCHEMA ${schema}", [], 0u64, pg.PrepareMode.Auto)?
+}
+
+@tag("live_pg")
+test "given PostgreSQL old role table, when role migrations run, then grants survive and account deletion cascades" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_roles_reset_schema(url.clone(), "matron_lp_roles")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_roles"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+    } {
+        let _ = sql.migrate(migrations(1i64))?
+        let _ = sql.migrate(role_migrations(5i64))?
+        create_admin_account("alice", "secret-pass")?
+        assign_admin_role("alice", "reader")?
+        let app_mig = sql.Migration { version: 6i64, name: "app_own", up: "CREATE TABLE app_own (id BIGINT PRIMARY KEY)" }
+        let _ = sql.migrate([app_mig])?
+        // When
+        let _ = sql.migrate([role_fk_migration(7i64)])?
+        let preserved: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice' AND role = 'reader'", [])?
+        let _ = sql.exec("DELETE FROM matron_admin_accounts WHERE username = 'alice'", [])?
+        let after: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice'", [])?
+        // Then
+        assert preserved == 1i64
+        assert after == 0i64
+    }
+}

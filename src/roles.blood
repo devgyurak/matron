@@ -44,6 +44,42 @@ priv fn role_name_valid(role: str) -> bool {
     true
 }
 
+priv fn role_scope_for_action(
+    rules: Vec<RoleRule>,
+    who: Principal,
+    table: str,
+    action: Option<Action>,
+) -> Option<sql.Query> {
+    let matched: bool = false
+    let all_rows: bool = false
+    let parts: Vec<sql.Query> = []
+    for i in 0u64..rules.len() {
+        let r = rules[i]
+        if r.table != table || !who.roles.contains(r.role.clone()) {
+            continue
+        }
+        let action_matches: bool = match action {
+            .None => true,
+            .Some(a) => r.actions.contains(a),
+        }
+        if !action_matches {
+            continue
+        }
+        matched = true
+        match r.scope.clone() {
+            .None => all_rows = true,
+            .Some(q) => parts.push(q),
+        }
+    }
+    if !matched || (!all_rows && parts.len() == 0u64) {
+        return .Some(sql_no_rows_condition())
+    }
+    if all_rows {
+        return .None
+    }
+    .Some(sql_or_conditions(parts))
+}
+
 /// Policy driven by role rules. A principal without roles, or with only unknown roles, is allowed
 /// nothing. Multiple roles union their actions and row scopes; one unrestricted matching rule
 /// removes the row restriction. `Identity.Session` reads roles from `matron_admin_roles` on every
@@ -60,26 +96,11 @@ pub layer Policy.ByRole(move rules: Vec<RoleRule>): Policy {
     }
 
     fn scope(who: Principal, table: str) -> Option<sql.Query> {
-        let matched: bool = false
-        let all_rows: bool = false
-        let parts: Vec<sql.Query> = []
-        for i in 0u64..rules.len() {
-            let r = rules[i]
-            if r.table == table && who.roles.contains(r.role.clone()) {
-                matched = true
-                match r.scope.clone() {
-                    .None => all_rows = true,
-                    .Some(q) => parts.push(q),
-                }
-            }
-        }
-        if !matched || (!all_rows && parts.len() == 0u64) {
-            return .Some(sql_no_rows_condition())
-        }
-        if all_rows {
-            return .None
-        }
-        .Some(sql_or_conditions(parts))
+        role_scope_for_action(rules.clone(), who, table, Option<Action>.None)
+    }
+
+    fn scope_for(who: Principal, action: Action, table: str) -> Option<sql.Query> {
+        role_scope_for_action(rules.clone(), who, table, .Some(action))
     }
 
     fn validate() -> Option<str> {

@@ -60,6 +60,12 @@ priv layer RoleReaderCreatorIdentity: Identity {
     }
 }
 
+priv layer RoleEastCreatorIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u-e", label: "East Creator", roles: ["east", "creator"] })
+    }
+}
+
 priv layer RoleEastIdentity: Identity {
     fn identify(_req: http.Request) -> Option<Principal> {
         .Some(Principal { id: "acme", label: "East Acme", roles: ["east"] })
@@ -103,6 +109,7 @@ priv fn role_setup() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("INSERT INTO role_items (id, name, branch, tenant) VALUES (1, 'East Acme', 'east', 'acme'), (2, 'East Other', 'east', 'other'), (3, 'West Acme', 'west', 'acme')")?
     let _ = sql.migrate(migrations(1i64))?
     let _ = sql.migrate(role_migrations(5i64))?
+    let _ = sql.migrate([role_fk_migration(6i64)])?
 }
 
 priv fn role_setup_read() needs { sql.Db } fails { sql.Error } {
@@ -215,6 +222,23 @@ test "given two scoped roles, when the list is requested, then their row scopes 
     }
 }
 
+test "given an unscoped create role and a scoped read role, when the list and edit are requested, then other rows stay hidden" {
+    // Given
+    let rules = role_rules()
+    // When
+    provide { RoleSite, RoleEastCreatorIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let list = write_get("/role_items")
+        let body = write_body(list)
+        let edit = write_get("/~matron/role_items/edit?id=3")
+        // Then
+        assert list.status == 200u16
+        assert body.contains("East Acme")
+        assert !body.contains("West Acme")
+        assert edit.status == 404u16
+    }
+}
+
 test "given a wrapper around ByRole, when scopes are combined, then both conditions filter the list" {
     // Given
     let rules = role_rules()
@@ -296,16 +320,39 @@ test "given Session and ByRole without the role table, when routes compile, then
     }
 }
 
-test "given role migrations, when compared with migrations, then only one extra table is provided" {
+test "given role migrations, when compared with migrations, then the table and fk upgrade are separate" {
     // Given
     let base = migrations(1i64)
     let roles = role_migrations(5i64)
+    let fk = role_fk_migration(7i64)
     // When
     // Then
     assert base.len() == 4u64
     assert roles.len() == 1u64
     assert roles[0].name == "matron_admin_roles"
     assert roles[0].version == 5i64
+    assert fk.name == "matron_admin_roles_fk"
+    assert fk.version == 7i64
+}
+
+test "given an old role table without the account foreign key, when role migrations run, then grants survive and the account cascade applies" {
+    // Given
+    provide { RoleSite, RoleReaderIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        let _ = sql.migrate(role_migrations(5i64))?
+        create_admin_account("alice", "secret-pass")?
+        assign_admin_role("alice", "reader")?
+        let app_mig = sql.Migration { version: 6i64, name: "app_own", up: "CREATE TABLE app_own (id BIGINT PRIMARY KEY)" }
+        let _ = sql.migrate([app_mig])?
+        // When
+        let _ = sql.migrate([role_fk_migration(7i64)])?
+        let preserved: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice' AND role = 'reader'", [])?
+        let _ = sql.exec("DELETE FROM matron_admin_accounts WHERE username = 'alice'", [])?
+        let after: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice'", [])?
+        // Then
+        assert preserved == 1i64
+        assert after == 0i64
+    }
 }
 
 test "given an existing account, when a role is assigned then revoked, then the change is stored and removed" {
@@ -340,6 +387,23 @@ test "given a missing account, when a role is assigned, then it fails with Accou
     }
 }
 
+test "given a deleted account, when a replacement with the same name is created, then the old roles are gone" {
+    // Given
+    provide { RoleSite, RoleReaderIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        role_setup()?
+        create_admin_account("alice", "secret-pass")?
+        assign_admin_role("alice", "reader")?
+        // When
+        let _ = sql.exec("DELETE FROM matron_admin_accounts WHERE username = 'alice'", [])?
+        let roles_after_delete: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice'", [])?
+        create_admin_account("alice", "new-pass")?
+        let roles_after_replace: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice'", [])?
+        // Then
+        assert roles_after_delete == 0i64
+        assert roles_after_replace == 0i64
+    }
+}
+
 test "given a session with a role, when the role is revoked, then the next request is blocked and assigning it again restores access" {
     // Given
     let rules = role_rules()
@@ -360,5 +424,37 @@ test "given a session with a role, when the role is revoked, then the next reque
         assert before.status == 200u16
         assert after.status == 403u16
         assert again.status == 200u16
+    }
+}
+
+priv fn role_split_rules() -> Vec<RoleRule> {
+    let r = RoleItem.c()
+    [
+        matron.role_rule_scoped("ro", r.id, [Action.Read], sql.eq(r.branch, "east")),
+        matron.role_rule_scoped("rw", r.id, [Action.Update], sql.eq(r.branch, "west")),
+    ]
+}
+
+priv layer RoleSplitIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u-split", label: "Split", roles: ["ro", "rw"] })
+    }
+}
+
+test "given read and update roles with different row scopes, when edit is requested, then a read-hidden row is 404" {
+    // Given
+    let rules = role_split_rules()
+    // When
+    provide { RoleSite, RoleSplitIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let list = write_get("/role_items")
+        let edit = write_get("/~matron/role_items/edit?id=3")
+        let edit_east = write_get("/~matron/role_items/edit?id=1")
+        // Then
+        assert list.status == 200u16
+        assert write_body(list).contains("East Acme")
+        assert !write_body(list).contains("West Acme")
+        assert edit.status == 404u16
+        assert edit_east.status == 404u16
     }
 }

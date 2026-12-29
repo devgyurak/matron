@@ -26,6 +26,22 @@ priv struct LpScopeOrder {
     priv item_id: Option<i64>,
 }
 
+@derive(sql.Table)
+@sql.Table(name: "lp_scope_codes")
+priv struct LpScopeCode {
+    priv id: i64,
+    priv code: str,
+    priv branch: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_scope_loose")
+priv struct LpScopeLoose {
+    priv id: i64,
+    priv parent_id: Option<i64>,
+    priv label: str,
+}
+
 priv layer LpScopeSite: Site {
     fn models() -> Vec<Model> {
         let i = LpScopeItem.c()
@@ -49,6 +65,17 @@ priv layer LpScopeSite: Site {
                     matron.input(o.title),
                     matron.optional_foreign_key(o.item_id, i.id, i.name),
                 ],
+            }),
+            matron.model<LpScopeCode>(.{
+                list: [matron.col(LpScopeCode.c().id), matron.col(LpScopeCode.c().code), matron.col(LpScopeCode.c().branch)],
+                form: [
+                    matron.input(LpScopeCode.c().id),
+                    matron.input(LpScopeCode.c().code),
+                    matron.input(LpScopeCode.c().branch),
+                ],
+            }),
+            matron.model<LpScopeLoose>(.{
+                list: [matron.col(LpScopeLoose.c().id), matron.col(LpScopeLoose.c().parent_id), matron.col(LpScopeLoose.c().label)],
             }),
         ]
     }
@@ -74,6 +101,12 @@ priv layer LpScopePolicy: Policy {
         if table == "lp_scope_children" {
             return .Some(sql.eq(LpScopeChild.c().branch, who.id.clone()))
         }
+        if table == "lp_scope_codes" {
+            return .Some(sql.eq(LpScopeCode.c().branch, who.id.clone()))
+        }
+        if table == "lp_scope_loose" {
+            return .Some(sql.is_not_null(LpScopeLoose.c().parent_id))
+        }
         .None
     }
 }
@@ -90,7 +123,13 @@ priv fn lp_scope_setup() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE lp_scope_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, branch TEXT NOT NULL)")?
     sql.exec_script("CREATE TABLE lp_scope_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES lp_scope_items(id) ON DELETE CASCADE, label TEXT NOT NULL, branch TEXT NOT NULL)")?
     sql.exec_script("CREATE TABLE lp_scope_orders (id BIGINT PRIMARY KEY, title TEXT NOT NULL, item_id BIGINT REFERENCES lp_scope_items(id))")?
+    sql.exec_script("CREATE TABLE lp_scope_codes (id BIGINT PRIMARY KEY, code TEXT NOT NULL UNIQUE, branch TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE lp_scope_code_children (id BIGINT PRIMARY KEY, parent_code TEXT NOT NULL REFERENCES lp_scope_codes(code) ON UPDATE CASCADE, branch TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE lp_scope_loose (id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES lp_scope_items(id) ON DELETE SET NULL, label TEXT NOT NULL)")?
     sql.exec_script("INSERT INTO lp_scope_items (id, name, branch) VALUES (1, 'East One', 'east'), (2, 'West One', 'west'), (3, 'East Two', 'east')")?
+    sql.exec_script("INSERT INTO lp_scope_codes (id, code, branch) VALUES (1, 'CODE1', 'east')")?
+    sql.exec_script("INSERT INTO lp_scope_code_children (id, parent_code, branch) VALUES (30, 'CODE1', 'west')")?
+    sql.exec_script("INSERT INTO lp_scope_loose (id, parent_id, label) VALUES (40, 3, 'Loose Child')")?
     sql.exec_script("INSERT INTO lp_scope_children (id, parent_id, label, branch) VALUES (10, 1, 'EastChild', 'east'), (11, 1, 'WestChild', 'west')")?
     let _ = sql.migrate(migrations(1i64))?
 }
@@ -411,5 +450,89 @@ test "given PostgreSQL scope, when a foreign-key search runs, then other rows ar
         assert res.status == 200u16
         assert result.contains("No matches.")
         assert !result.contains("West Extra")
+    }
+}
+
+
+@tag("live_pg")
+test "given PostgreSQL scope, when an update cascades to an out-of-scope child, then it is 403 and rolled back" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_ext1")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_ext1"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpScopeSite,
+        LpScopeIdentity,
+        LpScopePolicy,
+        App,
+    } {
+        lp_scope_setup()?
+        let form = write_get("/~matron/lp_scope_codes/edit?id=1")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let res = write_post_form("/~matron/lp_scope_codes/edit?id=1", "csrf_token=${csrf}&version=${version}&code=CODE2&branch=east")
+        let parent: str = sql.scalar("SELECT code FROM lp_scope_codes WHERE id = 1", [])?
+        let child: str = sql.scalar("SELECT parent_code FROM lp_scope_code_children WHERE id = 30", [])?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 403u16
+        assert parent == "CODE1"
+        assert child == "CODE1"
+        assert lp_scope_log_count()? == 0i64
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL scope, when set null would move a child out of update scope, then delete is blocked" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_ext2")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_ext2"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpScopeSite,
+        LpScopeIdentity,
+        LpScopePolicy,
+        App,
+    } {
+        lp_scope_setup()?
+        // When
+        let preview = write_get("/~matron/lp_scope_items/delete?id=3")
+        let body = write_body(preview)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        let posted = write_post_form("/~matron/lp_scope_items/delete?id=3", "csrf_token=${csrf}&version=${version}")
+        let item: i64 = sql.scalar("SELECT COUNT(*) FROM lp_scope_items WHERE id = 3", [])?
+        // Then
+        assert preview.status == 200u16
+        assert !body.contains("type=\"submit\">Delete</button>")
+        assert posted.status == 403u16
+        assert item == 1i64
+        assert lp_scope_log_count()? == 0i64
     }
 }

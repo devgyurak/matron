@@ -337,7 +337,7 @@ priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Res
     if !form_keys_valid(pairs, allowed) {
         return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
     }
-    let scope: TableScope = match policy_scope(who.clone(), m.meta.table.clone()) {
+    let scope: TableScope = match policy_scope_action(who.clone(), Action.Create, m.meta.table.clone()) {
         .Scoped(s) => s,
         .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
     }
@@ -437,7 +437,7 @@ priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Res
     let .Some(pk_name) = m.meta.pk else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
-    let scope: TableScope = match policy_scope(who.clone(), m.meta.table.clone()) {
+    let scope: TableScope = match policy_scope_action(who.clone(), Action.Update, m.meta.table.clone()) {
         .Scoped(s) => s,
         .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
     }
@@ -514,7 +514,7 @@ priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Re
     let .Some(pk_name) = m.meta.pk else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
-    let scope: TableScope = match policy_scope(who.clone(), m.meta.table.clone()) {
+    let scope: TableScope = match policy_scope_action(who.clone(), Action.Update, m.meta.table.clone()) {
         .Scoped(s) => s,
         .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
     }

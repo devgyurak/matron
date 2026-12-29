@@ -15,12 +15,23 @@ priv fn sql_query_valid(q: sql.Query) -> bool {
     !q.is_empty() && q.is_ok()
 }
 
+priv fn sql_query_option_valid(q: Option<sql.Query>) -> bool {
+    match q {
+        .None => true,
+        .Some(v) => !v.is_empty() && v.is_ok(),
+    }
+}
+
 priv fn sql_no_rows_condition() -> sql.Query {
     sql.frag("1 = 0")
 }
 
 priv fn sql_or_conditions(parts: Vec<sql.Query>) -> sql.Query {
     sql.or_all(parts.view_of())
+}
+
+priv fn sql_and_conditions(parts: [sql.Query]) -> sql.Query {
+    sql.and_all(parts)
 }
 
 priv fn scope_from_query(move q: sql.Query) -> Option<TableScope> {
@@ -302,7 +313,7 @@ priv fn sql_list_rows(
     }
     b.lit(" FROM ")
     b.push_ident(table)
-    if term is .Some(t) {
+    if term is .Some(t) && search_cols.len() > 0u64 {
         push_search_filter(mut b, search_cols, t)
         push_scope_and(mut b, scope)
     } else {
@@ -335,7 +346,7 @@ priv fn sql_count_rows(
     let b = sql.begin(6u64 + search_cols.len() * 2u64, 96u64)
     b.lit("SELECT COUNT(*) FROM ")
     b.push_ident(table)
-    if term is .Some(t) {
+    if term is .Some(t) && search_cols.len() > 0u64 {
         push_search_filter(mut b, search_cols, t)
         push_scope_and(mut b, scope)
     } else {
@@ -510,6 +521,25 @@ priv fn sql_table_has_columns(table: str, cols: [str]) -> bool needs { sql.Db } 
     match (try sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, s, params.view_of(), 0u64)) {
         .Ok(.Rows { .. }) => true,
         _ => false,
+    }
+}
+
+/// Whether `table` exists, distinguishing a missing table from a database failure.
+priv fn sql_table_exists_checked(table: str) -> Result<bool, DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 220u64)
+    if sql_is_postgres() {
+        b.lit("SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname = current_schema() AND c.relname = ")
+    } else {
+        b.lit("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ")
+    }
+    b.push_val(sql.Val.Text(table.clone()))
+    let rows = run_rows(b.finish())?
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(DbFailure {})
+    }
+    match rows[0].vals[0] {
+        DbValue.Int(n) => .Ok(n > 0i64),
+        _ => .Err(DbFailure {}),
     }
 }
 
@@ -836,6 +866,22 @@ priv fn sql_write_update(
             if set_cols.len() == 0u64 {
                 return WriteResult { row_key: stored_key, changed: "" }
             }
+            let blocked: bool = if sql_is_postgres() {
+                match sql_tx_pg_incoming_update_fk_modifies(tx, table.clone(), set_cols.clone()) {
+                    .Ok(v) => v,
+                    .Err(_) => fail WriteFailure.Database,
+                }
+            } else {
+                let no_names: Vec<str> = []
+                let cat: Catalog = match catalog_load(tx, no_names) {
+                    .Ok(c) => c,
+                    .Err(_) => fail WriteFailure.Database,
+                }
+                fk_update_modifies_rows(cat, table.clone(), set_cols.clone())
+            }
+            if blocked {
+                fail WriteFailure.Forbidden
+            }
             let up = sql.begin(12u64 + set_cols.len() * 2u64, 180u64)
             up.lit("UPDATE ")
             up.push_ident(table)
@@ -1127,8 +1173,10 @@ priv fn sql_account_lookup(username: str) -> Result<Option<AccountRow>, DbFailur
 
 priv fn sql_session_roles(username: str) -> Result<Vec<str>, DbFailure> needs { sql.Db } {
     let roles: Vec<str> = []
-    if !sql_table_exists(ADMIN_ROLES_TABLE) {
-        return .Ok(roles)
+    match sql_table_exists_checked(ADMIN_ROLES_TABLE) {
+        .Ok(false) => return .Ok(roles),
+        .Ok(true) => {},
+        .Err(_) => return .Err(DbFailure {}),
     }
     let b = sql.begin(2u64, 120u64)
     b.lit("SELECT role FROM ")
@@ -1155,7 +1203,11 @@ priv fn sql_admin_role_assign(username: str, role: str) -> Result<(), WriteFailu
     chk.push_ident(ADMIN_ACCOUNTS_TABLE)
     chk.lit(" WHERE username = ")
     chk.push_val(sql.Val.Text(username.clone()))
-    chk.lit(" LIMIT 2")
+    if sql_is_postgres() {
+        chk.lit(" FOR UPDATE")
+    } else {
+        chk.lit(" LIMIT 2")
+    }
     let ins = sql.begin(6u64, 220u64)
     ins.lit("INSERT INTO ")
     ins.push_ident(ADMIN_ROLES_TABLE)
@@ -1394,6 +1446,124 @@ priv fn sql_tx_catalog_tables(tx: sql.Tx) -> Result<Vec<str>, DbFailure> needs {
     .Ok(out)
 }
 
+priv fn sql_sqlite_unquote_ident(raw: str) -> str {
+    let s: str = raw.trim().clone()
+    if s.len() >= 2u64 {
+        let bs: [u8] = s
+        let first: u8 = bs[0]
+        let last: u8 = bs[bs.len() - 1u64]
+        if (first == '"' && last == '"') || (first == '`' && last == '`') || (first == '[' && last == ']') || (first == '\'' && last == '\'') {
+            return s[1u64..s.len() - 1u64].clone()
+        }
+    }
+    s.clone()
+}
+
+priv fn sql_sqlite_segment_collation(seg: str) -> Option<(str, str)> {
+    let trimmed: str = seg.trim().clone()
+    if trimmed.len() == 0u64 {
+        return .None
+    }
+    let tokens: Vec<str> = []
+    for part in trimmed.split(" ") {
+        let t: str = part.trim().clone()
+        if t.len() > 0u64 {
+            tokens.push(t)
+        }
+    }
+    if tokens.len() == 0u64 {
+        return .None
+    }
+    let first: str = sql_sqlite_unquote_ident(tokens[0].clone())
+    let upper: str = std.text.ascii_upper_str(first.clone())
+    if upper == "CONSTRAINT" || upper == "PRIMARY" || upper == "UNIQUE" || upper == "CHECK" || upper == "FOREIGN" {
+        return .None
+    }
+    for i in 0u64..tokens.len() {
+        let token: str = sql_sqlite_unquote_ident(tokens[i].clone())
+        if std.text.eq_ignore_ascii_case(token.clone(), "collate") {
+            if i + 1u64 < tokens.len() {
+                let next: str = tokens[i + 1u64].clone()
+                let cut: u64 = match (try std.text.find(next.clone(), ",")) {
+                    .Ok(p) => p,
+                    .Err(_) => next.len(),
+                }
+                let coll: str = sql_sqlite_unquote_ident(next[0..cut].clone())
+                if coll.len() > 0u64 {
+                    return .Some((first.clone(), coll))
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// SQLite column collations parsed from `sqlite_master.sql` for one table.
+priv fn sql_tx_sqlite_table_collations(tx: sql.Tx, table: str) -> Result<Vec<(str, str)>, DbFailure> needs { sql.Db } {
+    let q = sql.begin(2u64, 160u64)
+    q.lit("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ")
+    q.push_val(sql.Val.Text(table.clone()))
+    let rows = match tx_run_rows(tx, q.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(DbFailure {})
+    }
+    let sql_text: str = match rows[0].vals[0].clone() {
+        DbValue.Text(s) => s,
+        _ => return .Err(DbFailure {}),
+    }
+    let bs: [u8] = sql_text
+    let start: i64 = -1i64
+    for i in 0u64..bs.len() {
+        if start < 0i64 && bs[i] == '(' {
+            start = i.to_i64()
+        }
+    }
+    if start < 0i64 {
+        return .Ok([])
+    }
+    let out: Vec<(str, str)> = []
+    let quote: u8 = 0u8
+    let depth: i64 = 1i64
+    let seg_start: u64 = start.to_u64() + 1u64
+    let end_pos: u64 = bs.len()
+    for i in seg_start..bs.len() {
+        let b: u8 = bs[i]
+        if quote != 0u8 {
+            if b == quote {
+                quote = 0u8
+            }
+        } else if b == '\'' || b == '"' || b == '`' {
+            quote = b
+        } else if b == '[' {
+            quote = ']'
+        } else if b == '(' {
+            depth += 1i64
+        } else if b == ')' {
+            depth -= 1i64
+            if depth == 0i64 {
+                end_pos = i
+                break
+            }
+        } else if b == ',' && depth == 1i64 {
+            match sql_sqlite_segment_collation(sql_text[seg_start..i].clone()) {
+                .Some(pair) => out.push(pair),
+                .None => {},
+            }
+            seg_start = i + 1u64
+        }
+    }
+    if seg_start < end_pos {
+        match sql_sqlite_segment_collation(sql_text[seg_start..end_pos].clone()) {
+            .Some(pair) => out.push(pair),
+            .None => {},
+        }
+    }
+    .Ok(out)
+}
+
 /// SQLite PRAGMA table_info for a catalog table name (quoted as an identifier).
 priv fn sql_tx_sqlite_table_info(tx: sql.Tx, table: str) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
     let b = sql.begin(4u64, 120u64)
@@ -1428,10 +1598,40 @@ priv fn sql_tx_pg_fks(tx: sql.Tx) -> Result<Vec<DbRow>, DbFailure> needs { sql.D
     }
 }
 
+/// PostgreSQL incoming `ON UPDATE` foreign keys for the relation resolved by unqualified `table`
+/// through `search_path`. Each row has the referenced parent column name and a generated flag.
+priv fn sql_tx_pg_incoming_update_fk_modifies(tx: sql.Tx, table: str, cols: Vec<str>) -> Result<bool, DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 520u64)
+    b.lit("SELECT pa.attname, CASE WHEN pa.attgenerated <> '' THEN 1 ELSE 0 END FROM pg_constraint con JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS u(child_attnum, parent_attnum, ord) ON true JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.parent_attnum WHERE con.contype = 'f' AND con.confrelid = to_regclass(")
+    b.push_val(sql.Val.Text(table.clone()))
+    b.lit(") AND con.confupdtype IN ('c','n','d')")
+    let rows = match tx_run_rows(tx, b.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    for i in 0u64..rows.len() {
+        if rows[i].vals.len() != 2u64 {
+            return .Err(DbFailure {})
+        }
+        let name: str = match rows[i].vals[0].clone() {
+            DbValue.Text(s) => s,
+            _ => return .Err(DbFailure {}),
+        }
+        let generated: bool = db_true_value(rows[i].vals[1].clone())
+        if generated {
+            return .Ok(true)
+        }
+        if cols.contains(name) {
+            return .Ok(true)
+        }
+    }
+    .Ok(false)
+}
+
 /// PostgreSQL columns with nullability and default presence.
 priv fn sql_tx_pg_columns(tx: sql.Tx) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
-    let b = sql.begin(4u64, 700u64)
-    b.lit("SELECT c.relname, a.attname, CASE WHEN a.attnotnull THEN 1 ELSE 0 END, CASE WHEN ad.adnum IS NULL THEN 0 ELSE 1 END, COALESCE(pg_get_expr(ad.adbin, ad.adrelid), '') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum WHERE c.relkind IN ('r','p') AND n.nspname = current_schema() AND a.attnum > 0 AND NOT a.attisdropped ORDER BY c.relname, a.attnum")
+    let b = sql.begin(4u64, 920u64)
+    b.lit("SELECT c.relname, a.attname, CASE WHEN a.attnotnull THEN 1 ELSE 0 END, CASE WHEN ad.adnum IS NULL THEN 0 ELSE 1 END, COALESCE(pg_get_expr(ad.adbin, ad.adrelid), ''), format_type(a.atttypid, a.atttypmod), CASE WHEN a.attgenerated <> '' THEN 1 ELSE 0 END FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum WHERE c.relkind IN ('r','p') AND n.nspname = current_schema() AND a.attnum > 0 AND NOT a.attisdropped ORDER BY c.relname, a.attnum")
     match tx_run_rows(tx, b.finish()) {
         .Ok(rows) => .Ok(rows),
         .Err(_) => .Err(DbFailure {}),
@@ -1607,6 +1807,104 @@ priv fn sql_tx_select_fk_children(
     }
 }
 
+priv fn sql_safe_type_text(s: str) -> str {
+    if s.len() == 0u64 || s.len() > 128u64 {
+        return "TEXT"
+    }
+    let bs: [u8] = s
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        let digit = b >= '0' && b <= '9'
+        let extra = b == ' ' || b == '(' || b == ')' || b == ',' || b == '_' || b == '[' || b == ']'
+        if !(alpha || digit || extra) {
+            return "TEXT"
+        }
+    }
+    s.clone()
+}
+
+/// Evaluate a row scope against a planned post-update row. Unchanged columns are selected from
+/// the real table row so their collation and comparison semantics are preserved; changed columns
+/// are cast parameters. Used by delete preview for `SET NULL` / `SET DEFAULT`.
+priv fn sql_tx_row_matches_scope(
+    tx: sql.Tx,
+    table: str,
+    pk_cols: Vec<str>,
+    pk_vals: Vec<DbValue>,
+    cols: Vec<str>,
+    types: Vec<str>,
+    collations: Vec<str>,
+    original_vals: Vec<DbValue>,
+    planned_vals: Vec<DbValue>,
+    scope: TableScope,
+) -> Result<bool, DbFailure> needs { sql.Db } {
+    if cols.len() != planned_vals.len() || cols.len() != types.len()
+        || cols.len() != collations.len() || cols.len() != original_vals.len()
+        || pk_cols.len() != pk_vals.len() || pk_cols.len() == 0u64 {
+        return .Err(DbFailure {})
+    }
+    let q: sql.Query = match scope.condition {
+        .Some(q) => q,
+        .None => return .Ok(true),
+    }
+    let b = sql.begin(32u64 + cols.len() * 4u64 + pk_cols.len() * 4u64, 2048u64 + cols.len() * 128u64)
+    b.lit("SELECT 1 FROM (SELECT ")
+    for i in 0u64..cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        if db_values_equal(original_vals[i].clone(), planned_vals[i].clone()) {
+            b.push_ident(cols[i])
+            b.lit(" AS ")
+            b.push_ident(cols[i])
+        } else {
+            b.lit("CAST(")
+            b.push_val(sql_param_of(planned_vals[i].clone()))
+            b.lit(" AS ")
+            b.lit(sql_safe_type_text(types[i].clone()))
+            b.lit(")")
+            let coll: str = collations[i].clone()
+            if coll.len() > 0u64 {
+                let cb: [u8] = coll
+                let ok = cb.len() <= 64u64
+                for ci in 0u64..cb.len() {
+                    let ch: u8 = cb[ci]
+                    let alnum = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'
+                    if !alnum {
+                        ok = false
+                    }
+                }
+                if ok {
+                    b.lit(" COLLATE ")
+                    b.lit(coll)
+                }
+            }
+            b.lit(" AS ")
+            b.push_ident(cols[i])
+        }
+    }
+    b.lit(" FROM ")
+    b.push_ident(table)
+    b.lit(" WHERE ")
+    for i in 0u64..pk_cols.len() {
+        if i > 0u64 {
+            b.lit(" AND ")
+        }
+        b.push_ident(pk_cols[i])
+        b.lit(" = ")
+        b.push_val(sql_param_of(pk_vals[i].clone()))
+    }
+    b.lit(") AS matron_row WHERE (")
+    b.push_query(q)
+    b.lit(") LIMIT 1")
+    let rows = match tx_run_rows(tx, b.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    .Ok(rows.len() > 0u64)
+}
+
 /// Select rows from one table with equality filters inside a transaction.
 priv fn sql_tx_select_where(
     tx: sql.Tx,
@@ -1755,6 +2053,7 @@ priv fn sql_delete_transaction(
     submitted_version: str,
     csrf_key: str,
     now_ns: i64,
+    root_scope: TableScope,
 ) -> DeleteExecOutcome needs { Policy, sql.Db } {
     let who_c: Principal = who.clone()
     let m_c: Model = m.clone()
@@ -1764,7 +2063,7 @@ priv fn sql_delete_transaction(
     let names_c: Vec<str> = registered_names.clone()
     let result: DeleteExecOutcome = try {
         let out: DeleteExecOutcome = sql.tx_write(|mut tx: sql.Tx| -> DeleteExecOutcome {
-            match delete_impact_run(tx, who_c.clone(), m_c.clone(), names_c.clone(), pk_c.clone(), ver_c.clone(), key_c.clone(), now_ns) {
+            match delete_impact_run(tx, who_c.clone(), m_c.clone(), names_c.clone(), pk_c.clone(), ver_c.clone(), key_c.clone(), now_ns, root_scope.clone()) {
                 .Ok(v) => v,
                 .Err(e) => fail e,
             }
