@@ -338,10 +338,15 @@ priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Res
     let .Some(found) = row else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
+    let revision: i64 = match sql_read_row_revision(m.meta.table, canonical_id) {
+        .Ok(r) => r,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
+    }
     let version: str = row_version_token(
         Site.csrf_key(),
         m.meta.table,
         canonical_id,
+        revision,
         all_cols.view_of(),
         found,
     )
@@ -478,10 +483,15 @@ priv fn screen_delete_get(m: Model, req: http.Request, who: Principal) -> http.R
     let .Some(found) = row else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
+    let revision: i64 = match sql_read_row_revision(m.meta.table, canonical_id) {
+        .Ok(r) => r,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
+    }
     let version: str = row_version_token(
         Site.csrf_key(),
         m.meta.table,
         canonical_id,
+        revision,
         all_cols.view_of(),
         found,
     )

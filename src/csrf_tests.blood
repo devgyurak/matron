@@ -135,3 +135,13 @@ test "given a malformed percent escape, when a write body is read, then it is re
         assert res.status == 400u16
     }
 }
+
+test "given a percent escape that decodes to invalid UTF-8, when a write body is read, then it is rejected as a bad form" {
+    // Given
+    // When
+    provide { BodyProbeApp } {
+        let res = csrf_probe_post("a=%FF", "application/x-www-form-urlencoded")
+        // Then
+        assert res.status == 400u16
+    }
+}

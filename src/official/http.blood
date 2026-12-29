@@ -104,20 +104,76 @@ priv fn http_is_hex_digit(b: u8) -> bool {
     (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
 }
 
-priv fn http_form_escapes_valid(text: str) -> bool {
-    let bs: [u8] = text
+priv fn http_hex_value(b: u8) -> u8 {
+    if b >= '0' && b <= '9' {
+        b - '0'
+    } else if b >= 'a' && b <= 'f' {
+        b - 'a' + 10u8
+    } else {
+        b - 'A' + 10u8
+    }
+}
+
+priv fn http_form_component_valid(component: str) -> bool {
+    let out = std.bytes.Bytes.with_capacity(component.len())
+    let bs: [u8] = component
     let i: u64 = 0u64
     while i < bs.len() {
-        if bs[i] == '%' {
+        let b: u8 = bs[i]
+        if b == '%' {
             if i + 2u64 >= bs.len() || !http_is_hex_digit(bs[i + 1u64]) || !http_is_hex_digit(bs[i + 2u64]) {
                 return false
             }
+            let high: u8 = http_hex_value(bs[i + 1u64])
+            let low: u8 = http_hex_value(bs[i + 2u64])
+            out.push_byte((high << 4u8) | low)
             i += 3u64
         } else {
+            out.push_byte(b)
             i += 1u64
         }
     }
-    true
+    match (try out.to_str()) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn http_form_escapes_valid(text: str) -> bool {
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    let bs: [u8] = text
+    while i < bs.len() {
+        if bs[i] == '&' {
+            let field: str = text[start..i].clone()
+            let eq: Option<u64> = match (try std.text.find(field, "=")) {
+                .Ok(pos) => .Some(pos),
+                .Err(_) => .None,
+            }
+            match eq {
+                .Some(pos) => {
+                    if !http_form_component_valid(field[0..pos].clone()) || !http_form_component_valid(field[pos + 1u64..field.len()].clone()) {
+                        return false
+                    }
+                },
+                .None => if !http_form_component_valid(field) { return false },
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    let last: str = text[start..bs.len()].clone()
+    if last.len() == 0u64 {
+        return true
+    }
+    let eq: Option<u64> = match (try std.text.find(last, "=")) {
+        .Ok(pos) => .Some(pos),
+        .Err(_) => .None,
+    }
+    match eq {
+        .Some(pos) => http_form_component_valid(last[0..pos].clone()) && http_form_component_valid(last[pos + 1u64..last.len()].clone()),
+        .None => http_form_component_valid(last),
+    }
 }
 
 /// Read and parse a bounded `application/x-www-form-urlencoded` request body.

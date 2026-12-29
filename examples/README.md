@@ -76,7 +76,7 @@ PostgreSQL 17 service and runs `scripts/smoke_example.sh` against both database 
 
 An existing phase 1 database already has the `products` table. Run the new binary with the
 variables above: startup calls `matron.migrations(1i64)` to add `matron_admin_accounts`,
-`matron_admin_sessions` and `matron_change_log`, then creates the first admin account when the
+`matron_admin_sessions`, `matron_change_log` and `matron_row_versions`, then creates the first admin account when the
 accounts table is empty. Existing product rows stay. The old `products` table keeps its own
 schema; a fresh database also adds the `UNIQUE` constraint on `products.name`. An app with its
 own `sql.migrate` migrations passes the next free version to `matron.migrations(next_version)`

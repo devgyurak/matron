@@ -439,7 +439,7 @@ priv fn form_raw_unchanged(kind: InputType, move prev: DbValue, raw: str, empty_
         },
         .OptStr => match prev {
             DbValue.Text(s) => if s.len() == 0u64 {
-                empty_marker
+                empty_marker && raw.len() == 0u64
             } else {
                 normalize_newlines(raw) == normalize_newlines(s)
             },

@@ -11,7 +11,7 @@ pub const CSRF_TOKEN_TTL_NS: u64 = 7_200_000_000_000u64
 pub const MAX_FORM_BODY_BYTES: u64 = 65_536u64
 
 /// Form field name carrying the CSRF token.
-pub const CSRF_FIELD: str = "csrf_token"
+priv const CSRF_FIELD: str = "csrf_token"
 
 priv fn csrf_key_valid(key: str) -> bool {
     key.len() >= CSRF_KEY_MIN_BYTES

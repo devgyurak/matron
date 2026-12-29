@@ -101,7 +101,7 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 - Matron routes live under `/~matron/...` so they do not collide with table names or row keys.
 - Every form post is `application/x-www-form-urlencoded` and capped at `MAX_FORM_BODY_BYTES`
   (64 KiB). Oversized bodies are `413`, wrong content types `415`, and malformed bodies including
-  bad percent escapes are `400`.
+  bad percent escapes or escapes that decode to invalid UTF-8 are `400`.
 - `Site.csrf_key()` must be at least 32 bytes when a model has form columns or sessions are
   enabled. CSRF tokens are stateless HMAC-SHA256 values bound to the principal id with a
   two-hour lifetime (`CSRF_TOKEN_TTL_NS`). Login forms bind their token to a short-lived nonce
@@ -116,12 +116,15 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   of the update instead of turning into `NULL`, and a missing non-boolean form field is invalid.
 - A failed validation re-renders the form with `400`, keeps the entered values (escaped) and
   marks the field. Missing required fields and unknown or duplicate form fields are rejected.
-- Row versions are HMAC fingerprints of all columns of the registered `sql.Table` struct, keyed
-  by the CSRF key. Edit and delete forms send their version; a mismatched version returns `409`
-  and never overwrites or deletes a changed row. Edit and delete screens require both their
-  action and `Read` from `Policy`. An edit whose submitted text is identical to the rendered
-  stored value keeps the exact stored value, so unrelated saves do not rewrite numeric or CRLF
-  data or log that column.
+- Row versions are HMAC fingerprints of all columns of the registered `sql.Table` struct plus a
+  per-row `matron_row_versions` counter, keyed by the CSRF key. Matron bumps that counter in the
+  same transaction on every create, update and delete, so a stale delete form conflicts even when
+  a row with the same key and values was recreated. Edit and delete forms send their version; a
+  mismatched version returns `409` and never overwrites or deletes a changed row. Every data
+  statement and audit insert must affect exactly one row, otherwise the transaction rolls back.
+  Edit and delete screens require both their action and `Read` from `Policy`. An edit whose
+  submitted text is identical to the rendered stored value keeps the exact stored value, so
+  unrelated saves do not rewrite numeric or CRLF data or log that column.
 - Successful create, update and delete return `303`. Unique and foreign-key violations are
   readable `400` responses on create/update; deleting a referenced row is `409`. Database
   failures are `500` without SQL or row values in the page.
@@ -133,19 +136,21 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 ## Matron tables and session accounts
 
 - Apps create Matron tables explicitly with `matron.migrations(start_version)`, passing the next
-  free version in the app's own migration sequence. Matron returns three migrations starting at
-  `start_version`; the app owns the numbers, so `sql.migrate` never sees a pending Matron version
-  below an already applied app migration. Matron never creates tables at request time. Missing
-  required tables or columns fail app startup with a `http.RouteConflict.InvalidPattern` reason
-  naming the table.
+  free version in the app's own migration sequence. Matron returns four migrations starting at
+  `start_version` (`matron_admin_accounts`, `matron_admin_sessions`, `matron_change_log`,
+  `matron_row_versions`); the app owns the numbers, so `sql.migrate` never sees a pending Matron
+  version below an already applied app migration. Matron never creates tables at request time.
+  Missing required tables or columns fail app startup with a `http.RouteConflict.InvalidPattern`
+  reason naming the table.
 - `matron_admin_accounts` stores `username` (primary key), `label`, random `password_salt` and
   `password_hash` (Argon2id, 19 MiB, two iterations, one lane, 32-byte output). `password_hash`
   is compared with `std.crypto.ct_eq`.
-- `matron_admin_sessions` stores only a SHA-256 hash of the random 32-byte session token,
-  username, label, expiry and the account password hash (`credential_hash`). Session lookup joins
-  the current admin account and requires the same password hash, so deleting an account, changing
-  its password hash, or `revoke_admin_sessions(username)` invalidates its sessions. Login issues a
-  new token, deletes earlier sessions for that username, and sets `matron_session` as `HttpOnly`,
+- `matron_admin_sessions` stores one row per username (`username` primary key, `token_hash`
+  unique) with a SHA-256 hash of the random 32-byte session token, label, expiry and the account
+  password hash (`credential_hash`). Session lookup joins the current admin account and requires
+  the same password hash, so deleting an account, changing its password hash, or
+  `revoke_admin_sessions(username)` invalidates its sessions. Login issues a new token and
+  replaces the username's row with one atomic upsert, and sets `matron_session` as `HttpOnly`,
   `SameSite=Lax`, `Path=/`, with `Secure` unless `Site.session_cookie_secure()` returns false for
   explicit local HTTP development. Sessions live 12 hours; logout deletes the row and clears the
   cookie; expiry is checked on lookup.
@@ -153,10 +158,14 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   the same `401` page. Attempts are reserved before hashing and limited per username to five
   inside a 15-minute window per process. Expired entries are purged and the bounded map evicts
   the entry with the fewest attempts (newest among ties), so a flood of new usernames does not
-  reset an account that is already blocked. The old session rows are deleted and the new one is
-  inserted in one transaction. There is no web signup and no default account:
-  `matron.create_admin_account(username, password)` is run from app code or a command.
-- `Identity.Session` exposes `required_tables()` and reports `session_enabled() = true`. When
+  reset an account that is already blocked. Credential verification (`Identity.authenticate`) is
+  separate from session creation (`Identity.open_session`); after verification, login asks
+  `Policy.allows(who, Read, "")` and creates no session when the policy denies (`403`) or fails
+  (`503`). Logout asks the same policy decision before deleting the token. There is no web signup
+  and no default account: `matron.create_admin_account(username, password)` is run from app code
+  or a command.
+- Login and logout call `Policy.allows(who, Read, "")` before creating or deleting any session
+  row. `Identity.Session` exposes `required_tables()` and reports `session_enabled() = true`. When
   `Site.login_url()` is left at its default `/login`, session mode redirects to `LOGIN_PATH`
   (`/~matron/login`); an app can still set a custom login URL. Apps keep their own
   `Site.csrf_key()`, and override `Site.session_cookie_secure()` only for an explicit localhost
@@ -170,13 +179,14 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   `cell(c, f)`, `input(c)`, `widget(c, f)`, `FormField`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`.
 - Cell functions and widget functions support `bool`, `i8`..`i64`, `u8`..`u64`, `f32`, `f64`,
   `str`, and each of those wrapped in `Option<T>`. Unsupported column types use default
-  rendering and default input widgets only.
+  rendering only and cannot be registered as form fields or widgets.
 - `Action` has `Read`, `Create`, `Update`, `Delete`. `Policy.ReadOnly` allows `Read` only;
   `Policy.Full` allows every action. `Identity` has optional session operations with defaults
-  that keep phase 1 strategies working: `login`, `logout`, `session_enabled`, `required_tables`.
+  that keep phase 1 strategies working: `authenticate`, `open_session`, `logout`,
+  `session_enabled`, `required_tables`.
 - `Identity.Session`, `create_admin_account`, `revoke_admin_sessions`, `AccountError`,
   `SessionTicket`, `migrations(start_version)`, `CHANGE_LOG_TABLE`, `ADMIN_ACCOUNTS_TABLE`,
-  `ADMIN_SESSIONS_TABLE`,
+  `ADMIN_SESSIONS_TABLE`, `ROW_VERSIONS_TABLE`,
   `CSRF_KEY_MIN_BYTES`, `CSRF_TOKEN_TTL_NS`, `MAX_FORM_BODY_BYTES`, `LOGIN_PATH`, `LOGOUT_PATH`,
   `SESSION_TTL_SECS`, `ARGON_MEM_KIB`, `ARGON_ITERATIONS`, `ARGON_PARALLELISM`,
   `LOGIN_MAX_ATTEMPTS`, `LOGIN_WINDOW_NS`.
@@ -191,7 +201,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   `--matron-content-max`. Only area names and these variables are public; the internal HTML
   structure may change.
 - `Identity` and `Policy` are app-provided services; `Policy.ReadOnly` is built in. No default
-  `Identity` or `Policy` provider exists. `matron.App` needs the `sql.Db` provided by the app.
+  `Identity` or `Policy` provider exists. `matron.App` needs `sql.Db`, `std.sys.Clock` and
+  `std.sys.Random` (usually provided together with `std.sys.Host`).
 
 ## Official calls
 

@@ -99,9 +99,9 @@ priv fn db_values_equal(a: DbValue, b: DbValue) -> bool {
     }
 }
 
-/// Signed fingerprint of the current row values, used as the edit form version token.
-priv fn row_version_token(key: str, table: str, pk_text: str, cols: [str], row: DbRow) -> str {
-    let msg: str = "matron-row-v1|${table.len()}|${table}|${pk_text.len()}|${pk_text}"
+/// Signed fingerprint of the current row values and revision, used as the edit or delete version.
+priv fn row_version_token(key: str, table: str, pk_text: str, revision: i64, cols: [str], row: DbRow) -> str {
+    let msg: str = "matron-row-v1|${table.len()}|${table}|${pk_text.len()}|${pk_text}|R${revision}"
     for i in 0u64..cols.len() {
         let col: str = cols[i]
         let val: DbValue = row.vals[i].clone()

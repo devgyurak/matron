@@ -352,6 +352,8 @@ test "given login urls, when they are validated, then only origin relative or ab
     assert !valid_login_url("?login=1")
     assert !valid_login_url("login")
     assert !valid_login_url("//sso.example.com/login")
+    assert !valid_login_url("/\\evil.com")
+    assert !valid_login_url("/login\nnext")
 }
 
 test "given the read-only policy, when write actions are asked, then they are denied" {

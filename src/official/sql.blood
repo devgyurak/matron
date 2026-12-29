@@ -303,6 +303,81 @@ priv fn sql_table_exists(table: str) -> bool needs { sql.Db } {
     }
 }
 
+priv fn sql_read_row_revision(table: str, row_key: str) -> Result<i64, DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 120u64)
+    b.lit("SELECT revision FROM ")
+    b.push_ident(ROW_VERSIONS_TABLE)
+    b.lit(" WHERE table_name = ")
+    b.push_val(sql.Val.Text(table.clone()))
+    b.lit(" AND row_key = ")
+    b.push_val(sql.Val.Text(row_key.clone()))
+    let rows = run_rows(b.finish())?
+    if rows.len() == 0u64 {
+        return .Ok(0i64)
+    }
+    if rows.len() > 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(DbFailure {})
+    }
+    match rows[0].vals[0] {
+        DbValue.Int(n) => .Ok(n),
+        _ => .Err(DbFailure {}),
+    }
+}
+
+priv fn tx_row_revision(tx: sql.Tx, table: str, row_key: str) -> Result<i64, sql.Error> needs { sql.Db } {
+    let b = sql.begin(4u64, 120u64)
+    b.lit("SELECT revision FROM ")
+    b.push_ident(ROW_VERSIONS_TABLE)
+    b.lit(" WHERE table_name = ")
+    b.push_val(sql.Val.Text(table.clone()))
+    b.lit(" AND row_key = ")
+    b.push_val(sql.Val.Text(row_key.clone()))
+    let rows = tx_run_rows(tx, b.finish())?
+    if rows.len() == 0u64 {
+        return .Ok(0i64)
+    }
+    if rows.len() > 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(sql.Error.Internal)
+    }
+    match rows[0].vals[0] {
+        DbValue.Int(n) => .Ok(n),
+        _ => .Err(sql.Error.Internal),
+    }
+}
+
+priv fn tx_bump_row_revision(tx: sql.Tx, table: str, row_key: str, current: i64) -> Result<i64, sql.Error> needs { sql.Db } {
+    let next: i64 = if current >= std.i64.MAX { std.i64.MAX } else { current + 1i64 }
+    let b = sql.begin(6u64, 180u64)
+    if current == 0i64 {
+        b.lit("INSERT INTO ")
+        b.push_ident(ROW_VERSIONS_TABLE)
+        b.lit(" (table_name, row_key, revision) VALUES (")
+        b.push_val(sql.Val.Text(table.clone()))
+        b.lit(", ")
+        b.push_val(sql.Val.Text(row_key.clone()))
+        b.lit(", ")
+        b.push_val(sql.Val.Int(next))
+        b.lit(")")
+    } else {
+        b.lit("UPDATE ")
+        b.push_ident(ROW_VERSIONS_TABLE)
+        b.lit(" SET revision = ")
+        b.push_val(sql.Val.Int(next))
+        b.lit(" WHERE table_name = ")
+        b.push_val(sql.Val.Text(table.clone()))
+        b.lit(" AND row_key = ")
+        b.push_val(sql.Val.Text(row_key.clone()))
+    }
+    let affected = match (try sql.Tx.exec(tx, b.finish())) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e),
+    }
+    if affected != 1i64 {
+        return .Err(sql.Error.Internal)
+    }
+    .Ok(next)
+}
+
 priv fn build_log_insert(draft: ChangeLogDraft, row_key: str, columns: str) -> sql.Query {
     let b = sql.begin(2u64, 160u64)
     b.lit("INSERT INTO ")
@@ -372,7 +447,10 @@ priv fn sql_write_create(
     let out: WriteResult = try {
         sql.tx_write(|mut tx: sql.Tx| -> WriteResult {
             let key: str = if has_pk {
-                let _ = sql.Tx.exec(tx, q.clone())?
+                let inserted = sql.Tx.exec(tx, q.clone())?
+                if inserted != 1i64 {
+                    fail WriteFailure.Database
+                }
                 match db_value_text(pk_value.clone()) {
                     .Some(text) => text,
                     .None => fail WriteFailure.Database,
@@ -387,9 +465,14 @@ priv fn sql_write_create(
                     .None => fail WriteFailure.Database,
                 }
             }
+            let revision = tx_row_revision(tx, table, key)?
+            let _ = tx_bump_row_revision(tx, table, key, revision)?
             let log_q = build_log_insert(draft, key, log_columns)
-            let _ = sql.Tx.exec(tx, log_q)?
-            WriteResult { row_key: key, changed: log_columns.clone() }
+            let logged = sql.Tx.exec(tx, log_q)?
+            if logged != 1i64 {
+                fail WriteFailure.Database
+            }
+            WriteResult { row_key: key.clone(), changed: log_columns.clone() }
         })?
     } catch {
         WriteFailure.Unique => return .Err(WriteFailure.Unique),
@@ -460,10 +543,12 @@ priv fn sql_write_update(
             if rows.len() > 1u64 {
                 fail WriteFailure.Conflict
             }
+            let revision = tx_row_revision(tx, table, pk_text.clone())?
             let current: str = row_version_token(
                 version_key,
                 table,
                 pk_text.clone(),
+                revision,
                 all_cols,
                 rows[0].clone(),
             )
@@ -520,8 +605,12 @@ priv fn sql_write_update(
             if affected != 1i64 {
                 fail WriteFailure.Database
             }
-            let log_q = build_log_insert(draft, pk_text, changed)
-            let _ = sql.Tx.exec(tx, log_q)?
+            let _ = tx_bump_row_revision(tx, table, pk_text.clone(), revision)?
+            let log_q = build_log_insert(draft, pk_text.clone(), changed)
+            let logged = sql.Tx.exec(tx, log_q)?
+            if logged != 1i64 {
+                fail WriteFailure.Database
+            }
             WriteResult { row_key: pk_text, changed }
         })?
     } catch {
@@ -599,10 +688,12 @@ priv fn sql_write_delete(
             if rows.len() > 1u64 {
                 fail WriteFailure.Conflict
             }
+            let revision = tx_row_revision(tx, table, pk_text.clone())?
             let current: str = row_version_token(
                 version_key,
                 table,
                 pk_text.clone(),
+                revision,
                 all_cols,
                 rows[0].clone(),
             )
@@ -613,8 +704,12 @@ priv fn sql_write_delete(
             if affected != 1i64 {
                 fail WriteFailure.Database
             }
+            let _ = tx_bump_row_revision(tx, table, pk_text.clone(), revision)?
             let log_q = build_log_insert(draft, pk_text.clone(), "")
-            let _ = sql.Tx.exec(tx, log_q)?
+            let logged = sql.Tx.exec(tx, log_q)?
+            if logged != 1i64 {
+                fail WriteFailure.Database
+            }
             WriteResult { row_key: pk_text, changed: "" }
         })?
     } catch {
@@ -734,13 +829,7 @@ priv fn sql_session_delete_user(username: str) -> Result<(), DbFailure> needs { 
 }
 
 priv fn sql_session_create(username: str, label: str, token_hash: str, expires_at: i64, credential_hash: str) -> Result<(), DbFailure> needs { sql.Db } {
-    let del = sql.begin(2u64, 96u64)
-    del.lit("DELETE FROM ")
-    del.push_ident(ADMIN_SESSIONS_TABLE)
-    del.lit(" WHERE username = ")
-    del.push_val(sql.Val.Text(username.clone()))
-    let del_q = del.finish()
-    let b = sql.begin(7u64, 180u64)
+    let b = sql.begin(7u64, 260u64)
     b.lit("INSERT INTO ")
     b.push_ident(ADMIN_SESSIONS_TABLE)
     b.lit(" (token_hash, username, label, expires_at, credential_hash) VALUES (")
@@ -753,19 +842,12 @@ priv fn sql_session_create(username: str, label: str, token_hash: str, expires_a
     b.push_val(sql.Val.Int(expires_at))
     b.lit(", ")
     b.push_val(sql.Val.Text(credential_hash.clone()))
-    b.lit(")")
-    let insert_q = b.finish()
-    let result: Result<(), DbFailure> = try {
-        let _ = sql.tx_write(|mut tx: sql.Tx| -> () {
-            let _ = sql.Tx.exec(tx, del_q.clone())?;
-            let _ = sql.Tx.exec(tx, insert_q.clone())?;
-            ()
-        })?;
-        .Ok(())
-    } catch {
-        _ => .Err(DbFailure {}),
+    b.lit(") ON CONFLICT (username) DO UPDATE SET token_hash = excluded.token_hash, label = excluded.label, expires_at = excluded.expires_at, credential_hash = excluded.credential_hash")
+    match sql_try_exec(b.finish()) {
+        .Ok(1i64) => .Ok(()),
+        .Ok(_) => .Err(DbFailure {}),
+        .Err(_) => .Err(DbFailure {}),
     }
-    result
 }
 
 priv fn sql_account_create(acct: NewAccount) -> Result<(), WriteFailure> needs { sql.Db } {

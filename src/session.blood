@@ -117,7 +117,7 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
         }
     }
 
-    fn login(username: str, password: str) -> Option<SessionTicket> fails { AuthError } {
+    fn authenticate(username: str, password: str) -> Option<Principal> fails { AuthError } {
         let map_key: str = sha256_hex(username)
         let now_mono: u64 = std.sys.Clock.now()
         if !reserve_login_attempt(attempts, map_key, now_mono, MAX_LOGIN_TRACKED) {
@@ -151,6 +151,18 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
         attempts.with(|mut m: Map<str, LoginAttempt>| -> () {
             let _ = m.remove(map_key)
         })
+        .Some(Principal { id: username.clone(), label })
+    }
+
+    fn open_session(who: Principal) -> Option<SessionTicket> fails { AuthError } {
+        let account: Option<AccountRow> = match sql_account_lookup(who.id) {
+            .Ok(a) => a,
+            .Err(_) => fail AuthError { message: "session store unavailable" },
+        }
+        let acct: AccountRow = match account {
+            .Some(a) => a,
+            .None => return .None,
+        }
         let token: str = match random_hex(32u64) {
             .Some(t) => t,
             .None => fail AuthError { message: "session store unavailable" },
@@ -162,13 +174,13 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
         } else {
             now_ns + SESSION_TTL_NS
         }
-        match sql_session_create(username, label, token_hash, expires_at, stored_hash) {
+        match sql_session_create(who.id, acct.label, token_hash, expires_at, acct.hash) {
             .Ok(_) => {},
             .Err(_) => fail AuthError { message: "session store unavailable" },
         }
         .Some(SessionTicket {
             token,
-            principal: Principal { id: username.clone(), label },
+            principal: Principal { id: who.id.clone(), label: acct.label },
         })
     }
 

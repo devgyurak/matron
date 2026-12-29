@@ -86,12 +86,23 @@ priv fn login_same_page(login: str, request_path: str, request_host: str) -> boo
     false
 }
 
+priv fn valid_relative_login(login: str) -> bool {
+    let bs: [u8] = login
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        if b == '\\' || b < 32u8 || b == 127u8 {
+            return false
+        }
+    }
+    true
+}
+
 priv fn valid_login_url(login: str) -> bool {
     if login.len() == 0u64 {
         return false
     }
     if login.starts_with("/") && !login.starts_with("//") {
-        return true
+        return valid_relative_login(login)
     }
     if login.starts_with("http://") || login.starts_with("https://") {
         return match (try std.url.parse(login)) {
@@ -269,6 +280,14 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
                     index: 0u64,
                     path: "",
                     reason: "Matron table matron_change_log is missing or has the wrong columns; run matron.migrations(start_version)",
+                }
+            }
+            let version_cols: Vec<str> = ["table_name", "row_key", "revision"]
+            if !sql_table_has_columns(ROW_VERSIONS_TABLE, version_cols.view_of()) {
+                fail http.RouteConflict.InvalidPattern {
+                    index: 0u64,
+                    path: "",
+                    reason: "Matron table matron_row_versions is missing or has the wrong columns; run matron.migrations(start_version)",
                 }
             }
         }

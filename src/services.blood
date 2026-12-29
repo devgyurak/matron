@@ -32,8 +32,10 @@ pub struct SessionTicket {
 /// Who is asking. Every request starts here.
 pub service Identity {
     fn identify(req: http.Request) -> Option<Principal> fails { AuthError }
-    /// Session strategies verify credentials and issue a new session token.
-    fn login(username: str, password: str) -> Option<SessionTicket> fails { AuthError } { .None }
+    /// Session strategies verify credentials without creating a session.
+    fn authenticate(username: str, password: str) -> Option<Principal> fails { AuthError } { .None }
+    /// Session strategies create a session for an already verified principal.
+    fn open_session(who: Principal) -> Option<SessionTicket> fails { AuthError } { .None }
     /// Session strategies invalidate one session token on the server.
     fn logout(token: str) -> () fails { AuthError } { () }
     /// Whether this strategy exposes the built-in login and logout screens.

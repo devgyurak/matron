@@ -182,6 +182,27 @@ priv layer WriteCustomNoteSite: Site {
     fn login_url() -> str { "/login" }
 }
 
+@derive(sql.Table)
+@sql.Table(name: "write_auto_items")
+priv struct WriteAutoItem {
+    priv id: i64,
+    priv name: str,
+}
+
+priv layer WriteAutoSite: Site {
+    fn models() -> Vec<Model> {
+        let a = WriteAutoItem.c()
+        [
+            matron.model<WriteAutoItem>(.{
+                list: [matron.col(a.id), matron.col(a.name)],
+                form: [matron.input(a.name)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
 priv fn write_setup() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL)")?
     sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
@@ -996,5 +1017,66 @@ test "given a policy missing Delete but allowing Create and Update, when delete 
         assert get_res.status == 403u16
         assert post_res.status == 403u16
         assert write_count()? == 1i64
+    }
+}
+
+test "given an existing empty string, when new text is saved while the empty marker stays checked, then the new text wins" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', '', 1.0, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Old&note=Hello&note__matron_empty=1&price=1&active=1")
+        let note: Option<str> = sql.scalar_opt("SELECT note FROM write_products WHERE id = 1", [])?
+        // Then
+        assert res.status == 303u16
+        assert note == Option<str>.Some("Hello")
+    }
+}
+
+test "given a row replaced through delete and create, when the old delete confirmation is posted, then it conflicts" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let confirm = write_get("/~matron/write_products/delete?id=1")
+        let confirm_html = write_body(confirm)
+        let csrf = extract_hidden(confirm_html, "csrf_token")
+        let old_version = extract_hidden(confirm_html, "version")
+        let _ = write_post_form("/~matron/write_products/delete?id=1", "csrf_token=${csrf}&version=${old_version}")
+        let new_form = write_get("/~matron/write_products/new")
+        let new_csrf = extract_hidden(write_body(new_form), "csrf_token")
+        let _ = write_post_form("/~matron/write_products/new", "csrf_token=${new_csrf}&id=1&name=Replacement&note=n&price=1&active=1")
+        // When
+        let stale = write_post_form("/~matron/write_products/delete?id=1", "csrf_token=${csrf}&version=${old_version}")
+        // Then
+        assert stale.status == 409u16
+        assert write_count()? == 1i64
+    }
+}
+
+test "given a form without the primary key, when create is posted, then the database assigns the key and the row is logged" {
+    // Given
+    provide { WriteAutoSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE write_auto_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)")?
+        let _ = sql.migrate(migrations(1i64))?
+        let form = write_get("/~matron/write_auto_items/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_auto_items/new", "csrf_token=${csrf}&name=Assigned")
+        let id: i64 = sql.scalar("SELECT id FROM write_auto_items WHERE name = 'Assigned'", [])?
+        let entries = write_logs()?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 303u16
+        assert res.header("location") == Option<view str>.Some("/write_auto_items/1")
+        assert id == 1i64
+        assert entries.len() == 1u64
+        assert entries[0].row_key == "1"
+        assert entries[0].columns == "name"
     }
 }

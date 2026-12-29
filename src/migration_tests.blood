@@ -16,7 +16,7 @@ test "given an app migration before Matron, when Matron and a later app migratio
         let _ = sql.migrate(migrations(2i64))?
         let app_later = [
             sql.Migration {
-                version: 5i64,
+                version: 6i64,
                 name: "app_after",
                 up: "CREATE TABLE app_after_t (id BIGINT PRIMARY KEY)",
             },
@@ -38,7 +38,7 @@ test "given Matron first, when a later app migration runs, then the app can pick
         // When
         let app_later = [
             sql.Migration {
-                version: 4i64,
+                version: 6i64,
                 name: "app_after",
                 up: "CREATE TABLE app_after_t (id BIGINT PRIMARY KEY)",
             },
