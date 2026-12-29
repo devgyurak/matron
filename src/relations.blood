@@ -26,12 +26,16 @@ priv fn relation_target_rows(
     term: Option<str>,
     limit: u64,
 ) -> TargetRowsOutcome needs { Policy, sql.Db } {
-    match gate_policy(who, Action.Read, spec.target_table) {
+    match gate_policy(who.clone(), Action.Read, spec.target_table.clone()) {
         GateDecision.Denied => return .Denied,
         GateDecision.Failed => return .PolicyFailed,
         GateDecision.Allowed => {},
     }
-    match sql_fk_target_rows(spec.target_table, spec.key_col, spec.label_col, term, limit) {
+    let scope: TableScope = match policy_scope(who, spec.target_table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return .PolicyFailed,
+    }
+    match sql_fk_target_rows(spec.target_table, scope, spec.key_col, spec.label_col, term, limit) {
         .Ok(rows) => .Rows(rows),
         .Err(_) => .DbFailed,
     }
@@ -43,12 +47,16 @@ priv fn relation_target_lookup_value(
     spec: ForeignKeySpec,
     move key_val: DbValue,
 ) -> TargetLookupOutcome needs { Policy, sql.Db } {
-    match gate_policy(who, Action.Read, spec.target_table) {
+    match gate_policy(who.clone(), Action.Read, spec.target_table.clone()) {
         GateDecision.Denied => return .Denied,
         GateDecision.Failed => return .PolicyFailed,
         GateDecision.Allowed => {},
     }
-    match sql_fk_target_lookup_value(spec.target_table, spec.key_col, spec.label_col, move key_val) {
+    let scope: TableScope = match policy_scope(who, spec.target_table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return .PolicyFailed,
+    }
+    match sql_fk_target_lookup_value(spec.target_table, scope, spec.key_col, spec.label_col, move key_val) {
         .Ok(.Some(row)) => .Found(row),
         .Ok(.None) => .NotFound,
         .Err(_) => .DbFailed,
@@ -61,16 +69,20 @@ priv fn relation_target_lookup_text(
     spec: ForeignKeySpec,
     raw_key: str,
 ) -> TargetLookupOutcome needs { Policy, sql.Db } {
-    match gate_policy(who, Action.Read, spec.target_table) {
+    match gate_policy(who.clone(), Action.Read, spec.target_table.clone()) {
         GateDecision.Denied => return .Denied,
         GateDecision.Failed => return .PolicyFailed,
         GateDecision.Allowed => {},
+    }
+    let scope: TableScope = match policy_scope(who, spec.target_table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return .PolicyFailed,
     }
     let key_val: DbValue = match parse_typed(spec.key_type, true, raw_key.clone()) {
         .Ok(v) => v,
         .Err(_) => return .NotFound,
     }
-    match sql_fk_target_lookup_value(spec.target_table, spec.key_col, spec.label_col, key_val.clone()) {
+    match sql_fk_target_lookup_value(spec.target_table.clone(), scope.clone(), spec.key_col.clone(), spec.label_col.clone(), key_val.clone()) {
         .Ok(.Some(row)) => .Found(row),
         .Ok(.None) => {
             if spec.key_type is .F32 {
@@ -78,7 +90,7 @@ priv fn relation_target_lookup_text(
                     DbValue.Real(f) => DbValue.Real(f.to_f32().to_f64()),
                     other => other,
                 }
-                match sql_fk_target_lookup_value(spec.target_table, spec.key_col, spec.label_col, widened) {
+                match sql_fk_target_lookup_value(spec.target_table, scope, spec.key_col, spec.label_col, widened) {
                     .Ok(.Some(row)) => .Found(row),
                     .Ok(.None) => .NotFound,
                     .Err(_) => .DbFailed,
@@ -93,7 +105,7 @@ priv fn relation_target_lookup_text(
 
 /// Related foreign-key child query with the table action policy checked before any row is read.
 priv enum FkRowsOutcome {
-    Rows(Vec<DbRow>),
+    Rows(Vec<DbRow>, bool),
     Denied,
     PolicyFailed,
     DbFailed,
@@ -113,16 +125,26 @@ priv fn relation_fk_children(
     order_cols: [str],
     limit: u64,
 ) -> FkRowsOutcome needs { Policy, sql.Db } {
-    match gate_policy(who, action, child_table) {
+    match gate_policy(who.clone(), action, child_table.clone()) {
         GateDecision.Denied => return .Denied,
         GateDecision.Failed => return .PolicyFailed,
         GateDecision.Allowed => {},
     }
+    let child_scope: TableScope = match policy_scope(who.clone(), child_table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return .PolicyFailed,
+    }
+    let parent_scope: TableScope = match policy_scope(who, parent_table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return .PolicyFailed,
+    }
     match sql_tx_select_fk_children(
         tx,
         child_table,
+        child_scope,
         child_cols,
         parent_table,
+        parent_scope,
         parent_cols,
         child_key_cols,
         parent_key_cols,
@@ -130,7 +152,7 @@ priv fn relation_fk_children(
         order_cols,
         limit,
     ) {
-        .Ok(rows) => .Rows(rows),
+        .Ok(pair) => .Rows(pair.0, pair.1),
         .Err(_) => .DbFailed,
     }
 }
@@ -1154,6 +1176,7 @@ priv fn compute_impact(
     cat: Catalog,
     root_table: str,
     root_pk_col: str,
+    root_scope: TableScope,
     move root_pk_val: DbValue,
 ) -> ImpactOutcome needs { Policy, sql.Db } {
     let lock_tables: Vec<str> = impact_lock_tables(cat, root_table.clone())
@@ -1163,7 +1186,7 @@ priv fn compute_impact(
     }
     let root_cols: Vec<str> = catalog_column_names(root_meta.clone())
     let root_filters: Vec<(str, DbValue)> = [(root_pk_col.clone(), root_pk_val)]
-    let root_rows: Vec<DbRow> = match sql_tx_select_where(tx, root_table.clone(), root_cols, root_filters, [], 2u64) {
+    let root_rows: Vec<DbRow> = match sql_tx_select_where(tx, root_table.clone(), root_scope, root_cols, root_filters, [], 2u64) {
         .Ok(r) => r,
         .Err(_) => return .DbFailed,
     }
@@ -1237,7 +1260,17 @@ priv fn compute_impact(
                 child_pk,
                 DELETE_IMPACT_LIMIT + 1u64,
             ) {
-                .Rows(r) => r,
+                .Rows(r, hidden) => {
+                    if hidden {
+                        policy_denied = true
+                        match fk.on_delete {
+                            .Cascade => hidden_delete = true,
+                            .SetNull | .SetDefault => hidden_update = true,
+                            .NoAction | .Restrict => hidden_blocking = true,
+                        }
+                    }
+                    r
+                },
                 .Denied => {
                     policy_denied = true
                     match fk.on_delete {
@@ -1483,7 +1516,11 @@ priv fn compute_impact(
             for ci in 0u64..check.parent_cols.len() {
                 filters.push((check.parent_cols[ci].clone(), values[ci].clone()))
             }
-            let parent_rows: Vec<DbRow> = match sql_tx_select_where(tx, check.parent_table.clone(), parent_cols, filters, [], 2u64) {
+            let parent_scope: TableScope = match policy_scope(who, check.parent_table.clone()) {
+                .Scoped(s) => s,
+                .Failed => return .PolicyFailed,
+            }
+            let parent_rows: Vec<DbRow> = match sql_tx_select_where(tx, check.parent_table.clone(), parent_scope, parent_cols, filters, [], 2u64) {
                 .Ok(r) => r,
                 .Err(_) => return .DbFailed,
             }
@@ -1561,7 +1598,14 @@ priv fn compute_impact(
                     [],
                     1u64,
                 ) {
-                    .Rows(r) => r,
+                    .Rows(r, hidden) => {
+                        if hidden {
+                            policy_denied = true
+                            hidden_update = true
+                            break
+                        }
+                        r
+                    },
                     .Denied => {
                         policy_denied = true
                         hidden_update = true

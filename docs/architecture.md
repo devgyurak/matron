@@ -325,6 +325,15 @@ Schema and catalog reads (`sql_table_exists`, `sql_table_has_columns` and the ca
 `src/relations.blood`) read metadata, not application rows. `matron_*` tables are Matron internals
 and are not subject to row scope.
 
+Every listed function takes a `TableScope` built from `Policy.scope(who, table)` and adds its
+condition to the query; no application-table query function accepts an unscoped call. `None` from
+`Policy.scope` allows every row, an empty or invalid `Query` and an `AuthError` answer `503` before
+any query. Rows outside the scope are indistinguishable from missing rows (`404`, hidden counts and
+pages, filtered foreign-key choices). Create and update verify the resulting row inside their
+transaction and roll back with `403` when it falls outside the scope. Related rows in delete
+impact are read with the child and parent scopes; an out-of-scope related row blocks the delete
+and shows only "There is related data you cannot view." without fetching or naming the row.
+
 ## Matron tables and session accounts
 
 - Apps create Matron tables explicitly with `matron.migrations(start_version)`, passing the next

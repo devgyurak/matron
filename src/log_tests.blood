@@ -32,7 +32,7 @@ priv fn log_entries() -> Vec<LogEntryRow> needs { sql.Db } fails { sql.Error } {
 }
 
 priv fn log_item_row() -> DbRow needs { sql.Db } {
-    match sql_detail_row("log_items", ["id", "name", "note"], "id", DbValue.Int(1i64)) {
+    match sql_detail_row("log_items", scope_all(), ["id", "name", "note"], "id", DbValue.Int(1i64)) {
         .Ok(.Some(row)) => row,
         _ => DbRow { vals: [] },
     }
@@ -56,6 +56,7 @@ test "given a create, when the transaction commits, then the row and one log ent
         // When
         let result = sql_write_create(
             "log_items",
+            scope_all(),
             ["id", "name"],
             [DbValue.Int(1i64), DbValue.Text("Secret Value")],
             "id",
@@ -84,6 +85,7 @@ test "given a row, when an update changes one column, then the log names only th
         setup_log_items()?
         let _ = sql_write_create(
             "log_items",
+            scope_all(),
             ["id", "name", "note"],
             [DbValue.Int(1i64), DbValue.Text("Old"), DbValue.Text("keep")],
             "id",
@@ -97,6 +99,7 @@ test "given a row, when an update changes one column, then the log names only th
         // When
         let result = sql_write_update(
             "log_items",
+            scope_all(),
             ["id", "name", "note"],
             "id",
             DbValue.Int(1i64),
@@ -124,6 +127,7 @@ test "given a row, when a delete commits, then the row is gone and the log has a
         setup_log_items()?
         let _ = sql_write_create(
             "log_items",
+            scope_all(),
             ["id", "name"],
             [DbValue.Int(7i64), DbValue.Text("Delete Me")],
             "id",
@@ -132,13 +136,13 @@ test "given a row, when a delete commits, then the row is gone and the log has a
         )?
         let draft = log_draft("delete")
         draft.at = 3000i64
-        let row = match sql_detail_row("log_items", ["id", "name", "note"], "id", DbValue.Int(7i64)) {
+        let row = match sql_detail_row("log_items", scope_all(), ["id", "name", "note"], "id", DbValue.Int(7i64)) {
             .Ok(.Some(r)) => r,
             _ => DbRow { vals: [] },
         }
         let version = row_version_token(LOG_VERSION_KEY, "log_items", "7", 1i64, ["id", "name", "note"], row)
         // When
-        let result = sql_write_delete("log_items", ["id", "name", "note"], "id", DbValue.Int(7i64), LOG_VERSION_KEY, version, draft)
+        let result = sql_write_delete("log_items", scope_all(), ["id", "name", "note"], "id", DbValue.Int(7i64), LOG_VERSION_KEY, version, draft)
         let entries = log_entries()?
         let count: i64 = sql.scalar("SELECT COUNT(*) FROM log_items", [])?
         // Then
@@ -158,6 +162,7 @@ test "given a failing log, when create fails, then the row is rolled back" {
         // When
         let result = sql_write_create(
             "log_items",
+            scope_all(),
             ["id", "name"],
             [DbValue.Int(1i64), DbValue.Text("Rolled Back")],
             "id",
@@ -181,6 +186,7 @@ test "given a failing log, when update fails, then the old row remains" {
         // When
         let result = sql_write_update(
             "log_items",
+            scope_all(),
             ["id", "name", "note"],
             "id",
             DbValue.Int(1i64),
@@ -205,7 +211,7 @@ test "given a failing log, when delete fails, then the row remains" {
         let row = log_item_row()
         let version = row_version_token(LOG_VERSION_KEY, "log_items", "1", 0i64, ["id", "name", "note"], row)
         // When
-        let result = sql_write_delete("log_items", ["id", "name", "note"], "id", DbValue.Int(1i64), LOG_VERSION_KEY, version, log_draft("delete"))
+        let result = sql_write_delete("log_items", scope_all(), ["id", "name", "note"], "id", DbValue.Int(1i64), LOG_VERSION_KEY, version, log_draft("delete"))
         let count: i64 = sql.scalar("SELECT COUNT(*) FROM log_items", [])?
         // Then
         assert result is .Err(.Database)
@@ -221,6 +227,7 @@ test "given an outdated version, when update is attempted, then it conflicts wit
         // When
         let result = sql_write_update(
             "log_items",
+            scope_all(),
             ["id", "name", "note"],
             "id",
             DbValue.Int(1i64),
@@ -245,6 +252,7 @@ test "given a trigger that ignores the audit insert, when create commits, then t
         // When
         let result = sql_write_create(
             "log_items",
+            scope_all(),
             ["id", "name"],
             [DbValue.Int(1i64), DbValue.Text("No Audit")],
             "id",
@@ -268,6 +276,7 @@ test "given a trigger that ignores the row insert, when create commits, then no 
         // When
         let result = sql_write_create(
             "log_items",
+            scope_all(),
             ["id", "name"],
             [DbValue.Int(1i64), DbValue.Text("Not Inserted")],
             "id",
@@ -289,6 +298,7 @@ test "given a trigger that ignores the audit insert, when update commits, then t
         setup_log_items()?
         let _ = sql_write_create(
             "log_items",
+            scope_all(),
             ["id", "name", "note"],
             [DbValue.Int(1i64), DbValue.Text("Before"), DbValue.Text("n")],
             "id",
@@ -301,6 +311,7 @@ test "given a trigger that ignores the audit insert, when update commits, then t
         // When
         let result = sql_write_update(
             "log_items",
+            scope_all(),
             ["id", "name", "note"],
             "id",
             DbValue.Int(1i64),
@@ -325,6 +336,7 @@ test "given a trigger that ignores the audit insert, when delete commits, then t
         setup_log_items()?
         let _ = sql_write_create(
             "log_items",
+            scope_all(),
             ["id", "name", "note"],
             [DbValue.Int(1i64), DbValue.Text("Keep"), DbValue.Text("n")],
             "id",
@@ -335,7 +347,7 @@ test "given a trigger that ignores the audit insert, when delete commits, then t
         let version = row_version_token(LOG_VERSION_KEY, "log_items", "1", 1i64, ["id", "name", "note"], row)
         sql.exec_script("CREATE TRIGGER ignore_log BEFORE INSERT ON matron_change_log BEGIN SELECT RAISE(IGNORE); END")?
         // When
-        let result = sql_write_delete("log_items", ["id", "name", "note"], "id", DbValue.Int(1i64), LOG_VERSION_KEY, version, log_draft("delete"))
+        let result = sql_write_delete("log_items", scope_all(), ["id", "name", "note"], "id", DbValue.Int(1i64), LOG_VERSION_KEY, version, log_draft("delete"))
         let count: i64 = sql.scalar("SELECT COUNT(*) FROM log_items", [])?
         let entries = log_entries()?
         // Then
@@ -353,6 +365,7 @@ test "given an after insert trigger that rewrites the key, when create runs, the
         // When
         let result = sql_write_create(
             "log_items",
+            scope_all(),
             ["id", "name"],
             [DbValue.Int(1i64), DbValue.Text("Rewritten")],
             "id",
@@ -374,6 +387,7 @@ test "given an after update trigger that rewrites the key, when update commits, 
         setup_log_items()?
         let _ = sql_write_create(
             "log_items",
+            scope_all(),
             ["id", "name", "note"],
             [DbValue.Int(1i64), DbValue.Text("Before"), DbValue.Text("n")],
             "id",
@@ -386,6 +400,7 @@ test "given an after update trigger that rewrites the key, when update commits, 
         // When
         let result = sql_write_update(
             "log_items",
+            scope_all(),
             ["id", "name", "note"],
             "id",
             DbValue.Int(1i64),
@@ -410,6 +425,7 @@ test "given a trigger that ignores an update, when the row update runs, then it 
         setup_log_items()?
         let _ = sql_write_create(
             "log_items",
+            scope_all(),
             ["id", "name", "note"],
             [DbValue.Int(1i64), DbValue.Text("Before"), DbValue.Text("n")],
             "id",
@@ -422,6 +438,7 @@ test "given a trigger that ignores an update, when the row update runs, then it 
         // When
         let result = sql_write_update(
             "log_items",
+            scope_all(),
             ["id", "name", "note"],
             "id",
             DbValue.Int(1i64),
@@ -446,6 +463,7 @@ test "given a trigger that ignores a delete, when the row delete runs, then it f
         setup_log_items()?
         let _ = sql_write_create(
             "log_items",
+            scope_all(),
             ["id", "name", "note"],
             [DbValue.Int(1i64), DbValue.Text("Keep"), DbValue.Text("n")],
             "id",
@@ -456,7 +474,7 @@ test "given a trigger that ignores a delete, when the row delete runs, then it f
         let version = row_version_token(LOG_VERSION_KEY, "log_items", "1", 1i64, ["id", "name", "note"], row)
         sql.exec_script("CREATE TRIGGER ignore_delete BEFORE DELETE ON log_items BEGIN SELECT RAISE(IGNORE); END")?
         // When
-        let result = sql_write_delete("log_items", ["id", "name", "note"], "id", DbValue.Int(1i64), LOG_VERSION_KEY, version, log_draft("delete"))
+        let result = sql_write_delete("log_items", scope_all(), ["id", "name", "note"], "id", DbValue.Int(1i64), LOG_VERSION_KEY, version, log_draft("delete"))
         let count: i64 = sql.scalar("SELECT COUNT(*) FROM log_items", [])?
         let entries = log_entries()?
         // Then

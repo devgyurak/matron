@@ -336,14 +336,18 @@ priv fn render_list_table(m: Model, rows: Vec<DbRow>) -> html.Html {
     html"<table><thead><tr>$heads</tr></thead><tbody>$body_rows</tbody></table>"
 }
 
-priv fn screen_list(m: Model, req: http.Request, can_create: bool, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
+priv fn screen_list(m: Model, req: http.Request, can_create: bool, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
     let query = match parse_list_query(req) {
         .Some(q) => q,
         .None => return gate_error_page(400u16, "Bad request", "The page number or query is invalid."),
     }
+    let scope: TableScope = match policy_scope(who.clone(), m.meta.table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
     let search_names = model_search_names(m)
     let term = query.term.clone()
-    let count_i64: i64 = match sql_count_rows(m.meta.table, search_names.view_of(), term) {
+    let count_i64: i64 = match sql_count_rows(m.meta.table, scope.clone(), search_names.view_of(), term) {
         .Ok(n) => n,
         .Err(_) => return gate_error_page(500u16, "Database error", "The list could not be read."),
     }
@@ -366,6 +370,7 @@ priv fn screen_list(m: Model, req: http.Request, can_create: bool, who: Principa
     }
     let rows: Vec<DbRow> = match sql_list_rows(
         m.meta.table,
+        scope,
         cols.view_of(),
         search_names.view_of(),
         query.term,
@@ -448,7 +453,7 @@ priv fn parse_pk_value(sql_type: str, raw: str) -> Option<DbValue> {
     .Some(DbValue.Text(raw.clone()))
 }
 
-priv fn screen_detail(m: Model, req: http.Request, can_update: bool, can_delete: bool, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
+priv fn screen_detail(m: Model, req: http.Request, can_update: bool, can_delete: bool, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
     let .Some(pk_name) = m.meta.pk else {
         return gate_error_page(404u16, "Not found", "This table has no primary key.")
     }
@@ -470,8 +475,12 @@ priv fn screen_detail(m: Model, req: http.Request, can_update: bool, can_delete:
     let .Some(pk_value) = parse_pk_value(sql_type, raw_id) else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
+    let scope: TableScope = match policy_scope(who.clone(), m.meta.table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
     let cols = model_columns_csv(m)
-    let row: Option<DbRow> = match sql_detail_row(m.meta.table, cols.view_of(), pk_name, pk_value) {
+    let row: Option<DbRow> = match sql_detail_row(m.meta.table, scope, cols.view_of(), pk_name, pk_value) {
         .Ok(r) => r,
         .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
     }

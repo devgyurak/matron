@@ -210,14 +210,14 @@ priv fn delete_token_from_impact(tx: sql.Tx, csrf_key: str, m: Model, impact: De
     .Ok(hmac_sha256_hex(csrf_key, "matron-delete-v1|${base}|${impact.fingerprint}"))
 }
 
-priv fn delete_token_fallback(tx: sql.Tx, csrf_key: str, m: Model, move pk_val: DbValue, fingerprint: str) -> Result<str, DbFailure> needs { sql.Db } {
+priv fn delete_token_fallback(tx: sql.Tx, csrf_key: str, m: Model, root_scope: TableScope, move pk_val: DbValue, fingerprint: str) -> Result<str, DbFailure> needs { sql.Db } {
     let pk_name: str = match m.meta.pk {
         .Some(pk) => pk,
         .None => return .Ok(""),
     }
     let cols: Vec<str> = model_columns_csv(m.clone())
     let filters: Vec<(str, DbValue)> = [(pk_name.clone(), pk_val)]
-    let rows: Vec<DbRow> = match sql_tx_select_where(tx, m.meta.table.clone(), cols.clone(), filters, [], 2u64) {
+    let rows: Vec<DbRow> = match sql_tx_select_where(tx, m.meta.table.clone(), root_scope, cols.clone(), filters, [], 2u64) {
         .Ok(r) => r,
         .Err(_) => return .Err(DbFailure {}),
     }
@@ -245,6 +245,7 @@ priv fn delete_token_for_impact(
     csrf_key: str,
     m: Model,
     impact: DeleteImpact,
+    root_scope: TableScope,
     move pk_val: DbValue,
 ) -> Result<str, DbFailure> needs { sql.Db } {
     let token: str = match delete_token_from_impact(tx, csrf_key, m.clone(), impact.clone()) {
@@ -254,7 +255,7 @@ priv fn delete_token_for_impact(
     if token.len() > 0u64 {
         return .Ok(token)
     }
-    delete_token_fallback(tx, csrf_key, m, pk_val, impact.fingerprint.clone())
+    delete_token_fallback(tx, csrf_key, m, root_scope, pk_val, impact.fingerprint.clone())
 }
 
 priv struct PreflightGate {
@@ -427,11 +428,15 @@ priv fn load_delete_impact(
             .Some(pk) => pk,
             .None => return .DbFailed,
         }
+        let root_scope: TableScope = match policy_scope(who_c.clone(), m_c.meta.table.clone()) {
+            .Scoped(s) => s,
+            .Failed => return .PolicyFailed,
+        }
         let preflight: PreflightResult = impact_preflight_policy(who_c.clone(), cat.clone(), m_c.meta.table.clone())
         if preflight.status == 2u64 {
             return .PolicyFailed
         }
-        let impact_outcome: ImpactOutcome = compute_impact(tx, who_c.clone(), cat, m_c.meta.table.clone(), pk_name, pk_c.clone())
+        let impact_outcome: ImpactOutcome = compute_impact(tx, who_c.clone(), cat, m_c.meta.table.clone(), pk_name, root_scope.clone(), pk_c.clone())
         match impact_outcome {
             .Ok(impact) => {
                 let mut_impact: DeleteImpact = impact
@@ -441,7 +446,7 @@ priv fn load_delete_impact(
                     if preflight.hidden_update { mut_impact.hidden_update = true }
                     if preflight.hidden_blocking { mut_impact.hidden_blocking = true }
                 }
-                let token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), mut_impact.clone(), pk_c.clone()) {
+                let token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), mut_impact.clone(), root_scope.clone(), pk_c.clone()) {
                     .Ok(t) => t,
                     .Err(_) => return .DbFailed,
                 }
@@ -456,6 +461,15 @@ priv fn load_delete_impact(
         .Ok(outcome) => outcome,
         .Err(_) => .DbFailed,
     }
+}
+
+priv fn scope_find_table(list: Vec<(str, TableScope)>, table: str) -> Option<TableScope> {
+    for i in 0u64..list.len() {
+        if list[i].0 == table {
+            return .Some(list[i].1.clone())
+        }
+    }
+    .None
 }
 
 priv fn draft_for_row(move who: Principal, action: str, table: str, now_ns: i64) -> ChangeLogDraft {
@@ -516,7 +530,11 @@ priv fn delete_impact_run(
             .Some(pk) => pk,
             .None => return .Err(DbFailure {}),
         }
-        let impact: DeleteImpact = match compute_impact(tx, who_c.clone(), cat, m_c.meta.table.clone(), pk_name.clone(), pk_c.clone()) {
+        let root_scope: TableScope = match policy_scope(who_c.clone(), m_c.meta.table.clone()) {
+            .Scoped(s) => s,
+            .Failed => return .Ok(DeleteExecOutcome.PolicyFailed),
+        }
+        let impact: DeleteImpact = match compute_impact(tx, who_c.clone(), cat, m_c.meta.table.clone(), pk_name.clone(), root_scope.clone(), pk_c.clone()) {
             .Ok(i) => i,
             .NotFound => return .Ok(DeleteExecOutcome.NotFound),
             .PolicyFailed => return .Ok(DeleteExecOutcome.PolicyFailed),
@@ -528,7 +546,7 @@ priv fn delete_impact_run(
             if preflight.hidden_delete { mut_impact.hidden_delete = true }
             if preflight.hidden_update { mut_impact.hidden_update = true }
             if preflight.hidden_blocking { mut_impact.hidden_blocking = true }
-            let fresh_token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), mut_impact.clone(), pk_c.clone()) {
+            let fresh_token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), mut_impact.clone(), root_scope.clone(), pk_c.clone()) {
                 .Ok(t) => t,
                 .Err(_) => return .Err(DbFailure {}),
             }
@@ -538,7 +556,7 @@ priv fn delete_impact_run(
         if eval.policy_failed {
             return .Ok(DeleteExecOutcome.PolicyFailed)
         }
-        let fresh_token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), impact.clone(), pk_c.clone()) {
+        let fresh_token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), impact.clone(), root_scope.clone(), pk_c.clone()) {
             .Ok(t) => t,
             .Err(_) => return .Err(DbFailure {}),
         }
@@ -547,6 +565,38 @@ priv fn delete_impact_run(
         }
         if !ct_eq_str(fresh_token, version_c) {
             return .Ok(DeleteExecOutcome.Conflict(impact, fresh_token))
+        }
+        // Resolve every scope needed for verification before any write so a failure cannot commit.
+        let write_scopes: Vec<(str, TableScope)> = [(m_c.meta.table.clone(), root_scope.clone())]
+        let scope_failed: bool = false
+        for i in 0u64..impact.deleted.len() {
+            let t: str = impact.deleted[i].table.clone()
+            if scope_find_table(write_scopes.clone(), t.clone()) is .None {
+                match policy_scope(who_c, t.clone()) {
+                    .Scoped(s) => write_scopes.push((t.clone(), s)),
+                    .Failed => {
+                        scope_failed = true
+                        break
+                    },
+                }
+            }
+        }
+        if !scope_failed {
+            for i in 0u64..impact.updated.len() {
+                let t: str = impact.updated[i].row.table.clone()
+                if scope_find_table(write_scopes.clone(), t.clone()) is .None {
+                    match policy_scope(who_c, t.clone()) {
+                        .Scoped(s) => write_scopes.push((t.clone(), s)),
+                        .Failed => {
+                            scope_failed = true
+                            break
+                        },
+                    }
+                }
+            }
+        }
+        if scope_failed {
+            return .Ok(DeleteExecOutcome.PolicyFailed)
         }
         // Log every affected row and bump its revision before deleting; any failure rolls back.
         for i in 0u64..impact.deleted.len() {
@@ -575,7 +625,7 @@ priv fn delete_impact_run(
             }
         }
         let root_filters: Vec<(str, DbValue)> = [(pk_name.clone(), pk_c.clone())]
-        match sql_tx_delete_where(tx, m_c.meta.table.clone(), root_filters) {
+        match sql_tx_delete_where(tx, m_c.meta.table.clone(), root_scope, root_filters) {
             .Ok(n) => if n != 1i64 { return .Err(DbFailure {}) },
             .Err(_) => return .Err(DbFailure {}),
         }
@@ -587,7 +637,11 @@ priv fn delete_impact_run(
                 filters.push((row.pk_cols[k].clone(), row.pk_vals[k].clone()))
             }
             let probe_cols: Vec<str> = [row.pk_cols[0].clone()]
-            let rows: Vec<DbRow> = match sql_tx_select_where(tx, row.table.clone(), probe_cols, filters, [], 1u64) {
+            let row_scope: TableScope = match scope_find_table(write_scopes.clone(), row.table.clone()) {
+                .Some(s) => s,
+                .None => return .Err(DbFailure {}),
+            }
+            let rows: Vec<DbRow> = match sql_tx_select_where(tx, row.table.clone(), row_scope, probe_cols, filters, [], 1u64) {
                 .Ok(r) => r,
                 .Err(_) => return .Err(DbFailure {}),
             }
@@ -602,7 +656,11 @@ priv fn delete_impact_run(
             for k in 0u64..update.row.pk_cols.len() {
                 filters.push((update.row.pk_cols[k].clone(), update.row.pk_vals[k].clone()))
             }
-            let rows: Vec<DbRow> = match sql_tx_select_where(tx, update.row.table.clone(), update.row.cols.clone(), filters, [], 2u64) {
+            let row_scope: TableScope = match scope_find_table(write_scopes.clone(), update.row.table.clone()) {
+                .Some(s) => s,
+                .None => return .Err(DbFailure {}),
+            }
+            let rows: Vec<DbRow> = match sql_tx_select_where(tx, update.row.table.clone(), row_scope, update.row.cols.clone(), filters, [], 2u64) {
                 .Ok(r) => r,
                 .Err(_) => return .Err(DbFailure {}),
             }

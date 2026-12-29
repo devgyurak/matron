@@ -56,6 +56,10 @@ pub service Identity {
 /// logout ask for `Read` on each registered model and allow when any model is readable.
 pub service Policy {
     fn allows(who: Principal, action: Action, table: str) -> bool fails { AuthError }
+    /// Optional row condition for every query on `table`. `None` allows all rows. A condition is a
+    /// typed SQL predicate such as `sql.eq(Order.c().branch, who.id)`; an empty or invalid query is
+    /// refused and the request fails with 503.
+    fn scope(who: Principal, table: str) -> Option<sql.Query> fails { AuthError } { Option<sql.Query>.None }
 }
 
 /// The built-in read-only policy: every authenticated principal may read, nothing else.

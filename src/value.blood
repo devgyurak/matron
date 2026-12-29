@@ -78,6 +78,7 @@ priv enum WriteFailure {
     Constraint,
     NotFound,
     Conflict,
+    Forbidden,
     Database,
 }
 

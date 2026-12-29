@@ -1,0 +1,21 @@
+/// Row-level scope resolution from `Policy.scope` before any application table query.
+namespace matron
+
+priv enum ScopeOutcome {
+    Scoped(TableScope),
+    Failed,
+}
+
+priv fn policy_scope(who: Principal, table: str) -> ScopeOutcome needs { Policy } {
+    try {
+        match Policy.scope(who.clone(), table)? {
+            .None => ScopeOutcome.Scoped(scope_all()),
+            .Some(q) => match scope_from_query(q) {
+                .Some(scope) => ScopeOutcome.Scoped(scope),
+                .None => ScopeOutcome.Failed,
+            },
+        }
+    } catch {
+        AuthError { .. } => ScopeOutcome.Failed,
+    }
+}
