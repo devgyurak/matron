@@ -668,6 +668,27 @@ priv fn sql_write_update(
             if affected != 1i64 {
                 fail WriteFailure.Database
             }
+            let check = sql.begin(4u64, 128u64)
+            check.lit("SELECT ")
+            check.push_ident(pk_col)
+            check.lit(" FROM ")
+            check.push_ident(table)
+            check.lit(" WHERE ")
+            check.push_ident(pk_col)
+            check.lit(" = ")
+            check.push_val(sql_param_of(pk_val.clone()))
+            check.lit(" LIMIT 2")
+            let verify_rows = tx_run_rows(tx, check.finish())?
+            if verify_rows.len() != 1u64 || verify_rows[0].vals.len() != 1u64 {
+                fail WriteFailure.Database
+            }
+            let verify_key: str = match db_value_text(verify_rows[0].vals[0].clone()) {
+                .Some(text) => text,
+                .None => fail WriteFailure.Database,
+            }
+            if verify_key != stored_key {
+                fail WriteFailure.Database
+            }
             let _ = match tx_bump_row_revision(tx, table, stored_key, revision) {
                 .Ok(n) => n,
                 .Err(_) => fail WriteFailure.Database,

@@ -47,6 +47,16 @@ priv layer SessionNoKeySite: Site {
     fn csrf_key() -> str { "" }
 }
 
+priv layer SessionRestrictIdentity: Identity needs { Identity } {
+    fn identify(req: http.Request) -> Option<Principal> fails { AuthError } {
+        match req.header("x-office") {
+            .Some(v) => if v == "1" { Identity.identify(req)? } else { fail AuthError { message: "outside office" } },
+            .None => fail AuthError { message: "outside office" },
+        }
+    }
+    ..
+}
+
 priv layer SessionDenyPolicy: Policy {
     fn allows(_who: Principal, _action: Action, _table: str) -> bool {
         false
@@ -688,5 +698,40 @@ test "given an admin account, when its password is changed, then old sessions an
         assert after_change.status == 302u16
         assert old_login.status == 401u16
         assert new_login.status == 303u16
+    }
+}
+
+test "given an Identity wrapper that fails for outsiders, when login is posted, then it is 503 and no session is created" {
+    // Given
+    provide { SessionSite, Identity.Session, SessionRestrictIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let (token, nonce) = session_login_form()
+        // When
+        let refused = session_post(LOGIN_PATH, nonce, "csrf_token=${token}&username=alice&password=secret-pass")
+        // Then
+        assert refused.status == 503u16
+        assert session_count()? == 0i64
+    }
+}
+
+test "given an Identity wrapper that fails for outsiders, when login is posted from the office, then it succeeds" {
+    // Given
+    provide { SessionSite, Identity.Session, SessionRestrictIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let get_res = http.call_req(http.TestReq.get(LOGIN_PATH).header("x-office", "1"))
+        let body = session_body(get_res)
+        let token = session_hidden(body, "csrf_token")
+        let nonce = session_set_cookie(get_res, "matron_login_csrf")
+        // When
+        let res = http.call_req(
+            http.TestReq.post(LOGIN_PATH)
+                .header("x-office", "1")
+                .header("cookie", nonce)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body_text("csrf_token=${token}&username=alice&password=secret-pass"),
+        )
+        // Then
+        assert res.status == 303u16
+        assert session_count()? == 1i64
     }
 }

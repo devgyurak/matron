@@ -367,3 +367,39 @@ test "given an after insert trigger that rewrites the key, when create runs, the
         assert entries.len() == 0u64
     }
 }
+
+test "given an after update trigger that rewrites the key, when update commits, then the row and log roll back" {
+    // Given
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        setup_log_items()?
+        let _ = sql_write_create(
+            "log_items",
+            ["id", "name", "note"],
+            [DbValue.Int(1i64), DbValue.Text("Before"), DbValue.Text("n")],
+            "id",
+            log_draft("create"),
+            "id,name,note",
+        )?
+        let row = log_item_row()
+        let version = row_version_token(LOG_VERSION_KEY, "log_items", "1", 1i64, ["id", "name", "note"], row)
+        sql.exec_script("CREATE TRIGGER rewrite_update_key AFTER UPDATE ON log_items BEGIN UPDATE log_items SET id = NEW.id + 100 WHERE id = NEW.id; END")?
+        // When
+        let result = sql_write_update(
+            "log_items",
+            ["id", "name", "note"],
+            "id",
+            DbValue.Int(1i64),
+            ["name"],
+            [DbValue.Text("After")],
+            LOG_VERSION_KEY,
+            version,
+            log_draft("update"),
+        )
+        let name: str = sql.scalar("SELECT name FROM log_items WHERE id = 1", [])?
+        let entries = log_entries()?
+        // Then
+        assert result is .Err(.Database)
+        assert name == "Before"
+        assert entries.len() == 1u64
+    }
+}

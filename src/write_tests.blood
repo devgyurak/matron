@@ -1490,8 +1490,12 @@ test "given the default f32 widget, when a form is created and edited, then the 
         let logs = write_logs()?
         // Then
         assert created.status == 303u16
+        let detail = write_get("/write_f32s/1")
+        let detail_body = write_body(detail)
         assert html.contains("value=\"0.1\"")
         assert !html.contains("0.10000000149011612")
+        assert detail_body.contains("0.1")
+        assert !detail_body.contains("0.10000000149011612")
         assert saved.status == 303u16
         assert logs.len() == 2u64
         assert logs[1].columns == "name"

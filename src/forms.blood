@@ -314,7 +314,10 @@ priv fn parse_f32_db(raw: str) -> Option<DbValue> {
             if a != b {
                 return .None
             }
-            .Some(DbValue.Real(v.to_f64()))
+            match FromDb.from_db<f64>(DbValue.Text(canonical)) {
+                .Some(stored) => .Some(DbValue.Real(stored)),
+                .None => .None,
+            }
         },
         .None => .None,
     }

@@ -178,6 +178,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   explicit local HTTP development. Sessions live 12 hours; logout deletes the row and clears the
   cookie; expiry is checked on lookup. Logout redirects to the effective login target, including
   a custom `Site.login_url()`.
+- Both the login GET and POST call `Identity.identify(req)` first, so a wrapping `Identity` layer
+  that fails closed for outside requests also blocks the login screen and credential checks.
 - Login failures for a missing account and a wrong password do the same Argon2id work and return
   the same `401` page. Failed-attempt counters exist only for existing account names, so
   made-up usernames never enter or fill the bounded map; attempts are reserved before hashing and

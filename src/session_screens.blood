@@ -56,9 +56,13 @@ priv fn login_response_with_nonce(status: u16, error: str, nonce: str) -> http.R
 }
 
 priv fn screen_login_get(req: http.Request) -> http.Response needs { Site, Identity, std.sys.Random, std.sys.Clock } {
-    let _ = req
     if !Identity.session_enabled() {
         return gate_error_page(404u16, "Not found", "No route.")
+    }
+    try {
+        let _ = Identity.identify(req)?
+    } catch {
+        AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Identity could not decide."),
     }
     if !csrf_key_valid(Site.csrf_key()) {
         return gate_error_page(503u16, "Sign in unavailable", "CSRF protection is not configured.")
@@ -94,6 +98,11 @@ priv fn login_invalid_response() -> http.Response needs { Site, std.sys.Random, 
 priv fn screen_login_post(req: http.Request) -> http.Response needs { Site, Identity, Policy, std.sys.Random, std.sys.Clock } {
     if !Identity.session_enabled() {
         return gate_error_page(404u16, "Not found", "No route.")
+    }
+    try {
+        let _ = Identity.identify(req)?
+    } catch {
+        AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Identity could not decide."),
     }
     let key: str = Site.csrf_key()
     if !csrf_key_valid(key) {
