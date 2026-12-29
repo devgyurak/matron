@@ -176,7 +176,15 @@ pub service Policy {
 
 Additional conditions, such as limiting access to company IP addresses, are stacked as layers that wrap an existing strategy.
 
-`allows` cannot express permission per row. A rule like "only orders of their own branch" has to add a condition to the list query, so phase 4 adds `scope(who, table)` to `Policy`.
+`Policy.ByRole` reads the roles from `Principal`. Phase 4 adds `roles: Vec<str> = []` to it, and `Identity` fills it. The default is empty, so an existing `Identity` keeps compiling, and someone without a role is allowed nothing. `Identity.Session` stores the roles of an account, and app code or a command assigns them.
+
+`allows` cannot express permission per row. A rule like "only orders of their own branch" has to add a condition to the list query, so phase 4 adds `scope(who, table)` to `Policy`. The condition holds for every access to a row, not only for reading:
+
+- A row outside the scope appears in none of list, search, detail, foreign key choices and delete preview.
+- It cannot be updated or deleted.
+- A create or update that would leave the row outside the scope is refused.
+
+Permission per column is not part of the first version. A column that some administrators must not see is left out of the registration.
 
 ## Request flow and security principles
 
@@ -206,7 +214,7 @@ Phase 1 is useful on its own, so it is the first public release. A phase must me
 | 1. Read | List, search, pagination, detail screen; customization of brand, columns and extra areas | The example app works on SQLite and PostgreSQL, leaving out a strategy fails the build, and a script put into a custom cell does not run |
 | 2. Write | Create, update, delete, input widget replacement, CSRF protection, change log, admin accounts | A failed log write rolls the change back, and a request without a CSRF token is refused |
 | 3. Relations | Foreign key selection, enum choices, preview of what a delete affects | Before a delete, it shows the rows that would go with it and the rows that prevent it |
-| 4. Extension | Custom actions, custom pages, permission by role, permission per row, proxy authentication | Rows outside the permission appear in none of list, search and detail |
+| 4. Extension | Custom actions, custom pages, permission by role, permission per row, proxy authentication | Rows outside the permission appear in none of list, search, detail, foreign key choices and delete preview, and cannot be created, updated or deleted |
 
 Screen tests run without sockets, on `sql.sqlite.Memory` and `http.Call.Loopback`.
 
