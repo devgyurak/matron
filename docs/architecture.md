@@ -390,6 +390,10 @@ service whose default layer refuses; an app supplies a wrapping layer
 there. Any handler error rolls back the whole transaction and returns `400`; a handler that deletes
 or rekeys its target row is rolled back with `400`; a handler that moves the row outside the Update
 scope is rolled back with `403`; a failed log or database statement returns `500` and rolls back.
+Action handlers are trusted application code: Matron checks the action permission, CSRF, version
+and the target row's Update scope before and after the handler, but it cannot rewrite arbitrary
+SQL inside `Actions.run`. Any other rows or tables a handler reads or writes are outside Matron's
+row-scope enforcement unless the handler applies `Policy.scope` and `Policy.allows` itself.
 Custom actions use the Update row scope (which already includes the Read scope) and require
 `allows_action`; models with actions require the CSRF key and change-log/version tables at startup
 even without form columns.
@@ -408,7 +412,10 @@ with a layer (`needs { sql.Db, matron.Pages }`, `..`) to query with `tx`. `ReadO
 keyword is not `SELECT` before execution. PostgreSQL also runs the transaction `READ ONLY`; the
 wrapper is what prevents writes through the supplied handle on SQLite, whose driver starts a
 `ReadOnly` transaction as `BEGIN DEFERRED`. An app that injects `sql.Db` directly remains
-responsible for not writing outside the supplied handle. Matron wraps the returned fragment in
+responsible for not writing outside the supplied handle. Page renderers are trusted application
+code too: Matron enforces `Policy.allows_page` and a read-only handle, but does not rewrite the
+page's SQL to add `Policy.scope`; a page that reads rows must apply `Policy.scope` itself for the
+tables and principal it queries. Matron wraps the returned fragment in
 `page_shell` with the theme, security headers and a menu containing only pages allowed for the
 principal; the menu also appears on list, detail, index, form, delete and action confirmation
 screens. Writes belong in custom actions, not pages.

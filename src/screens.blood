@@ -458,14 +458,23 @@ priv fn parse_pk_value(sql_type: str, raw: str) -> Option<DbValue> {
     .Some(DbValue.Text(raw.clone()))
 }
 
-priv fn detail_pk_in_action_scope(who: Principal, action: Action, table: str, pk_name: str, pk_val: DbValue) -> bool needs { Policy, sql.Db } {
+@derive(Copy, Eq, Show)
+priv enum DetailScopeResult {
+    Allowed,
+    Denied,
+    PolicyFailed,
+    DbFailed,
+}
+
+priv fn detail_pk_in_action_scope(who: Principal, action: Action, table: str, pk_name: str, pk_val: DbValue) -> DetailScopeResult needs { Policy, sql.Db } {
     let scope: TableScope = match policy_scope_action(who, action, table.clone()) {
         .Scoped(s) => s,
-        .Failed => return false,
+        .Failed => return .PolicyFailed,
     }
     match sql_detail_row(table, scope, [pk_name.clone()], pk_name, pk_val.clone()) {
-        .Ok(.Some(_)) => true,
-        _ => false,
+        .Ok(.Some(_)) => .Allowed,
+        .Ok(.None) => .Denied,
+        .Err(_) => .DbFailed,
     }
 }
 
@@ -520,12 +529,22 @@ priv fn screen_detail(m: Model, req: http.Request, can_update: bool, can_delete:
     let table_name: str = m.meta.table.clone()
     let back_href: str = "/${m.meta.table}"
     let in_update_scope: bool = if can_update || actions.len() > 0u64 {
-        detail_pk_in_action_scope(who.clone(), Action.Update, table_name.clone(), pk_name.clone(), pk_check.clone())
+        match detail_pk_in_action_scope(who.clone(), Action.Update, table_name.clone(), pk_name.clone(), pk_check.clone()) {
+            .Allowed => true,
+            .Denied => false,
+            .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            .DbFailed => return gate_error_page(500u16, "Database error", "The row could not be read."),
+        }
     } else {
         false
     }
     let in_delete_scope: bool = if can_delete {
-        detail_pk_in_action_scope(who.clone(), Action.Delete, table_name.clone(), pk_name.clone(), pk_check.clone())
+        match detail_pk_in_action_scope(who.clone(), Action.Delete, table_name.clone(), pk_name.clone(), pk_check.clone()) {
+            .Allowed => true,
+            .Denied => false,
+            .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            .DbFailed => return gate_error_page(500u16, "Database error", "The row could not be read."),
+        }
     } else {
         false
     }

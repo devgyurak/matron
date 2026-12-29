@@ -143,10 +143,16 @@ priv layer TestPages: Pages needs { sql.Db, Pages } {
                 .Ok(v) => v,
                 .Err(_) => .Some(-1i64),
             }
+            let rq = sql.begin(4u64, 90u64)
+            rq.lit("SELECT id, name FROM page_items WHERE id = 1")
+            let one_name: str = match (try ReadOnlyTx.query_one<PageRow>(tx, rq.finish())) {
+                .Ok(row) => row.name.clone(),
+                .Err(_) => "",
+            }
             let first: str = if names.len() > 0u64 { names[0].name.clone() } else { "" }
             let none_missing: bool = none is .None
             let scalar_missing: bool = scalar_none is .None
-            html"<p>rows: ${names.len()} first: $first none_missing: $none_missing scalar_missing: $scalar_missing</p>"
+            html"<p>rows: ${names.len()} first: $first one: $one_name none_missing: $none_missing scalar_missing: $scalar_missing</p>"
         } else {
             html"<p>Unknown page.</p>"
         }
@@ -255,6 +261,7 @@ test "given a permitted page, when it uses the remaining read-only query methods
         assert res.status == 200u16
         assert body.contains("rows: 2")
         assert body.contains("first: One")
+        assert body.contains("one: One")
         assert body.contains("none_missing: true")
         assert body.contains("scalar_missing: true")
     }

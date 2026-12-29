@@ -574,11 +574,16 @@ test "given unscoped Read but scoped Update, when an action targets another bran
         // When
         let get_hidden = write_get("/~matron/action/action_items/archive?id=2")
         let post_hidden = write_post_form("/~matron/action/action_items/archive?id=2", "csrf_token=${csrf}&version=${version}")
+        let detail_hidden = write_get("/action_items/2")
+        let detail_body = write_body(detail_hidden)
         let note: str = sql.scalar("SELECT note FROM action_items WHERE id = 2", [])?
         // Then
         assert visible.status == 200u16
         assert get_hidden.status == 404u16
         assert post_hidden.status == 404u16
+        assert detail_hidden.status == 200u16
+        assert detail_body.contains("Other")
+        assert !detail_body.contains("action_items/archive?id=2")
         assert note == "hidden"
         assert action_log_count()? == 0i64
     }

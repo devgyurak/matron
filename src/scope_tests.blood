@@ -370,6 +370,81 @@ priv layer ScopeEmptyPolicy: Policy {
     }
 }
 
+priv layer ScopeForReadOnlyPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(who: Principal, action: Action, table: str) -> Option<sql.Query> {
+        if table == "scope_items" && action is .Read {
+            return .Some(sql.eq(ScopeItem.c().branch, who.id.clone()))
+        }
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer ScopeForReadFailPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, action: Action, _table: str) -> Option<sql.Query> fails { AuthError } {
+        if action is .Read {
+            fail AuthError { message: "read scope down" }
+        }
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer ScopeForUpdateFailPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, action: Action, _table: str) -> Option<sql.Query> fails { AuthError } {
+        if action is .Update || action is .Delete {
+            fail AuthError { message: "write scope down" }
+        }
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
 priv layer ScopeActionOnlyPolicy: Policy {
     fn allows(_who: Principal, _action: Action, _table: str) -> bool {
         true
@@ -1212,5 +1287,58 @@ test "given a row visible by Read but outside Update and Delete scopes, when det
         assert west_body.contains("West One")
         assert !west_body.contains("edit?id=2")
         assert !west_body.contains("delete?id=2")
+    }
+}
+
+test "given a failing Read scope_for, when the list is requested, then it is 503" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopeForReadFailPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        // When
+        let res = write_get("/scope_items")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given a failing Update scope_for, when detail is requested, then it is 503 instead of hiding buttons" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopeForUpdateFailPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        // When
+        let res = write_get("/scope_items/1")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given a failing Create or Read scope, when the new form is requested, then it is 503" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopeFailPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        // When
+        let res = write_get("/~matron/scope_items/new")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given only a Read scope_for condition, when list and detail run, then rows outside it stay hidden" {
+    // Given
+    provide { ScopeSite, ScopeIdentity, ScopeForReadOnlyPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        scope_setup()?
+        scope_seed()?
+        // When
+        let list = write_get("/scope_items")
+        let hidden = write_get("/scope_items/2")
+        let body = write_body(list)
+        // Then
+        assert list.status == 200u16
+        assert body.contains("East One")
+        assert !body.contains("West One")
+        assert hidden.status == 404u16
     }
 }

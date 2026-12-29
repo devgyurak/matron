@@ -14,3 +14,4 @@ paths:
 - From phase 2: every write checks a CSRF token before anything else reads the body, and writes the change and its log entry in one transaction. A failed log write rolls the change back.
 - Error pages and logs do not contain row values, SQL parameters or tokens.
 - A unique or foreign-key constraint failure may return `400` on create/update even when the conflicting row is outside the caller's row scope; the message must not include row values, and this inference channel is documented in `docs/architecture.md`.
+- Custom page/action handlers are trusted app code. Matron checks entry permission and the action target row; handlers must apply `Policy.scope` and `Policy.allows` themselves to any other rows or tables they read or change.

@@ -205,7 +205,8 @@ priv fn proxy_verify(cfg: ProxyConfig, token: str) -> Option<Principal> needs { 
     }
     match claims.nbf {
         .Some(nbf) => {
-            if nbf > now && nbf - now > leeway {
+            let latest: i64 = if now <= std.i64.MAX - leeway { now + leeway } else { std.i64.MAX }
+            if nbf > latest {
                 return .None
             }
         },

@@ -138,7 +138,9 @@ pub layer Policy.Full: Policy {
     }
 }
 
-/// Custom action handlers run inside Matron's transaction. Apps add a wrapping layer.
+/// Custom action handlers run inside Matron's transaction. Apps add a wrapping layer. Handlers
+/// are trusted app code: Matron scopes and audits the target row, while any other rows or tables
+/// read or changed by handler SQL must be scoped by the handler with `Policy.scope`/`allows`.
 pub service Actions {
     fn run(name: str, table: str, row_key: str, who: Principal, mut tx: sql.Tx) -> Result<(), ActionError> {
         .Err(ActionError { message: "Action handler is not configured." })
@@ -155,7 +157,9 @@ pub struct ReadOnlyTx {
     priv id: u64,
 }
 
-/// Custom page renderers run inside Matron's read-only transaction.
+/// Custom page renderers run inside Matron's read-only transaction and page permission is checked
+/// before the renderer. Page SQL is app code; renderers must apply `Policy.scope` themselves to
+/// rows they read beyond the page permission.
 pub service Pages {
     fn render(page: str, who: Principal, mut tx: ReadOnlyTx) -> html.Html {
         let _ = page

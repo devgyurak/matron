@@ -89,15 +89,18 @@ priv fn proxy_hs_token(header: str, payload: str, key: str) -> str {
     "${hp}.${pp}.${sb64}"
 }
 
-priv fn proxy_ed_token(header: str, payload: str) -> str {
+priv fn proxy_ed_token_with_seed(seed: [u8; 32], header: str, payload: str) -> str {
     let hp: str = proxy_b64(header)
     let pp: str = proxy_b64(payload)
     let signing: str = "${hp}.${pp}"
     let sb: [u8] = signing
-    let seed = proxy_ed_seed()
     let sig = std.crypto.ed25519_sign_slice(seed, sb)
     let sb64: str = std.enc.base64_str(sig, std.enc.Base64.UrlNoPad)
     "${hp}.${pp}.${sb64}"
+}
+
+priv fn proxy_ed_token(header: str, payload: str) -> str {
+    proxy_ed_token_with_seed(proxy_ed_seed(), header, payload)
 }
 
 priv fn proxy_setup() needs { sql.Db } fails { sql.Error } {
@@ -312,14 +315,26 @@ test "given a present token that is malformed or fails nbf, when requested, then
         proxy_setup()?
         let now = proxy_now_secs()
         let future = proxy_hs_token(PROXY_TEST_HEADER, "{\"iss\":\"${PROXY_TEST_ISSUER}\",\"aud\":\"${PROXY_TEST_AUDIENCE}\",\"exp\":${now + 300i64},\"nbf\":${now + 300i64},\"sub\":\"alice\"}", PROXY_TEST_KEY)
+        let max_nbf = proxy_hs_token(PROXY_TEST_HEADER, "{\"iss\":\"${PROXY_TEST_ISSUER}\",\"aud\":\"${PROXY_TEST_AUDIENCE}\",\"exp\":${now + 300i64},\"nbf\":9223372036854775807,\"sub\":\"alice\"}", PROXY_TEST_KEY)
+        let no_sub = proxy_hs_token(PROXY_TEST_HEADER, "{\"iss\":\"${PROXY_TEST_ISSUER}\",\"aud\":\"${PROXY_TEST_AUDIENCE}\",\"exp\":${now + 300i64}}", PROXY_TEST_KEY)
+        let no_exp = proxy_hs_token(PROXY_TEST_HEADER, "{\"iss\":\"${PROXY_TEST_ISSUER}\",\"aud\":\"${PROXY_TEST_AUDIENCE}\",\"sub\":\"alice\"}", PROXY_TEST_KEY)
+        let no_iss = proxy_hs_token(PROXY_TEST_HEADER, "{\"aud\":\"${PROXY_TEST_AUDIENCE}\",\"exp\":${now + 300i64},\"sub\":\"alice\"}", PROXY_TEST_KEY)
         // When
         let malformed = proxy_get("/proxy_items", "x-matron-proxy-token", "not-a-jwt")
         let empty = proxy_get("/proxy_items", "x-matron-proxy-token", "")
         let nbf = proxy_get("/proxy_items", "x-matron-proxy-token", future)
+        let extreme = proxy_get("/proxy_items", "x-matron-proxy-token", max_nbf)
+        let missing_sub = proxy_get("/proxy_items", "x-matron-proxy-token", no_sub)
+        let missing_exp = proxy_get("/proxy_items", "x-matron-proxy-token", no_exp)
+        let missing_iss = proxy_get("/proxy_items", "x-matron-proxy-token", no_iss)
         // Then
         assert malformed.status == 503u16
         assert empty.status == 503u16
         assert nbf.status == 503u16
+        assert extreme.status == 503u16
+        assert missing_sub.status == 503u16
+        assert missing_exp.status == 503u16
+        assert missing_iss.status == 503u16
     }
 }
 
@@ -387,5 +402,83 @@ test "given a short HS256 key, when routes compile, then startup refuses" {
         }
         // Then
         assert refused
+    }
+}
+
+test "given a tampered or wrong-key Ed25519 token, when requested, then it is rejected" {
+    // Given
+    provide { ProxySite, Identity.ProxyHeader(proxy_ed_config()), Policy.Full, ProxyPages, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        proxy_setup()?
+        let now = proxy_now_secs()
+        let header = "{\"alg\":\"EdDSA\"}"
+        let payload = proxy_payload(PROXY_TEST_ISSUER, "\"${PROXY_TEST_AUDIENCE}\"", now + 300i64, "alice", "Alice")
+        let token = proxy_ed_token(header, payload)
+        let parts: Vec<str> = std.text.split(token.clone(), ".")
+        let wrong_payload = proxy_payload(PROXY_TEST_ISSUER, "\"${PROXY_TEST_AUDIENCE}\"", now + 300i64, "bob", "Bob")
+        let tampered = "${parts[0]}.${proxy_b64(wrong_payload)}.${parts[2]}"
+        let other_seed: [u8; 32] = [9u8; 32]
+        let wrong_key = proxy_ed_token_with_seed(other_seed, header, payload)
+        // When
+        let r1 = proxy_get("/proxy_items", "x-matron-proxy-token", tampered)
+        let r2 = proxy_get("/proxy_items", "x-matron-proxy-token", wrong_key)
+        // Then
+        assert r1.status == 503u16
+        assert r2.status == 503u16
+    }
+}
+
+test "given an invalid proxy header name in configuration, when routes compile, then startup refuses" {
+    // Given
+    let cfg = ProxyConfig {
+        algorithm: .Hs256,
+        key: PROXY_TEST_KEY,
+        issuer: PROXY_TEST_ISSUER,
+        audience: PROXY_TEST_AUDIENCE,
+        header: "bad header",
+    }
+    // When
+    provide { ProxySite, Identity.ProxyHeader(cfg), Policy.Full, ProxyPages, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("header"),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given duplicate proxy headers with different case, when requested, then they are rejected" {
+    // Given
+    provide { ProxySite, Identity.ProxyHeader(proxy_hs_config()), Policy.Full, ProxyPages, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        proxy_setup()?
+        let now = proxy_now_secs()
+        let token = proxy_hs_token(PROXY_TEST_HEADER, proxy_payload(PROXY_TEST_ISSUER, "\"${PROXY_TEST_AUDIENCE}\"", now + 300i64, "alice", "Alice"), PROXY_TEST_KEY)
+        // When
+        let res = http.call_req(
+            http.TestReq.get("/proxy_items")
+                .header("X-Matron-Proxy-Token", token.clone())
+                .header("x-matron-proxy-token", token.clone()),
+        )
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given a roles claim with non-string or empty entries, when requested, then it is rejected" {
+    // Given
+    provide { ProxySite, Identity.ProxyHeader(proxy_hs_config()), Policy.Full, ProxyPages, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        proxy_setup()?
+        let now = proxy_now_secs()
+        let non_string = proxy_hs_token(PROXY_TEST_HEADER, proxy_payload_roles(PROXY_TEST_ISSUER, "\"${PROXY_TEST_AUDIENCE}\"", now + 300i64, "alice", "Alice", "[1]"), PROXY_TEST_KEY)
+        let empty = proxy_hs_token(PROXY_TEST_HEADER, proxy_payload_roles(PROXY_TEST_ISSUER, "\"${PROXY_TEST_AUDIENCE}\"", now + 300i64, "alice", "Alice", "[\"\"]"), PROXY_TEST_KEY)
+        // When
+        let r1 = proxy_get("/proxy_items", "x-matron-proxy-token", non_string)
+        let r2 = proxy_get("/proxy_items", "x-matron-proxy-token", empty)
+        // Then
+        assert r1.status == 503u16
+        assert r2.status == 503u16
     }
 }

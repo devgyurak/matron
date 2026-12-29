@@ -183,6 +183,7 @@ Additional conditions, such as limiting access to company IP addresses, are stac
 - A row outside the scope appears in none of list, search, detail, foreign key choices and delete preview.
 - It cannot be updated or deleted.
 - A create or update that would leave the row outside the scope is refused.
+- Matron-generated screens and the target row of a custom action follow this rule. Custom page and action handlers are app code: their own SQL must apply `Policy.scope` for any other rows or tables they read or change.
 
 Permission per column is not part of the first version. A column that some administrators must not see is left out of the registration.
 

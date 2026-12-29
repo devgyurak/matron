@@ -307,6 +307,10 @@ priv fn form_response(
 }
 
 priv fn screen_new_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { Site, Views, Identity, Policy, sql.Db, std.sys.Clock } {
+    match policy_scope_action(who.clone(), Action.Create, m.meta.table.clone()) {
+        .Scoped(_) => {},
+        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
     let _ = req
     let fields = form_fields_for(m, false)
     let initial = form_initial_values(fields)
