@@ -35,7 +35,8 @@ pub struct SessionTicket {
     pub principal: Principal,
 }
 
-/// Who is asking. Every request starts here.
+/// Who is asking. Every request starts here. `None` means no session (or nobody may sign in);
+/// a restricting wrapper must `fail AuthError` for blocked clients, which also blocks login.
 pub service Identity {
     fn identify(req: http.Request) -> Option<Principal> fails { AuthError }
     /// Session strategies verify credentials without creating a session.

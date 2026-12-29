@@ -334,6 +334,21 @@ priv layer WriteFlagSite: Site {
     fn login_url() -> str { "/login" }
 }
 
+priv layer WriteFailActionPolicy(move fail_action: u32): Policy {
+    fn allows(_who: Principal, action: Action, _table: str) -> bool fails { AuthError } {
+        let code: u32 = match action {
+            .Read => 0u32,
+            .Create => 1u32,
+            .Update => 2u32,
+            .Delete => 3u32,
+        }
+        if code == fail_action {
+            fail AuthError { message: "policy unavailable" }
+        }
+        true
+    }
+}
+
 priv fn write_setup() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL)")?
     sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
@@ -1725,5 +1740,40 @@ test "given a stored false in an Option bool with a custom checkbox, when only t
         assert seen == Option<bool>.Some(false)
         assert logs.len() == 1u64
         assert logs[0].columns == "name"
+    }
+}
+
+test "given a policy that fails for Create, when the list renders its button checks, then it is 503" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteFailActionPolicy(1u32), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let res = write_get("/write_products")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given a policy that fails for Update, when detail renders its button checks, then it is 503" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteFailActionPolicy(2u32), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        // When
+        let res = write_get("/write_products/1")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given a policy that fails for Delete, when detail renders its button checks, then it is 503" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteFailActionPolicy(3u32), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        // When
+        let res = write_get("/write_products/1")
+        // Then
+        assert res.status == 503u16
     }
 }
