@@ -1,0 +1,15 @@
+/// Role rule scope written with a misspelt column: unknown_field.
+/// expect: brnch
+namespace matron.refusals
+
+@derive(sql.Table)
+@sql.Table(name: "refusal_role_items")
+priv struct RefusalRoleItem {
+    priv id: i64,
+    priv branch: str,
+}
+
+priv fn bad() -> matron.RoleRule {
+    let r = RefusalRoleItem.c()
+    matron.role_rule_scoped("reader", r.id, [matron.Action.Read], sql.eq(r.brnch, "east"))
+}

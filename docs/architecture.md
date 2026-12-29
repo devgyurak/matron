@@ -342,7 +342,15 @@ and shows only "There is related data you cannot view." without fetching or nami
   `matron_row_versions`); the app owns the numbers, so `sql.migrate` never sees a pending Matron
   version below an already applied app migration. Matron never creates tables at request time.
   Missing required tables or columns fail app startup with a `http.RouteConflict.InvalidPattern`
-  reason naming the table.
+  reason naming the table. Apps combining `Identity.Session` and `Policy.ByRole` also run the
+  separate single migration `matron.role_migrations(start_version)` for `matron_admin_roles`
+  (`username`, `role`, primary key both); that table is required only for that combination, so
+  session-only and phase 1-3 apps keep their migration numbers and schema.
+  `matron_admin_roles` stores one row per `(username, role)` pair. `assign_admin_role` requires an
+  existing account and upserts idempotently; `revoke_admin_role` removes one pair. Sessions load
+  roles on every `identify` through the session lookup (skipping the query when the table does not
+  exist), so a revocation or assignment applies on the next request without touching the session
+  row; login also loads roles for the pre-session policy check.
 - `matron_admin_accounts` stores `username` (primary key), `label`, random `password_salt` and
   `password_hash` (Argon2id, 19 MiB, two iterations, one lane, 32-byte output). `password_hash`
   is compared with `std.crypto.ct_eq`.
@@ -399,16 +407,22 @@ and shows only "There is related data you cannot view." without fetching or nami
 - Cell functions and widget functions support `bool`, `i8`..`i64`, `u8`..`u64`, `f32`, `f64`,
   `str`, and each of those wrapped in `Option<T>`. Unsupported column types use default
   rendering only and cannot be registered as form fields or widgets.
-- `Action` has `Read`, `Create`, `Update`, `Delete`. `Policy.ReadOnly` allows `Read` only;
-  `Policy.Full` allows every action. `Identity` has optional session operations with defaults
-  that keep phase 1 strategies working: `authenticate`, `open_session`, `logout`,
-  `session_enabled`, `required_tables`.
+- `Action` has `Read`, `Create`, `Update`, `Delete`. `Policy` has `allows`, default `scope`
+  (`None` allows every row), `validate` and `roles_required` (both default off). `Policy.ReadOnly`
+  allows `Read` only; `Policy.Full` allows every action. `Policy.ByRole(rules)` takes typed rules
+  built with `role_rule(role, column, actions)` or `role_rule_scoped(role, column, actions, scope)`;
+  missing or unknown roles allow nothing, multiple roles union actions and row scopes, and an app
+  layer wrapping `Policy` can add another scope condition with `sql.and_all`. `Principal` carries
+  `roles: Vec<str> = []`. `Identity` has optional session operations with defaults that keep
+  phase 1 strategies working: `authenticate`, `open_session`, `logout`, `session_enabled`,
+  `required_tables`.
 - `Identity.Session`, `create_admin_account`, `change_admin_password`, `revoke_admin_sessions`,
-  `AccountError`,
+  `assign_admin_role`, `revoke_admin_role`, `AccountError`,
   `LoginGrant { principal, credential }` and `SessionTicket { token, principal }` (public fields
   so app-written session strategies can return them), `migrations(start_version)`,
+  `role_migrations(start_version)`,
   `CHANGE_LOG_TABLE`, `ADMIN_ACCOUNTS_TABLE`,
-  `ADMIN_SESSIONS_TABLE`, `ROW_VERSIONS_TABLE`,
+  `ADMIN_SESSIONS_TABLE`, `ADMIN_ROLES_TABLE`, `ROW_VERSIONS_TABLE`,
   `CSRF_KEY_MIN_BYTES`, `CSRF_TOKEN_TTL_NS`, `MAX_FORM_BODY_BYTES`, `LOGIN_PATH`, `LOGOUT_PATH`,
   `SESSION_TTL_SECS`, `ARGON_MEM_KIB`, `ARGON_ITERATIONS`, `ARGON_PARALLELISM`,
   `LOGIN_MAX_ATTEMPTS`, `LOGIN_WINDOW_NS`.

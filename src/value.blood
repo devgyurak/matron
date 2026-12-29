@@ -162,4 +162,5 @@ priv struct NewAccount {
 priv struct SessionRow {
     priv username: str,
     priv label: str,
+    priv roles: Vec<str>,
 }

@@ -1,0 +1,113 @@
+/// Role-based Policy rules. Rules name a table through a typed column so a misspelt column does
+/// not compile and no table-name string enters a rule.
+namespace matron
+
+/// One allow rule: `role` may perform `actions` on the table of the registered column, optionally
+/// restricted by a typed row condition.
+pub struct RoleRule {
+    priv role: str,
+    priv table: str,
+    priv actions: Vec<Action>,
+    priv scope: Option<sql.Query>,
+}
+
+/// Allow role actions on the table of `c` with no row restriction.
+pub fn role_rule<T>(role: str, c: sql.Col<T>, move actions: Vec<Action>) -> RoleRule {
+    RoleRule {
+        role: role.clone(),
+        table: sql_col_table(c),
+        actions,
+        scope: Option<sql.Query>.None,
+    }
+}
+
+/// Allow role actions on the table of `c` limited to rows matching `scope`.
+pub fn role_rule_scoped<T>(role: str, c: sql.Col<T>, move actions: Vec<Action>, move scope: sql.Query) -> RoleRule {
+    RoleRule {
+        role: role.clone(),
+        table: sql_col_table(c),
+        actions,
+        scope: .Some(scope),
+    }
+}
+
+priv fn role_name_valid(role: str) -> bool {
+    if role.len() == 0u64 || role.len() > 128u64 {
+        return false
+    }
+    let bs: [u8] = role
+    for i in 0u64..bs.len() {
+        if bs[i] == 0u8 {
+            return false
+        }
+    }
+    true
+}
+
+/// Policy driven by role rules. A principal without roles, or with only unknown roles, is allowed
+/// nothing. Multiple roles union their actions and row scopes; one unrestricted matching rule
+/// removes the row restriction. `Identity.Session` reads roles from `matron_admin_roles` on every
+/// request, and a wrapping `Policy` layer can add another scope condition with `and_all`.
+pub layer Policy.ByRole(move rules: Vec<RoleRule>): Policy {
+    fn allows(who: Principal, action: Action, table: str) -> bool {
+        for i in 0u64..rules.len() {
+            let r = rules[i]
+            if r.table == table && who.roles.contains(r.role.clone()) && r.actions.contains(action) {
+                return true
+            }
+        }
+        false
+    }
+
+    fn scope(who: Principal, table: str) -> Option<sql.Query> {
+        let matched: bool = false
+        let all_rows: bool = false
+        let parts: Vec<sql.Query> = []
+        for i in 0u64..rules.len() {
+            let r = rules[i]
+            if r.table == table && who.roles.contains(r.role.clone()) {
+                matched = true
+                match r.scope.clone() {
+                    .None => all_rows = true,
+                    .Some(q) => parts.push(q),
+                }
+            }
+        }
+        if !matched || (!all_rows && parts.len() == 0u64) {
+            return .Some(sql_no_rows_condition())
+        }
+        if all_rows {
+            return .None
+        }
+        .Some(sql_or_conditions(parts))
+    }
+
+    fn validate() -> Option<str> {
+        for i in 0u64..rules.len() {
+            let r = rules[i]
+            if !role_name_valid(r.role.clone()) {
+                return .Some("role rule must name a role of 1 to 128 bytes")
+            }
+            if r.table.len() == 0u64 {
+                return .Some("role rule must name a table through a typed column")
+            }
+            if r.actions.len() == 0u64 {
+                return .Some("role rule for `${r.table}` must allow at least one action")
+            }
+            if r.scope is .Some {
+                let q = match r.scope.clone() {
+                    .Some(q) => q,
+                    .None => sql_no_rows_condition(),
+                }
+                if !sql_query_valid(q) {
+                    return .Some("role rule for `${r.table}` has an empty or invalid scope")
+                }
+            }
+        }
+        .None
+    }
+
+    fn roles_required() -> bool {
+        true
+    }
+}

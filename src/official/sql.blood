@@ -11,6 +11,18 @@ priv fn scope_all() -> TableScope {
     TableScope { condition: Option<sql.Query>.None }
 }
 
+priv fn sql_query_valid(q: sql.Query) -> bool {
+    !q.is_empty() && q.is_ok()
+}
+
+priv fn sql_no_rows_condition() -> sql.Query {
+    sql.frag("1 = 0")
+}
+
+priv fn sql_or_conditions(parts: Vec<sql.Query>) -> sql.Query {
+    sql.or_all(parts.view_of())
+}
+
 priv fn scope_from_query(move q: sql.Query) -> Option<TableScope> {
     if q.is_empty() || !q.is_ok() {
         return .None
@@ -1113,6 +1125,99 @@ priv fn sql_account_lookup(username: str) -> Result<Option<AccountRow>, DbFailur
     .Ok(.Some(AccountRow { label, salt, hash }))
 }
 
+priv fn sql_session_roles(username: str) -> Result<Vec<str>, DbFailure> needs { sql.Db } {
+    let roles: Vec<str> = []
+    if !sql_table_exists(ADMIN_ROLES_TABLE) {
+        return .Ok(roles)
+    }
+    let b = sql.begin(2u64, 120u64)
+    b.lit("SELECT role FROM ")
+    b.push_ident(ADMIN_ROLES_TABLE)
+    b.lit(" WHERE username = ")
+    b.push_val(sql.Val.Text(username.clone()))
+    b.lit(" ORDER BY role ASC")
+    let rows = run_rows(b.finish())?
+    for i in 0u64..rows.len() {
+        if rows[i].vals.len() != 1u64 {
+            return .Err(DbFailure {})
+        }
+        match rows[i].vals[0].clone() {
+            DbValue.Text(s) => roles.push(s),
+            _ => return .Err(DbFailure {}),
+        }
+    }
+    .Ok(roles)
+}
+
+priv fn sql_admin_role_assign(username: str, role: str) -> Result<(), WriteFailure> needs { sql.Db } {
+    let chk = sql.begin(4u64, 140u64)
+    chk.lit("SELECT 1 FROM ")
+    chk.push_ident(ADMIN_ACCOUNTS_TABLE)
+    chk.lit(" WHERE username = ")
+    chk.push_val(sql.Val.Text(username.clone()))
+    chk.lit(" LIMIT 2")
+    let ins = sql.begin(6u64, 220u64)
+    ins.lit("INSERT INTO ")
+    ins.push_ident(ADMIN_ROLES_TABLE)
+    ins.lit(" (username, role) VALUES (")
+    ins.push_val(sql.Val.Text(username.clone()))
+    ins.lit(", ")
+    ins.push_val(sql.Val.Text(role.clone()))
+    ins.lit(") ON CONFLICT (username, role) DO NOTHING")
+    let _done: i64 = try {
+        sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            let rows = tx_run_rows(tx, chk.finish())?
+            if rows.len() == 0u64 {
+                fail WriteFailure.NotFound
+            }
+            if rows.len() > 1u64 {
+                fail WriteFailure.Database
+            }
+            let affected = sql.Tx.exec(tx, ins.finish())?
+            if affected != 0i64 && affected != 1i64 {
+                fail WriteFailure.Database
+            }
+            1i64
+        })?
+    } catch {
+        WriteFailure.Unique => return .Err(WriteFailure.Unique),
+        WriteFailure.ForeignKey => return .Err(WriteFailure.ForeignKey),
+        WriteFailure.Constraint => return .Err(WriteFailure.Constraint),
+        WriteFailure.NotFound => return .Err(WriteFailure.NotFound),
+        WriteFailure.Conflict => return .Err(WriteFailure.Conflict),
+        WriteFailure.Forbidden => return .Err(WriteFailure.Forbidden),
+        WriteFailure.Database => return .Err(WriteFailure.Database),
+        sql.Error.UniqueViolation => return .Err(WriteFailure.Unique),
+        sql.Error.ForeignKeyViolation => return .Err(WriteFailure.ForeignKey),
+        sql.Error.Constraint => return .Err(WriteFailure.Constraint),
+        sql.Error.Decode => return .Err(WriteFailure.Constraint),
+        sql.Error.NotFound => return .Err(WriteFailure.NotFound),
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.Syntax { .. }
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal => return .Err(WriteFailure.Database),
+    }
+    .Ok(())
+}
+
+priv fn sql_admin_role_revoke(username: str, role: str) -> Result<(), WriteFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 180u64)
+    b.lit("DELETE FROM ")
+    b.push_ident(ADMIN_ROLES_TABLE)
+    b.lit(" WHERE username = ")
+    b.push_val(sql.Val.Text(username.clone()))
+    b.lit(" AND role = ")
+    b.push_val(sql.Val.Text(role.clone()))
+    match sql_try_exec(b.finish()) {
+        .Ok(_) => .Ok(()),
+        .Err(e) => .Err(map_sql_error_patterns(e)),
+    }
+}
+
 priv fn sql_session_lookup(token_hash: str, now_ns: i64) -> Result<Option<SessionRow>, DbFailure> needs { sql.Db } {
     let b = sql.begin(3u64, 180u64)
     b.lit("SELECT s.username, a.label FROM ")
@@ -1138,7 +1243,11 @@ priv fn sql_session_lookup(token_hash: str, now_ns: i64) -> Result<Option<Sessio
         DbValue.Text(s) => s.clone(),
         _ => return .Err(DbFailure {}),
     }
-    .Ok(.Some(SessionRow { username, label }))
+    let roles: Vec<str> = match sql_session_roles(username.clone()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    .Ok(.Some(SessionRow { username, label, roles }))
 }
 
 priv fn sql_session_delete(token_hash: str) -> Result<(), DbFailure> needs { sql.Db } {

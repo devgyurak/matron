@@ -127,6 +127,30 @@ pub fn revoke_admin_sessions(username: str) needs { sql.Db } fails { AuthError }
     }
 }
 
+/// Grant one role to an existing admin account. Roles are read again on every request, so the
+/// change applies from the next request without touching existing sessions.
+pub fn assign_admin_role(username: str, role: str) needs { sql.Db } fails { AccountError } {
+    if !username_valid(username) || !username_valid(role) {
+        fail AccountError { message: "invalid username or role" }
+    }
+    match sql_admin_role_assign(username, role) {
+        .Ok(_) => {},
+        .Err(WriteFailure.NotFound) => fail AccountError { message: "account does not exist" },
+        .Err(_) => fail AccountError { message: "could not assign role" },
+    }
+}
+
+/// Revoke one role from an admin account. The next request reads the remaining roles.
+pub fn revoke_admin_role(username: str, role: str) needs { sql.Db } fails { AccountError } {
+    if !username_valid(username) || !username_valid(role) {
+        fail AccountError { message: "invalid username or role" }
+    }
+    match sql_admin_role_revoke(username, role) {
+        .Ok(_) => {},
+        .Err(_) => fail AccountError { message: "could not revoke role" },
+    }
+}
+
 @derive(Copy)
 priv struct LoginAttempt {
     priv count: u64,
@@ -148,7 +172,7 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
         let token_hash: str = sha256_hex(token)
         let now_ns: i64 = now_wall_ns()
         match sql_session_lookup(token_hash, now_ns) {
-            .Ok(.Some(row)) => .Some(Principal { id: row.username, label: row.label }),
+            .Ok(.Some(row)) => .Some(Principal { id: row.username, label: row.label, roles: row.roles }),
             .Ok(.None) => .None,
             .Err(_) => fail AuthError { message: "session store unavailable" },
         }
@@ -195,8 +219,12 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
         attempts.with(|mut m: Map<str, LoginAttempt>| -> () {
             let _ = m.remove(map_key)
         })
+        let roles: Vec<str> = match sql_session_roles(username.clone()) {
+            .Ok(r) => r,
+            .Err(_) => fail AuthError { message: "session store unavailable" },
+        }
         .Some(LoginGrant {
-            principal: Principal { id: username.clone(), label },
+            principal: Principal { id: username.clone(), label, roles },
             credential: stored_hash,
         })
     }
@@ -223,6 +251,7 @@ pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clo
             principal: Principal {
                 id: grant.principal.id.clone(),
                 label: grant.principal.label.clone(),
+                roles: grant.principal.roles.clone(),
             },
         })
     }

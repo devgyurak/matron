@@ -287,6 +287,13 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
                 reason: move message,
             }
         }
+        if Policy.validate() is .Some(message) {
+            fail http.RouteConflict.InvalidPattern {
+                index: 0u64,
+                path: "",
+                reason: move message,
+            }
+        }
         let has_writes: bool = false
         for i in 0u64..models.len() {
             if model_has_form(models[i]) {
@@ -350,6 +357,15 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
                         index: 0u64,
                         path: "",
                         reason: "Matron table ${t} is missing or has the wrong columns; run matron.migrations(start_version)",
+                    }
+                }
+            }
+            if Policy.roles_required() {
+                if !sql_table_has_columns(ADMIN_ROLES_TABLE, ["username", "role"]) {
+                    fail http.RouteConflict.InvalidPattern {
+                        index: 0u64,
+                        path: "",
+                        reason: "Matron table matron_admin_roles is missing or has the wrong columns; run matron.role_migrations(start_version) when Session and Policy.ByRole are combined",
                     }
                 }
             }
