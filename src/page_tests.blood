@@ -1,0 +1,207 @@
+/// Custom page registration, policy menu and read-only rendering.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "page_items")
+priv struct PageItem {
+    priv id: i64,
+    priv name: str,
+}
+
+priv layer PageSite: Site {
+    fn models() -> Vec<Model> {
+        let p = PageItem.c()
+        [matron.model<PageItem>(.{ list: [matron.col(p.id), matron.col(p.name)] })]
+    }
+    fn pages() -> Vec<Page> {
+        [
+            matron.page("reports", "Reports"),
+            matron.page("secret", "Secret"),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer PageBadSite: Site {
+    fn pages() -> Vec<Page> {
+        [matron.page("reports", "Reports"), matron.page("reports", "Again")]
+    }
+}
+
+priv layer PageSlashSite: Site {
+    fn pages() -> Vec<Page> {
+        [matron.page("bad/name", "Bad")]
+    }
+}
+
+priv layer PageIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u", label: "User" })
+    }
+}
+
+priv layer PageScriptIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u", label: "<script>x</script>" })
+    }
+}
+
+priv layer PageReportsPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn allows_page(_who: Principal, page: str) -> bool {
+        page == "reports"
+    }
+}
+
+priv layer PageFailPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn allows_page(_who: Principal, _page: str) -> bool fails { AuthError } {
+        fail AuthError { message: "page policy down" }
+    }
+}
+
+priv layer TestPages: Pages needs { sql.Db, Pages } {
+    fn render(page: str, who: Principal, mut tx: sql.Tx) -> html.Html {
+        if page == "reports" {
+            let q = sql.begin(2u64, 64u64)
+            q.lit("SELECT COUNT(*) FROM page_items")
+            match (try sql.Tx.scalar<i64>(tx, q.finish())) {
+                .Ok(n) => html"<p>Total: $n</p><p>By ${who.label}</p>",
+                .Err(_) => html"<p>Database failed.</p>",
+            }
+        } else if page == "secret" {
+            html"<p>Secret content</p>"
+        } else {
+            html"<p>Unknown page.</p>"
+        }
+    }
+    ..
+}
+
+priv fn page_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE page_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+    sql.exec_script("INSERT INTO page_items (id, name) VALUES (1, 'One'), (2, 'Two')")?
+}
+
+test "given a permitted page, when requested, then Matron renders it in the common layout with headers and menu" {
+    // Given
+    provide { PageSite, PageIdentity, Policy.Full, TestPages, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        page_setup()?
+        // When
+        let res = write_get("/~matron/page/reports/show")
+        let body = write_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Total: 2")
+        assert body.contains("Reports")
+        assert body.contains("Secret")
+        assert res.has_header("content-security-policy")
+        assert body.contains("matron-menu")
+    }
+}
+
+test "given a policy allowing one page, when pages render, then the menu and direct request hide the other page" {
+    // Given
+    provide { PageSite, PageIdentity, PageReportsPolicy, TestPages, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        page_setup()?
+        // When
+        let reports = write_get("/~matron/page/reports/show")
+        let secret = write_get("/~matron/page/secret/show")
+        let list = write_get("/page_items")
+        let reports_body = write_body(reports)
+        let list_body = write_body(list)
+        // Then
+        assert reports.status == 200u16
+        assert reports_body.contains("href=\"/~matron/page/reports/show\"")
+        assert !reports_body.contains("href=\"/~matron/page/secret/show\"")
+        assert secret.status == 403u16
+        assert list.status == 200u16
+        assert list_body.contains("href=\"/~matron/page/reports/show\"")
+        assert !list_body.contains("href=\"/~matron/page/secret/show\"")
+    }
+}
+
+test "given ReadOnly policy, when a page is requested, then it is 403" {
+    // Given
+    provide { PageSite, PageIdentity, Policy.ReadOnly, TestPages, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        page_setup()?
+        // When
+        let res = write_get("/~matron/page/reports/show")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given a failing page policy, when a page is requested, then it is 503" {
+    // Given
+    provide { PageSite, PageIdentity, PageFailPolicy, TestPages, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        page_setup()?
+        // When
+        let res = write_get("/~matron/page/reports/show")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given Full policy and an unknown page, when requested, then it is 404" {
+    // Given
+    provide { PageSite, PageIdentity, Policy.Full, TestPages, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        page_setup()?
+        // When
+        let res = write_get("/~matron/page/missing/show")
+        // Then
+        assert res.status == 404u16
+    }
+}
+
+test "given a value with a script tag, when a page renders it, then the value is escaped" {
+    // Given
+    provide { PageSite, PageScriptIdentity, Policy.Full, TestPages, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        page_setup()?
+        // When
+        let res = write_get("/~matron/page/reports/show")
+        let body = write_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("&lt;script&gt;x&lt;/script&gt;")
+        assert !body.contains("<script>x</script>")
+    }
+}
+
+test "given duplicate page names, when routes compile, then startup refuses" {
+    // Given
+    // When
+    provide { PageBadSite, PageIdentity, Policy.Full, TestPages, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("page"),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given an invalid page name, when routes compile, then startup refuses" {
+    // Given
+    // When
+    provide { PageSlashSite, PageIdentity, Policy.Full, TestPages, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("page"),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}

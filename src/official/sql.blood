@@ -2131,6 +2131,20 @@ priv struct ActionTxRejected {
 @derive(Eq, Show)
 priv struct ActionTxDbFail {}
 
+/// Render one custom page inside a read-only transaction.
+priv fn sql_page_render(page: str, who: Principal) -> Result<html.Html, DbFailure> needs { Pages, sql.Db } {
+    let result: Result<html.Html, DbFailure> = try {
+        let who_c: Principal = who.clone()
+        let body: html.Html = sql.tx_with(sql.TxMode.ReadOnly, |mut tx: sql.Tx| -> html.Html {
+            Pages.render(page.clone(), who_c.clone(), mut tx)
+        })?
+        .Ok(body)
+    } catch {
+        _ => .Err(DbFailure {}),
+    }
+    result
+}
+
 /// Run one custom action on one row inside Matron's transaction. Scope, version, action handler,
 /// revision bump and change-log insert all share the transaction; any failure rolls everything
 /// back.

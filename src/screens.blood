@@ -137,6 +137,7 @@ th { font-size: 0.875rem; color: var(--matron-muted); }
 .matron-form button { padding: 0.4rem 0.75rem; border: 1px solid var(--matron-accent); background: var(--matron-accent); color: #fff; border-radius: var(--matron-radius); }
 .matron-submit-proxy { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: clip; }
 .matron-form-error, .matron-field-error { color: #b91c1c; }
+.matron-menu { display: inline-flex; gap: 0.75rem; margin-left: 1rem; }
 .matron-logout { display: inline-flex; align-items: center; gap: 0.5rem; float: right; }
 .matron-logout button { padding: 0.25rem 0.6rem; border: 1px solid var(--matron-border); border-radius: var(--matron-radius); background: var(--matron-surface); }
 </style>
@@ -421,7 +422,11 @@ $table_html
 $pager
 </main>
 """
-    http_html_response(200u16, page_shell(theme, title, content, session_nav(who)))
+    let nav: html.Html = match nav_with_pages(who.clone()) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    http_html_response(200u16, page_shell(theme, title, content, nav))
 }
 
 priv fn parse_pk_value(sql_type: str, raw: str) -> Option<DbValue> {
@@ -533,10 +538,14 @@ priv fn screen_detail(m: Model, req: http.Request, can_update: bool, can_delete:
 </div>
 </main>
 """
-    http_html_response(200u16, page_shell(theme, title, content, session_nav(who)))
+    let nav: html.Html = match nav_with_pages(who.clone()) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    http_html_response(200u16, page_shell(theme, title, content, nav))
 }
 
-priv fn screen_index(tables: Vec<str>, who: Principal) -> http.Response needs { Site, Views, Identity, std.sys.Clock } {
+priv fn screen_index(tables: Vec<str>, who: Principal) -> http.Response needs { Site, Views, Identity, Policy, std.sys.Clock } {
     let theme: Theme = Site.theme()
     let banner: html.Html = Views.top_banner()
     let links: Vec<html.Html> = []
@@ -557,5 +566,9 @@ priv fn screen_index(tables: Vec<str>, who: Principal) -> http.Response needs { 
 $body
 </main>
 """
-    http_html_response(200u16, page_shell(theme, "Matron", content, session_nav(who)))
+    let nav: html.Html = match nav_with_pages(who.clone()) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    http_html_response(200u16, page_shell(theme, "Matron", content, nav))
 }

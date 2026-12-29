@@ -77,6 +77,8 @@ pub service Policy {
     fn roles_required() -> bool { false }
     /// Permission for one registered custom action on `table`; default denies.
     fn allows_action(who: Principal, action: str, table: str) -> bool fails { AuthError } { false }
+    /// Permission for one registered custom page; default denies.
+    fn allows_page(who: Principal, page: str) -> bool fails { AuthError } { false }
 }
 
 /// The built-in read-only policy: every authenticated principal may read, nothing else.
@@ -95,6 +97,10 @@ pub layer Policy.Full: Policy {
     fn allows_action(_who: Principal, _action: str, _table: str) -> bool {
         true
     }
+
+    fn allows_page(_who: Principal, _page: str) -> bool {
+        true
+    }
 }
 
 /// Custom action handlers run inside Matron's transaction. Apps add a wrapping layer.
@@ -107,6 +113,19 @@ pub service Actions {
 /// Default action handler refuses unregistered actions.
 pub layer Actions.Default: Actions {}
 
+/// Custom page renderers run inside a Matron read-only transaction.
+pub service Pages {
+    fn render(page: str, who: Principal, mut tx: sql.Tx) -> html.Html {
+        let _ = page
+        let _ = who
+        let _ = tx
+        html"<p>This page has no content.</p>"
+    }
+}
+
+/// Default page renderer.
+pub layer Pages.Default: Pages {}
+
 /// Brand and stylesheet configuration.
 pub struct Theme {
     pub name: str = "Matron",
@@ -118,6 +137,7 @@ pub struct Theme {
 /// Application registration: models, brand and login target.
 pub service Site {
     fn models() -> Vec<Model> { Vec.new<Model>() }
+    fn pages() -> Vec<Page> { Vec.new<Page>() }
     fn theme() -> Theme { Theme {} }
     fn login_url() -> str { "/login" }
     fn csrf_key() -> str { "" }

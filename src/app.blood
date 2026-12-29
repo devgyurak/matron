@@ -323,7 +323,7 @@ priv fn gate_action(who: Principal, rid: u32, req: http.Request) -> http.Respons
     screen_action_post(model, act, req, who)
 }
 
-priv layer AppLayer: http.App needs { Site, Identity, Policy, Actions, sql.Db, Views, std.sys.Clock, std.sys.Random } {
+priv layer AppLayer: http.App needs { Site, Identity, Policy, Actions, Pages, sql.Db, Views, std.sys.Clock, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let login_url: str = Site.login_url()
         if !valid_login_url(login_url) {
@@ -342,6 +342,13 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, Actions, sql.Db, V
             }
         }
         if Policy.validate() is .Some(message) {
+            fail http.RouteConflict.InvalidPattern {
+                index: 0u64,
+                path: "",
+                reason: move message,
+            }
+        }
+        if validate_pages(Site.pages()) is .Some(message) {
             fail http.RouteConflict.InvalidPattern {
                 index: 0u64,
                 path: "",
@@ -443,6 +450,7 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, Actions, sql.Db, V
         http_add_post(mut b, "/~matron/{table}/delete", 15u32)?
         http_add_get(mut b, "/~matron/action/{table}/{action}", 30u32)?
         http_add_post(mut b, "/~matron/action/{table}/{action}", 31u32)?
+        http_add_get(mut b, "/~matron/page/{page}/show", 40u32)?
         if session_screens {
             http_add_get(mut b, LOGIN_PATH, 20u32)?
             http_add_post(mut b, LOGIN_PATH, 21u32)?
@@ -488,6 +496,9 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, Actions, sql.Db, V
         if rid == 30u32 || rid == 31u32 {
             return gate_action(who, rid, req)
         }
+        if rid == 40u32 {
+            return screen_page(who, req)
+        }
         if rid == 22u32 {
             return screen_logout_post(who, req)
         }
@@ -502,4 +513,4 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, Actions, sql.Db, V
 
 /// Provide this bundle to mount the admin screens. Add a wrapping `matron.Views` layer
 /// beside it to customize extra areas.
-pub bundle App = { AppLayer, Views.Default, Actions.Default }
+pub bundle App = { AppLayer, Views.Default, Actions.Default, Pages.Default }

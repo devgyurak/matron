@@ -63,6 +63,7 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 | `POST /~matron/{table}/delete?id=...` | Recompute impact in one transaction, delete one row and its verified effects, then `303` to the list |
 | `GET /~matron/action/{table}/{action}?id=...` | Confirmation screen for one registered row action |
 | `POST /~matron/action/{table}/{action}?id=...` | CSRF/version/scope-checked action handler in one transaction with its log entry |
+| `GET /~matron/page/{page}/show` | Custom page rendered inside the common layout and menu |
 | `GET /~matron/login` | Built-in login form when `Identity.session_enabled()` is true |
 | `POST /~matron/login` | Session login, then `303` |
 | `POST /~matron/logout` | CSRF-protected logout that deletes the server session |
@@ -365,6 +366,19 @@ use the Read row scope and require both Read and `allows_action`; models with ac
 CSRF key and change-log/version tables at startup even without form columns. `Policy.Full` allows
 actions and `Policy.ReadOnly`/the default deny them.
 
+## Custom pages
+
+`matron.page(name, label)` registers a page from `Site.pages()`; names must be unique ASCII
+`[A-Za-z0-9_-]` and are validated at startup. The route is GET-only at
+`/~matron/page/{page}/show`. `Policy.allows_page(who, page)` defaults to deny (Full allows,
+ReadOnly denies); denied direct requests are `403` before the page lookup, policy failure is `503`,
+and an allowed unknown page is `404`. `Pages.render(page, who, mut tx)` runs in a Matron read-only
+transaction and returns `html.Html`; the default layer has no content, and apps wrap it with a
+layer (`needs { sql.Db, matron.Pages }`, `..`) to query with `mut tx`. Matron wraps the returned
+fragment in `page_shell` with the theme, security headers and a menu containing only pages allowed
+for the principal; the menu also appears on list, detail, index, form and delete screens. Writes
+belong in custom actions, not pages.
+
 ## Matron tables and session accounts
 
 - Apps create Matron tables explicitly with `matron.migrations(start_version)`, passing the next
@@ -433,12 +447,13 @@ actions and `Policy.ReadOnly`/the default deny them.
 
 ## Public app surface
 
-- `Site`: `models() -> Vec<Model>`, `theme() -> Theme`, `login_url() -> str`,
+- `Site`: `models() -> Vec<Model>`, `pages() -> Vec<Page>`, `theme() -> Theme`, `login_url() -> str`,
   `csrf_key() -> str`, `session_cookie_secure() -> bool`, `max_form_bytes() -> u64`; only the
   needed methods are overridden.
 - `ModelAction`, `action(column, name, label)`, `Actions` service/layer with `Actions.Default`,
   `ActionError`; `Policy.allows_action(who, action, table)` defaults to deny and `Policy.Full`
-  allows it.
+  allows it. `Page`, `page(name, label)`, `Pages` service/layer with `Pages.Default`;
+  `Policy.allows_page(who, page)` defaults to deny and `Policy.Full` allows it.
 - `Model`, `ModelOptions` (`list`, `search`, `form`, `actions`, `page_size`), `Column`, `Align`, `col(c)`,
   `cell(c, f)`, `input(c)`, `widget(c, f)`, `FormField`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`.
 - `Choice<T>`, `choice(value, label)`, `choices(c, items)`, `optional_choices(c, items)`,

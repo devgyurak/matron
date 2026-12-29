@@ -273,6 +273,10 @@ priv fn form_response(
     let theme: Theme = Site.theme()
     let banner: html.Html = Views.top_banner()
     let csrf_token: str = csrf_token_for(Site.csrf_key(), who, now_wall_u64())
+    let nav: html.Html = match nav_with_pages(who.clone()) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
     let rendered = render_form_page(
         m,
         who,
@@ -292,7 +296,7 @@ priv fn form_response(
         global_error,
         submit_label,
         cancel_url,
-        session_nav(who.clone()),
+        nav,
     )
     match rendered {
         .Html(body) => http_html_response(status, body),
