@@ -80,6 +80,38 @@ priv layer PageReportsPolicy: Policy {
     }
 }
 
+priv layer PageMixedFailPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn allows_page(_who: Principal, page: str) -> bool fails { AuthError } {
+        if page == "reports" {
+            return true
+        }
+        if page == "secret" {
+            fail AuthError { message: "page policy down" }
+        }
+        false
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
 priv layer PageFailPolicy: Policy {
     fn allows(_who: Principal, _action: Action, _table: str) -> bool {
         true
@@ -316,5 +348,27 @@ test "given an invalid page name, when routes compile, then startup refuses" {
         }
         // Then
         assert refused
+    }
+}
+
+test "given a failing page policy, when the table list is requested, then it is 503 before any query" {
+    // Given
+    provide { PageSite, PageIdentity, PageFailPolicy, TestPages, std.sys.Clock.Test, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        // When
+        let res = write_get("/page_items")
+        // Then
+        assert res.status == 503u16
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given an allowed page but a failing menu policy, when the page is requested, then it is 503 before renderer SQL" {
+    // Given
+    provide { PageSite, PageIdentity, PageMixedFailPolicy, TestPages, std.sys.Clock.Test, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        // When
+        let res = write_get("/~matron/page/reports/show")
+        // Then
+        assert res.status == 503u16
+        assert sql.RecorderCtrl.call_count() == 0u64
     }
 }

@@ -310,15 +310,48 @@ priv layer ShopActions: matron.Actions needs { sql.Db, matron.Actions } {
     ..
 }
 
-priv layer ShopPages: matron.Pages needs { sql.Db, matron.Pages } {
+priv fn shop_scope_for(who: matron.Principal, action: matron.Action, table: str) -> Option<sql.Query> needs { matron.Policy } fails { matron.AuthError } {
+    let base = matron.Policy.scope(who.clone(), table.clone())?
+    let extra = matron.Policy.scope_for(who, action, table)?
+    match (base, extra) {
+        (.None, .None) => Option<sql.Query>.None,
+        (.Some(q), .None) | (.None, .Some(q)) => .Some(q),
+        (.Some(a), .Some(b)) => .Some(sql.and_all([a, b])),
+    }
+}
+
+priv layer ShopPages: matron.Pages needs { sql.Db, matron.Pages, matron.Policy } {
     fn render(page: str, who: matron.Principal, mut tx: matron.ReadOnlyTx) -> html.Html {
         if page == "branch-summary" {
-            let q = sql.begin(2u64, 64u64)
+            let scope: Option<sql.Query> = match (try shop_scope_for(who.clone(), matron.Action.Read, "tickets")) {
+                .Ok(s) => s,
+                .Err(_) => return html"<p>Branch summary is unavailable.</p>",
+            }
+            let q = sql.begin(5u64, 110u64)
             q.lit("SELECT COUNT(*) FROM tickets")
+            match scope {
+                .Some(pred) => {
+                    q.lit(" WHERE (")
+                    q.push_query(pred.clone())
+                    q.lit(")")
+                },
+                .None => {},
+            }
             match (try matron.ReadOnlyTx.scalar<i64>(tx, q.finish())) {
                 .Ok(total) => {
-                    let aq = sql.begin(2u64, 80u64)
-                    aq.lit("SELECT COUNT(*) FROM tickets WHERE status = 'archived'")
+                    let aq = sql.begin(5u64, 120u64)
+                    aq.lit("SELECT COUNT(*) FROM tickets")
+                    match scope {
+                        .Some(pred) => {
+                            aq.lit(" WHERE (")
+                            aq.push_query(pred)
+                            aq.lit(") AND ")
+                        },
+                        .None => {
+                            aq.lit(" WHERE ")
+                        },
+                    }
+                    aq.lit("status = 'archived'")
                     match (try matron.ReadOnlyTx.scalar<i64>(tx, aq.finish())) {
                         .Ok(archived) => html"<h2>Branch summary</h2><p>Total tickets: $total</p><p>Archived tickets: $archived</p><p>Signed in as ${who.label}.</p>",
                         .Err(_) => html"<p>Branch summary is unavailable.</p>",
@@ -347,6 +380,22 @@ priv fn setup_database() needs { sql.Db, std.sys.Random, std.sys.Env } fails { s
     } catch {
         sql.Error.NotFound | sql.Error.Syntax { .. } | sql.Error.Usage => false,
         e => fail e,
+    }
+    if !roles_existed {
+        let accounts_before: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_accounts", [])?
+        let user_before: str = shop_env("MATRON_ADMIN_USER")
+        let pass_before: str = shop_env("MATRON_ADMIN_PASSWORD")
+        if accounts_before == 0i64 {
+            if user_before.len() == 0u64 || pass_before.len() == 0u64 {
+                fail ShopSetupError {
+                    message: "set MATRON_ADMIN_USER and MATRON_ADMIN_PASSWORD to create the first admin account",
+                }
+            }
+        } else if user_before.len() == 0u64 || !shop_account_exists(user_before.clone())? {
+            fail ShopSetupError {
+                message: "set MATRON_ADMIN_USER to an existing account to assign the first admin role",
+            }
+        }
     }
     let _ = sql.migrate(matron.role_migrations(5i64))?
     let _ = sql.migrate([matron.role_fk_migration(6i64)])?

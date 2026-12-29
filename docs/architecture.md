@@ -40,6 +40,9 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   outside Matron or wraps `http.App`.
 - Identity or Policy fails to decide: `503`.
 - Policy denies: `403`.
+- Page-menu permission (`Policy.allows_page` for registered pages) is resolved before list, detail,
+  form, delete-preview, action and page renderer database queries, so a failing page policy answers
+  `503` without touching application rows.
 - Registered table screens and custom `Views` areas are reached only after both strategies
   allow the request. Unknown tables still run Policy before `404`.
 - Every response Matron produces carries `Content-Security-Policy` with `default-src 'none'`
@@ -306,7 +309,9 @@ cascaded delete (`action = delete`, `columns = ""`) and per changed row (`action
 `columns` naming the changed foreign-key columns, never values), bumps every affected row's
 revision, deletes the parent, verifies every planned cascade/update actually happened, and rolls
 everything back if any log insert, revision bump, delete or verification fails (or affects the
-wrong number of rows). Database triggers and checks outside the catalog are not part of the
+wrong number of rows). Cascaded-delete verification probes by primary key with no row scope,
+because it only checks row absence and a surviving trigger-modified row must not look deleted by
+leaving the caller's scope. Database triggers and checks outside the catalog are not part of the
 preview; a trigger that changes rows outside the planned impact is not logged by Matron.
 
 No new Matron table or migration was added; `matron.migrations(start_version)` still returns four
@@ -369,7 +374,8 @@ planned changes per child and evaluate the final row against the child's update 
 columns come from the real table row, changed SQLite columns are converted with SQLite's column
 affinity rules (TEXT affinity uses `CAST(? AS TEXT)`, and parsed column collations are appended
 from a comment/quote-aware scan of `sqlite_master.sql`), changed PostgreSQL columns use typed
-casts plus the catalog column collation, and the derived row is aliased with the real table name.
+casts plus the catalog column collation (quoted as an identifier, including names with `-` or
+`.`), and the derived row is aliased with the real table name.
 The preview blocks when that result would leave scope. SQLite affinity follows `INT`, `TEXT`,
 `BLOB`/none, `REAL` and `NUMERIC` rules, including `NUMERIC` conversion for non-standard declared
 types such as `UUID` or `DATE`, integers stored from text defaults and exact-integer REAL values.
@@ -381,8 +387,9 @@ has a condition instead of assuming the original generated values remain.
 `matron.action(column, name, label)` registers one action on a model's primary key table; a
 misspelt or foreign table name string or misspelt column does not compile, and startup also checks
 that the column is the primary key, names are unique ASCII `[A-Za-z0-9_-]`, and the model has a key.
-The detail screen shows a link only when `Policy.allows_action(who, name, table)` allows it; unknown
-actions are `404` after policy, denied actions are `403`. The confirmation `GET` uses the common
+The detail screen shows a link only when `Policy.allows(who, Update, table)` and
+`Policy.allows_action(who, name, table)` both allow it; unknown actions are `404` after policy,
+denied actions are `403`. The confirmation `GET` uses the common
 layout and page menu, shows the row using the list columns, a CSRF token and row version. The
 `POST` checks CSRF before reading other fields, then runs one Matron transaction: schema/scope row
 lookup with `FOR UPDATE` on PostgreSQL, version check (`409` on change), `Actions.run` on the row
@@ -397,10 +404,10 @@ Action handlers are trusted application code: Matron checks the action permissio
 and the target row's Update scope before and after the handler, but it cannot rewrite arbitrary
 SQL inside `Actions.run`. Any other rows or tables a handler reads or writes are outside Matron's
 row-scope enforcement unless the handler applies `Policy.scope` and `Policy.allows` itself.
-Custom actions use the Update row scope (which already includes the Read scope) and require
-`allows_action`; under `Policy.ByRole` this also requires an Update rule granting the row (and an
-Update rule in `ByRole` also allows edit forms where the model has a form), so `allows_action`
-alone does not open an action without Update scope. Models with actions require the CSRF key and
+Custom actions require `Policy.allows(who, Update, table)`, the Update row scope (which already
+includes the Read scope) and `allows_action`; under `Policy.ByRole` this also requires an Update
+rule granting the row (and an Update rule in `ByRole` also allows edit forms where the model has a
+form), so `allows_action` alone does not open an action without Update permission and scope. Models with actions require the CSRF key and
 change-log/version tables at startup even without form columns.
 `Policy.Full` allows actions and `Policy.ReadOnly`/the default deny them.
 
@@ -453,10 +460,10 @@ key.
   `matron_row_versions`); the app owns the numbers, so `sql.migrate` never sees a pending Matron
   version below an already applied app migration. Matron never creates tables at request time.
   Missing required tables or columns fail app startup with a `http.RouteConflict.InvalidPattern`
-  reason naming the table (and startup also verifies the `ON DELETE CASCADE ON UPDATE CASCADE`
-  account foreign key on `matron_admin_roles`; PostgreSQL table lookup uses `to_regclass` through
-  the same `search_path` as role queries, while SQLite table lookup compares names
-  case-insensitively). Apps combining `Identity.Session` and `Policy.ByRole` also run the
+  reason naming the table (and startup also verifies the single-column username
+  `ON DELETE CASCADE ON UPDATE CASCADE` account foreign key on `matron_admin_roles`; PostgreSQL
+  table lookup uses `to_regclass` through the same `search_path` as role queries, while SQLite
+  table lookup compares names case-insensitively and checks one-row FK groups). Apps combining `Identity.Session` and `Policy.ByRole` also run the
   separate `matron.role_migrations(start_version)` for `matron_admin_roles`; apps also run
   `matron.role_fk_migration(version)` with a free version from their own sequence (new apps and
   upgrades): it rebuilds the table with a foreign key to `matron_admin_accounts(username)`
@@ -464,7 +471,9 @@ key.
   accounts. That table is required only for that combination, so session-only and phase 1-3 apps
   keep their migration numbers and schema. `matron_admin_roles` stores one row per
   `(username, role)` pair; deleting an account removes its roles so a replacement with the same
-  username inherits nothing. `assign_admin_role` requires an existing
+  username inherits nothing, and `create_admin_account` also deletes any leftover role rows for
+  that username in its creation transaction so an external delete with SQLite foreign keys off
+  cannot pass grants to the replacement. `assign_admin_role` requires an existing
   account, locks it on PostgreSQL and upserts idempotently; `revoke_admin_role` removes one pair.
   Sessions load roles on every `identify` through the session lookup (skipping the query only when
   the catalog confirms the table is absent; catalog errors propagate as `503`), so a revocation or
@@ -497,8 +506,10 @@ key.
   verification
   (`Identity.authenticate`) returns a `LoginGrant` with the verified credential hash and is
   separate from session creation (`Identity.open_session`); after verification, login allows
-  when `Policy` allows `Read` on any registered model (or on `""` when no models are registered),
-  and creates no session when the policy denies (`403`) or fails (`503`). Session creation locks the account row inside its transaction, checks that the current
+  when `Policy` allows `Read` on any registered model, any registered page via `allows_page`, or
+  `Read` on `""` when no models are registered, and creates no session when every check denies
+  (`403`) or a policy decision fails (`503`). The index allows the same alternative, so a
+  pages-only principal reaches its page menu. Session creation locks the account row inside its transaction, checks that the current
   password hash still equals the grant's credential hash, and only then upserts the session, so a
   concurrent password change invalidates a login in progress. Logout asks the same policy
   decision before deleting the token. There is no web signup and no default account:
@@ -507,8 +518,8 @@ key.
   in one transaction; existing in-process failed-login counters are not cleared until their
   window expires or the process restarts. Every counter and revision update is conditional on its previous value, so
   a lost write fails and rolls back instead of overwriting.
-- Login and logout ask the same any-readable-model/session-scope `Policy` check before creating
-  or deleting a session row. Apps keep their own `Site.csrf_key()`, and override
+- Login and logout ask the same any-readable-model/any-allowed-page/session-scope `Policy` check
+  before creating or deleting a session row. Apps keep their own `Site.csrf_key()`, and override
   `Site.session_cookie_secure()` only for an explicit localhost HTTP development setup. When
   `login_url` is absolute, form posts that would redirect to it (logout, expired session) answer
   with a same-origin page linking to the login so CSP `form-action 'self'` does not block them.
@@ -566,8 +577,9 @@ key.
   `extra_css: Option<html.Css>`. Additional CSS uses the official safe `html.Css` builders;
   `raw_trusted` is not needed or used.
 - `Views` areas: `top_banner()`, `above_list(table)`, `beside_detail(table)`. `matron.App` is a
-  bundle containing the HTTP app layer and `Views.Default`; a custom layer wraps it with
-  `needs { matron.Views }` and `..` and is listed beside `matron.App` in `provide`.
+  bundle containing the HTTP app layer, `Views.Default`, `Actions.Default` and `Pages.Default`;
+  custom `Views`/`Actions`/`Pages` layers wrap them with their `needs` and `..` and are listed
+  beside `matron.App` in `provide`.
 - CSS variables for apps: `--matron-accent`, `--matron-bg`, `--matron-surface`, `--matron-fg`,
   `--matron-muted`, `--matron-border`, `--matron-radius`, `--matron-font` and
   `--matron-content-max`. Only area names and these variables are public; the internal HTML

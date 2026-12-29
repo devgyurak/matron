@@ -587,6 +587,43 @@ priv fn sql_table_exists_checked(table: str) -> Result<bool, DbFailure> needs { 
     }
 }
 
+/// Whether `table` exists inside the current transaction, distinguishing a missing table from a
+/// database failure.
+priv fn sql_tx_table_exists_checked(tx: sql.Tx, table: str) -> Result<bool, DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 220u64)
+    if sql_is_postgres() {
+        b.lit("SELECT CASE WHEN to_regclass(quote_ident(")
+        b.push_val(sql.Val.Text(table.clone()))
+        b.lit(")) IS NULL THEN 0 ELSE 1 END")
+    } else {
+        b.lit("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ")
+        b.push_val(sql.Val.Text(table.clone()))
+        b.lit(" COLLATE NOCASE")
+    }
+    let rows = match tx_run_rows(tx, b.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(DbFailure {})
+    }
+    match rows[0].vals[0] {
+        DbValue.Int(n) => .Ok(n > 0i64),
+        _ => .Err(DbFailure {}),
+    }
+}
+
+/// Compare two FK id values from `PRAGMA foreign_key_list`.
+priv fn sql_fk_id_eq(move a: DbValue, move b: DbValue) -> bool {
+    match (a, b) {
+        (.Int(x), .Int(y)) => x == y,
+        (.Text(x), .Text(y)) => x == y,
+        (.Real(x), .Real(y)) => x == y,
+        (.Bool(x), .Bool(y)) => x == y,
+        _ => false,
+    }
+}
+
 /// Whether `matron_admin_roles` carries the cascading foreign key to accounts.
 priv fn sql_roles_account_fk_present() -> bool needs { sql.Db } {
     if sql_is_postgres() {
@@ -607,37 +644,63 @@ priv fn sql_roles_account_fk_present() -> bool needs { sql.Db } {
     b.lit(")")
     match run_rows(b.finish()) {
         .Ok(rows) => {
-            for i in 0u64..rows.len() {
+            let i: u64 = 0u64
+            while i < rows.len() {
                 if rows[i].vals.len() < 7u64 {
+                    i += 1u64
                     continue
                 }
-                let ref_table: str = match rows[i].vals[2].clone() {
-                    DbValue.Text(s) => s,
-                    _ => continue,
+                let id_val: DbValue = rows[i].vals[0].clone()
+                let mut_seen: bool = false
+                let mut_k: u64 = 0u64
+                while mut_k < i {
+                    if rows[mut_k].vals.len() >= 1u64 && sql_fk_id_eq(rows[mut_k].vals[0].clone(), id_val.clone()) {
+                        mut_seen = true
+                    }
+                    mut_k += 1u64
                 }
-                let from_col: str = match rows[i].vals[3].clone() {
-                    DbValue.Text(s) => s,
-                    _ => continue,
+                if mut_seen {
+                    i += 1u64
+                    continue
                 }
-                let to_col: str = match rows[i].vals[4].clone() {
-                    DbValue.Text(s) => s,
-                    _ => continue,
+                let mut_count: u64 = 1u64
+                let mut_j: u64 = i + 1u64
+                while mut_j < rows.len() {
+                    if rows[mut_j].vals.len() >= 1u64 && sql_fk_id_eq(rows[mut_j].vals[0].clone(), id_val.clone()) {
+                        mut_count += 1u64
+                    }
+                    mut_j += 1u64
                 }
-                let on_update: str = match rows[i].vals[5].clone() {
-                    DbValue.Text(s) => s,
-                    _ => continue,
+                if mut_count == 1u64 {
+                    let ref_table: str = match rows[i].vals[2].clone() {
+                        DbValue.Text(s) => s,
+                        _ => "",
+                    }
+                    let from_col: str = match rows[i].vals[3].clone() {
+                        DbValue.Text(s) => s,
+                        _ => "",
+                    }
+                    let to_col: str = match rows[i].vals[4].clone() {
+                        DbValue.Text(s) => s,
+                        _ => "",
+                    }
+                    let on_update: str = match rows[i].vals[5].clone() {
+                        DbValue.Text(s) => s,
+                        _ => "",
+                    }
+                    let on_delete: str = match rows[i].vals[6].clone() {
+                        DbValue.Text(s) => s,
+                        _ => "",
+                    }
+                    if std.text.eq_ignore_ascii_case(ref_table, ADMIN_ACCOUNTS_TABLE.clone())
+                        && std.text.eq_ignore_ascii_case(from_col, "username")
+                        && std.text.eq_ignore_ascii_case(to_col, "username")
+                        && std.text.eq_ignore_ascii_case(on_delete, "CASCADE")
+                        && std.text.eq_ignore_ascii_case(on_update, "CASCADE") {
+                        return true
+                    }
                 }
-                let on_delete: str = match rows[i].vals[6].clone() {
-                    DbValue.Text(s) => s,
-                    _ => continue,
-                }
-                if std.text.eq_ignore_ascii_case(ref_table, ADMIN_ACCOUNTS_TABLE.clone())
-                    && std.text.eq_ignore_ascii_case(from_col, "username")
-                    && std.text.eq_ignore_ascii_case(to_col, "username")
-                    && std.text.eq_ignore_ascii_case(on_delete, "CASCADE")
-                    && std.text.eq_ignore_ascii_case(on_update, "CASCADE") {
-                    return true
-                }
+                i += 1u64
             }
             false
         },
@@ -1502,10 +1565,32 @@ priv fn sql_account_create(acct: NewAccount) -> Result<(), WriteFailure> needs {
     b.lit(", ")
     b.push_val(sql.Val.Text(acct.hash.clone()))
     b.lit(")")
-    match sql_try_exec(b.finish()) {
-        .Ok(_) => .Ok(()),
-        .Err(e) => .Err(map_sql_error_patterns(e)),
+    let insert_q = b.finish()
+    let del = sql.begin(4u64, 96u64)
+    del.lit("DELETE FROM ")
+    del.push_ident(ADMIN_ROLES_TABLE)
+    del.lit(" WHERE username = ")
+    del.push_val(sql.Val.Text(acct.username.clone()))
+    let del_q = del.finish()
+    let result: Result<(), WriteFailure> = try {
+        sql.tx_write(|mut tx: sql.Tx| -> Result<(), WriteFailure> {
+            match sql_tx_table_exists_checked(tx, ADMIN_ROLES_TABLE) {
+                .Ok(true) => match (try sql.Tx.exec(tx, del_q.clone())) {
+                    .Ok(_) => {},
+                    .Err(e) => return .Err(map_sql_error_patterns(e)),
+                },
+                .Ok(false) => {},
+                .Err(_) => return .Err(WriteFailure.Database),
+            }
+            match (try sql.Tx.exec(tx, insert_q.clone())) {
+                .Ok(n) => if n == 1i64 { .Ok(()) } else { .Err(WriteFailure.Database) },
+                .Err(e) => .Err(map_sql_error_patterns(e)),
+            }
+        })?
+    } catch {
+        _ => .Err(WriteFailure.Database),
     }
+    result
 }
 
 /// Whether the active database is PostgreSQL.
@@ -2177,6 +2262,22 @@ priv fn sql_sqlite_affinity_value(decl_type: str, move v: DbValue) -> DbValue {
     }
 }
 
+/// Quote a catalog identifier (such as a PostgreSQL collation name that may contain `-`, `.`
+/// or other characters rejected by `validate_ident`) as one SQL identifier with doubled quotes.
+priv fn sql_quoted_ident(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len() + 2u64)
+    out.push_byte('"')
+    let bs: [u8] = name
+    for i in 0u64..bs.len() {
+        if bs[i] == '"' {
+            out.push_byte('"')
+        }
+        out.push_byte(bs[i])
+    }
+    out.push_byte('"')
+    out.into_str_lossy()
+}
+
 /// Evaluate a row scope against a planned post-update row. Unchanged columns are selected from
 /// the real table row so their collation and comparison semantics are preserved; changed columns
 /// are cast parameters. Used by delete preview for `SET NULL` / `SET DEFAULT`.
@@ -2234,19 +2335,8 @@ priv fn sql_tx_row_matches_scope(
             }
             let coll: str = collations[i].clone()
             if coll.len() > 0u64 {
-                let cb: [u8] = coll
-                let ok = cb.len() <= 64u64
-                for ci in 0u64..cb.len() {
-                    let ch: u8 = cb[ci]
-                    let alnum = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'
-                    if !alnum {
-                        ok = false
-                    }
-                }
-                if ok {
-                    b.lit(" COLLATE ")
-                    b.push_ident(coll)
-                }
+                b.lit(" COLLATE ")
+                b.lit(sql_quoted_ident(coll))
             }
             b.lit(" AS ")
             b.push_ident(cols[i])

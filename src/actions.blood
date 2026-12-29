@@ -93,6 +93,10 @@ $details
 }
 
 priv fn screen_action_get(m: Model, act: ModelAction, req: http.Request, who: Principal) -> http.Response needs { Site, Views, Identity, Policy, sql.Db, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
     let raw_id: str = match http_query_value(req, "id") {
         .Some(id) => move id,
         .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
@@ -135,6 +139,10 @@ priv fn screen_action_post(
     req: http.Request,
     who: Principal,
 ) -> http.Response needs { Site, Views, Identity, Policy, Actions, sql.Db, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
     let csrf_key: str = Site.csrf_key()
     let pairs = match csrf_checked_form(req, who.clone(), csrf_key.clone()) {
         .Ok(p) => p,

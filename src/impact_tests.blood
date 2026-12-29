@@ -112,6 +112,31 @@ priv layer RelSite: Site {
     fn login_url() -> str { "/login" }
 }
 
+priv layer RelActivePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table == "rel_nodes" {
+            return .Some(sql.ne(RelNode.c().label, "archived"))
+        }
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
 priv layer RelDenyDeletePolicy: Policy {
     fn allows(_who: Principal, action: Action, table: str) -> bool {
         if table == "rel_cascade" && action is .Delete {
@@ -1098,5 +1123,30 @@ test "given a set null child whose own cascade child is delete-denied, when pare
         assert res.status == 303u16
         assert item_count == 1i64
         assert setnull_parent is .None
+    }
+}
+
+test "given a soft-delete trigger and a row scope, when cascaded rows survive, then delete verification rolls back everything" {
+    // Given
+    provide { RelSite, WriteIdentity, RelActivePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE rel_nodes (id BIGINT PRIMARY KEY, parent_node_id BIGINT REFERENCES rel_nodes(id) ON DELETE CASCADE, label TEXT NOT NULL)")?
+        sql.exec_script("INSERT INTO rel_nodes (id, parent_node_id, label) VALUES (1, NULL, 'root'), (2, 1, 'child')")?
+        sql.exec_script("CREATE TRIGGER rel_soft_delete BEFORE DELETE ON rel_nodes WHEN OLD.label = 'child' BEGIN UPDATE rel_nodes SET label = 'archived' WHERE id = OLD.id; SELECT RAISE(IGNORE); END")?
+        let _ = sql.migrate(migrations(1i64))?
+        let preview = write_get("/~matron/rel_nodes/delete?id=1")
+        let body = write_body(preview)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let res = write_post_form("/~matron/rel_nodes/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM rel_nodes", [])?
+        let child_label: str = sql.scalar("SELECT label FROM rel_nodes WHERE id = 2", [])?
+        let logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log", [])?
+        // Then
+        assert preview.status == 200u16
+        assert res.status == 500u16
+        assert count == 2i64
+        assert child_label == "child"
+        assert logs == 0i64
     }
 }

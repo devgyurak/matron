@@ -721,3 +721,33 @@ test "given a role_any condition, when the list renders, then rows matching eith
         assert body.contains("West Acme")
     }
 }
+
+test "given a replacement account after an FK-off delete, when it is created, then leftover roles are cleared" {
+    // Given
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        role_setup()?
+        create_admin_account("alice", "secret-pass")?
+        assign_admin_role("alice", "admin")?
+        sql.exec_script("PRAGMA foreign_keys = OFF")?
+        let _ = sql.exec("DELETE FROM matron_admin_accounts WHERE username = ?", [sql.Val.Text("alice")])?
+        let leftover: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice'", [])?
+        // When
+        create_admin_account("alice", "new-pass")?
+        let after: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice'", [])?
+        // Then
+        assert leftover == 1i64
+        assert after == 0i64
+    }
+}
+
+test "given a composite SQLite role foreign key, when checked, then it is not accepted as the single username cascade" {
+    // Given
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE matron_admin_accounts (username TEXT PRIMARY KEY, label TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE matron_admin_roles (username TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (username, role), FOREIGN KEY (username, role) REFERENCES matron_admin_accounts(username, label) ON DELETE CASCADE ON UPDATE CASCADE)")?
+        // When
+        let present: bool = sql_roles_account_fk_present()
+        // Then
+        assert !present
+    }
+}

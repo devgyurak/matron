@@ -509,3 +509,31 @@ test "given an Identity wrapper without forwarding and an invalid proxy config, 
         assert without_token.status == 503u16
     }
 }
+
+test "given a second request buffered after a token header, when header lookup runs, then only the current request headers count" {
+    // Given
+    let first: str = "GET /first HTTP/1.1\r\nHost: x\r\nX-Matron-Proxy-Token: stale\r\n\r\n"
+    let second: str = "GET /proxy_items HTTP/1.1\r\nHost: x\r\n\r\n"
+    let raw = std.bytes.Bytes.with_capacity(first.len() + second.len())
+    raw.push_str(first)
+    raw.push_str(second)
+    let second_bytes: [u8] = second
+    let head0: http.RequestHead = http.parse_head(second_bytes, second.len())?
+    let prefix: u32 = first.len().to_u32()
+    let shifted = http.RequestHead {
+        target: std.bytes.Span { off: head0.target.off + prefix, len: head0.target.len },
+        headers: std.bytes.Span { off: head0.headers.off + prefix, len: head0.headers.len },
+        ..head0
+    }
+    let req = http.Request.from_wire(http.WireRequest {
+        head: shifted,
+        body: std.bytes.Span { off: 0u32, len: 0u32 },
+    }, raw)
+    // When
+    let found: HeaderLookup = http_unique_header(req, "x-matron-proxy-token")
+    // Then
+    match found {
+        HeaderLookup.Absent => {},
+        _ => assert false,
+    }
+}

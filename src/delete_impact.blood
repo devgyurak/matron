@@ -648,11 +648,7 @@ priv fn delete_impact_run(
                 filters.push((row.pk_cols[k].clone(), row.pk_vals[k].clone()))
             }
             let probe_cols: Vec<str> = [row.pk_cols[0].clone()]
-            let row_scope: TableScope = match scope_find_table(delete_scopes.clone(), row.table.clone()) {
-                .Some(s) => s,
-                .None => return .Err(DbFailure {}),
-            }
-            let rows: Vec<DbRow> = match sql_tx_select_where(tx, row.table.clone(), row_scope, probe_cols, filters, [], 1u64) {
+            let rows: Vec<DbRow> = match sql_tx_select_where(tx, row.table.clone(), scope_all(), probe_cols, filters, [], 1u64) {
                 .Ok(r) => r,
                 .Err(_) => return .Err(DbFailure {}),
             }

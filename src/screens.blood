@@ -338,6 +338,10 @@ priv fn render_list_table(m: Model, rows: Vec<DbRow>) -> html.Html {
 }
 
 priv fn screen_list(m: Model, req: http.Request, can_create: bool, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
     let query = match parse_list_query(req) {
         .Some(q) => q,
         .None => return gate_error_page(400u16, "Bad request", "The page number or query is invalid."),
@@ -479,6 +483,10 @@ priv fn detail_pk_in_action_scope(who: Principal, action: Action, table: str, pk
 }
 
 priv fn screen_detail(m: Model, req: http.Request, can_update: bool, can_delete: bool, actions: Vec<ModelAction>, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
     let .Some(pk_name) = m.meta.pk else {
         return gate_error_page(404u16, "Not found", "This table has no primary key.")
     }

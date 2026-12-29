@@ -595,3 +595,47 @@ test "given PostgreSQL column with an explicit collation, when the catalog loads
         assert found == "C"
     }
 }
+
+@tag("live_pg")
+test "given PostgreSQL custom collation, when a changed planned row is matched, then the collation is applied" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_coll_plan")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_coll_plan"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+    } {
+        sql.exec_script("CREATE COLLATION \"x-ci.coll\" (provider = icu, locale = 'und-u-ks-level2', deterministic = false)")?
+        sql.exec_script("CREATE TABLE lp_coll_plan (id BIGINT PRIMARY KEY, code TEXT COLLATE \"x-ci.coll\" NOT NULL)")?
+        sql.exec_script("INSERT INTO lp_coll_plan (id, code) VALUES (1, 'other')")?
+        let code_col = sql.internal.derive_col<str>("lp_coll_plan", "code")
+        let scope = TableScope { condition: .Some(sql.eq(code_col, "east")) }
+        let pk_cols: Vec<str> = ["id"]
+        let pk_vals: Vec<DbValue> = [DbValue.Int(1i64)]
+        let cols: Vec<str> = ["id", "code"]
+        let types: Vec<str> = ["BIGINT", "TEXT"]
+        let collations: Vec<str> = ["", "x-ci.coll"]
+        let original: Vec<DbValue> = [DbValue.Int(1i64), DbValue.Text("other")]
+        let planned: Vec<DbValue> = [DbValue.Int(1i64), DbValue.Text("EAST")]
+        // When
+        let matched: bool = sql.tx_with(sql.TxMode.ReadOnly, |mut tx: sql.Tx| -> bool {
+            match sql_tx_row_matches_scope(tx, "lp_coll_plan", pk_cols, pk_vals, cols, types, collations, original, planned, scope) {
+                .Ok(v) => v,
+                .Err(_) => false,
+            }
+        })?
+        // Then
+        assert matched
+    }
+}

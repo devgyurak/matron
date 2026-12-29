@@ -40,6 +40,26 @@ priv fn validate_pages(pages: Vec<Page>) -> Option<str> {
     .None
 }
 
+/// Resolve the page menu policy before any table queries so a failing page policy answers 503
+/// without database access. The rendered menu itself is built again by the screen.
+priv fn menu_preflight(who: Principal) -> Result<(), http.Response> needs { Site, Policy, Identity, std.sys.Clock } {
+    match nav_with_pages(who) {
+        .Ok(_) => .Ok(()),
+        .Err(res) => .Err(res),
+    }
+}
+
+/// Whether Policy allows at least one registered page for this principal.
+priv fn pages_any_allowed(who: Principal) -> bool needs { Site, Policy } fails { AuthError } {
+    let pages: Vec<Page> = Site.pages()
+    for i in 0u64..pages.len() {
+        if Policy.allows_page(who, pages[i].name.clone())? {
+            return true
+        }
+    }
+    false
+}
+
 /// Menu of allowed pages followed by the session controls. Policy failure is a `503` response.
 priv fn nav_with_pages(who: Principal) -> Result<html.Html, http.Response> needs { Site, Policy, Identity, std.sys.Clock } {
     let links: Vec<html.Html> = []
@@ -75,6 +95,10 @@ priv fn screen_page(who: Principal, req: http.Request) -> http.Response needs { 
     let found: Page = match page_find(pages, page_name.clone()) {
         .Some(p) => p,
         .None => return gate_error_page(404u16, "Not found", "There is no such page."),
+    }
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
     }
     let content: html.Html = match sql_page_render(page_name, who.clone()) {
         .Ok(h) => h,

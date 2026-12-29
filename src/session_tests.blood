@@ -37,6 +37,43 @@ priv layer SessionModelSite: Site {
     fn csrf_key() -> str { SESSION_TEST_KEY }
 }
 
+priv layer SessionPageOnlySite: Site {
+    fn models() -> Vec<Model> {
+        let s = SessionItem.c()
+        [matron.model<SessionItem>(.{ list: [matron.col(s.id), matron.col(s.name)] })]
+    }
+    fn pages() -> Vec<Page> {
+        [matron.page("reports", "Reports")]
+    }
+    fn csrf_key() -> str { SESSION_TEST_KEY }
+}
+
+priv layer SessionPageOnlyPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        false
+    }
+
+    fn allows_page(_who: Principal, page: str) -> bool {
+        page == "reports"
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
 priv layer SessionTablePolicy: Policy {
     fn allows(_who: Principal, action: Action, table: str) -> bool {
         action is .Read && table == "session_items"
@@ -904,5 +941,22 @@ test "given a username with a NUL byte, when an admin account is created, then i
         // Then
         assert refused
         assert count == 0i64
+    }
+}
+
+test "given only a custom page permission, when signing in and opening the index, then both succeed with the page menu" {
+    // Given
+    provide { SessionPageOnlySite, Identity.Session, SessionPageOnlyPolicy, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        // When
+        let login_res = session_login("alice", "secret-pass")
+        let cookie: str = session_set_cookie(login_res, "matron_session")
+        let page = session_get_cookie("/", cookie)
+        let body = session_body(page)
+        // Then
+        assert login_res.status == 303u16
+        assert page.status == 200u16
+        assert body.contains("href=\"/~matron/page/reports/show\"")
+        assert !body.contains("session_items")
     }
 }

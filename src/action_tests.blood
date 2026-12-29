@@ -122,6 +122,32 @@ priv layer ActionScopePolicy: Policy {
     }
 }
 
+priv layer ActionReadOnlyAllowsPolicy: Policy {
+    fn allows(_who: Principal, action: Action, _table: str) -> bool {
+        action is .Read
+    }
+
+    fn allows_action(_who: Principal, _action: str, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
 priv layer ActionUpdateScopePolicy: Policy {
     fn allows(_who: Principal, _action: Action, _table: str) -> bool {
         true
@@ -614,6 +640,28 @@ test "given unscoped Read but scoped Update, when an action targets another bran
         assert detail_body.contains("Other")
         assert !detail_body.contains("action_items/archive?id=2")
         assert note == "hidden"
+        assert action_log_count()? == 0i64
+    }
+}
+
+test "given Read allowed but Update denied, when an action is requested, then it is 403 even when allows_action is true" {
+    // Given
+    provide { ActionSite, ActionIdentity, ActionReadOnlyAllowsPolicy, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        let detail = write_get("/action_items/1")
+        let detail_body = write_body(detail)
+        let zeros: str = "0000000000000000000000000000000000000000000000000000000000000000"
+        // When
+        let get_action = write_get("/~matron/action/action_items/archive?id=1")
+        let post_action = write_post_form("/~matron/action/action_items/archive?id=1", "csrf_token=x&version=${zeros}")
+        let note: str = sql.scalar("SELECT note FROM action_items WHERE id = 1", [])?
+        // Then
+        assert detail.status == 200u16
+        assert detail_body.contains("initial")
+        assert !detail_body.contains("action_items/archive?id=1")
+        assert get_action.status == 403u16
+        assert post_action.status == 403u16
+        assert note == "initial"
         assert action_log_count()? == 0i64
     }
 }
