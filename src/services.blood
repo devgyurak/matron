@@ -65,6 +65,7 @@ pub service Policy {
     /// Additional per-action row condition, combined with `scope` by AND. `None` adds no condition;
     /// a strategy that can deny an action at row level returns an always-false condition.
     fn scope_for(who: Principal, action: Action, table: str) -> Option<sql.Query> fails { AuthError } { Option<sql.Query>.None }
+    /// Startup validation for strategy configuration; `Some` stops startup with that reason.
     fn validate() -> Option<str> { Option<str>.None }
     /// Whether this policy reads roles from the session role table.
     fn roles_required() -> bool { false }

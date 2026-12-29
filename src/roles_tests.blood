@@ -371,6 +371,25 @@ test "given an existing account, when a role is assigned then revoked, then the 
     }
 }
 
+test "given Session and ByRole with an old role table without the foreign key, when routes compile, then startup refuses" {
+    // Given
+    let rules = role_rules()
+    // When
+    provide { RoleSite, Identity.Session, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        let _ = sql.migrate(role_migrations(5i64))?
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("role_fk_migration"),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
 test "given a missing account, when a role is assigned, then it fails with AccountError" {
     // Given
     provide { RoleSite, RoleReaderIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {

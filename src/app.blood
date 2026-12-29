@@ -365,7 +365,14 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
                     fail http.RouteConflict.InvalidPattern {
                         index: 0u64,
                         path: "",
-                        reason: "Matron table matron_admin_roles is missing or has the wrong columns; run matron.role_migrations(start_version) when Session and Policy.ByRole are combined",
+                        reason: "Matron table matron_admin_roles is missing or has the wrong columns; run matron.role_migrations(start_version) and matron.role_fk_migration(next_free_version) when Session and Policy.ByRole are combined",
+                    }
+                }
+                if !sql_roles_account_fk_present() {
+                    fail http.RouteConflict.InvalidPattern {
+                        index: 0u64,
+                        path: "",
+                        reason: "Matron table matron_admin_roles needs its account foreign key; run matron.role_fk_migration(next_free_version)",
                     }
                 }
             }

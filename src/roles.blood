@@ -96,7 +96,9 @@ pub layer Policy.ByRole(move rules: Vec<RoleRule>): Policy {
     }
 
     fn scope(who: Principal, table: str) -> Option<sql.Query> {
-        role_scope_for_action(rules.clone(), who, table, Option<Action>.None)
+        // Read is the narrowest common table-wide condition if a wrapper forgets to forward
+        // `scope_for`; the default query helper still ANDs Read and action scopes explicitly.
+        role_scope_for_action(rules.clone(), who, table, .Some(Action.Read))
     }
 
     fn scope_for(who: Principal, action: Action, table: str) -> Option<sql.Query> {

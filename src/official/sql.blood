@@ -543,6 +543,59 @@ priv fn sql_table_exists_checked(table: str) -> Result<bool, DbFailure> needs { 
     }
 }
 
+/// Whether `matron_admin_roles` carries the cascading foreign key to accounts.
+priv fn sql_roles_account_fk_present() -> bool needs { sql.Db } {
+    if sql_is_postgres() {
+        let b = sql.begin(5u64, 620u64)
+        b.lit("SELECT 1 FROM pg_constraint con WHERE con.contype = 'f' AND con.conrelid = to_regclass(quote_ident(")
+        b.push_val(sql.Val.Text(ADMIN_ROLES_TABLE.clone()))
+        b.lit(")) AND con.confrelid = to_regclass(quote_ident(")
+        b.push_val(sql.Val.Text(ADMIN_ACCOUNTS_TABLE.clone()))
+        b.lit(")) AND con.confdeltype = 'c' AND array_length(con.conkey, 1) = 1 AND array_length(con.confkey, 1) = 1 AND (SELECT attname FROM pg_attribute WHERE attrelid = con.conrelid AND attnum = con.conkey[1]) = 'username' AND (SELECT attname FROM pg_attribute WHERE attrelid = con.confrelid AND attnum = con.confkey[1]) = 'username' LIMIT 1")
+        match run_rows(b.finish()) {
+            .Ok(rows) => return rows.len() > 0u64,
+            .Err(_) => return false,
+        }
+    }
+    let b = sql.begin(2u64, 180u64)
+    b.lit("PRAGMA foreign_key_list(")
+    b.push_ident(ADMIN_ROLES_TABLE)
+    b.lit(")")
+    match run_rows(b.finish()) {
+        .Ok(rows) => {
+            for i in 0u64..rows.len() {
+                if rows[i].vals.len() < 7u64 {
+                    continue
+                }
+                let ref_table: str = match rows[i].vals[2].clone() {
+                    DbValue.Text(s) => s,
+                    _ => continue,
+                }
+                let from_col: str = match rows[i].vals[3].clone() {
+                    DbValue.Text(s) => s,
+                    _ => continue,
+                }
+                let to_col: str = match rows[i].vals[4].clone() {
+                    DbValue.Text(s) => s,
+                    _ => continue,
+                }
+                let on_delete: str = match rows[i].vals[6].clone() {
+                    DbValue.Text(s) => s,
+                    _ => continue,
+                }
+                if std.text.eq_ignore_ascii_case(ref_table, ADMIN_ACCOUNTS_TABLE.clone())
+                    && std.text.eq_ignore_ascii_case(from_col, "username")
+                    && std.text.eq_ignore_ascii_case(to_col, "username")
+                    && std.text.eq_ignore_ascii_case(on_delete, "CASCADE") {
+                    return true
+                }
+            }
+            false
+        },
+        .Err(_) => false,
+    }
+}
+
 /// Whether `table` exists, checked without reading rows.
 priv fn sql_table_exists(table: str) -> bool needs { sql.Db } {
     let b = sql.begin(4u64, 64u64)
@@ -1601,10 +1654,27 @@ priv fn sql_tx_pg_fks(tx: sql.Tx) -> Result<Vec<DbRow>, DbFailure> needs { sql.D
 /// PostgreSQL incoming `ON UPDATE` foreign keys for the relation resolved by unqualified `table`
 /// through `search_path`. Each row has the referenced parent column name and a generated flag.
 priv fn sql_tx_pg_incoming_update_fk_modifies(tx: sql.Tx, table: str, cols: Vec<str>) -> Result<bool, DbFailure> needs { sql.Db } {
-    let b = sql.begin(4u64, 520u64)
-    b.lit("SELECT pa.attname, CASE WHEN pa.attgenerated <> '' THEN 1 ELSE 0 END FROM pg_constraint con JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS u(child_attnum, parent_attnum, ord) ON true JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.parent_attnum WHERE con.contype = 'f' AND con.confrelid = to_regclass(")
+    let rq = sql.begin(2u64, 180u64)
+    rq.lit("SELECT COALESCE((to_regclass(quote_ident(")
+    rq.push_val(sql.Val.Text(table.clone()))
+    rq.lit(")))::oid::bigint, 0)")
+    let rrows = match tx_run_rows(tx, rq.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    if rrows.len() != 1u64 || rrows[0].vals.len() != 1u64 {
+        return .Err(DbFailure {})
+    }
+    match rrows[0].vals[0] {
+        DbValue.Int(oid) => if oid <= 0i64 {
+            return .Err(DbFailure {})
+        },
+        _ => return .Err(DbFailure {}),
+    }
+    let b = sql.begin(4u64, 560u64)
+    b.lit("SELECT pa.attname, CASE WHEN pa.attgenerated <> '' THEN 1 ELSE 0 END FROM pg_constraint con JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS u(child_attnum, parent_attnum, ord) ON true JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.parent_attnum WHERE con.contype = 'f' AND con.confrelid = to_regclass(quote_ident(")
     b.push_val(sql.Val.Text(table.clone()))
-    b.lit(") AND con.confupdtype IN ('c','n','d')")
+    b.lit(")) AND con.confupdtype IN ('c','n','d')")
     let rows = match tx_run_rows(tx, b.finish()) {
         .Ok(r) => r,
         .Err(_) => return .Err(DbFailure {}),
@@ -1859,11 +1929,15 @@ priv fn sql_tx_row_matches_scope(
             b.lit(" AS ")
             b.push_ident(cols[i])
         } else {
-            b.lit("CAST(")
-            b.push_val(sql_param_of(planned_vals[i].clone()))
-            b.lit(" AS ")
-            b.lit(sql_safe_type_text(types[i].clone()))
-            b.lit(")")
+            if sql_is_postgres() {
+                b.lit("CAST(")
+                b.push_val(sql_param_of(planned_vals[i].clone()))
+                b.lit(" AS ")
+                b.lit(sql_safe_type_text(types[i].clone()))
+                b.lit(")")
+            } else {
+                b.push_val(sql_param_of(planned_vals[i].clone()))
+            }
             let coll: str = collations[i].clone()
             if coll.len() > 0u64 {
                 let cb: [u8] = coll
@@ -1895,7 +1969,9 @@ priv fn sql_tx_row_matches_scope(
         b.lit(" = ")
         b.push_val(sql_param_of(pk_vals[i].clone()))
     }
-    b.lit(") AS matron_row WHERE (")
+    b.lit(") AS ")
+    b.push_ident(table)
+    b.lit(" WHERE (")
     b.push_query(q)
     b.lit(") LIMIT 1")
     let rows = match tx_run_rows(tx, b.finish()) {

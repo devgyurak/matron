@@ -352,7 +352,8 @@ scope.
   `matron_row_versions`); the app owns the numbers, so `sql.migrate` never sees a pending Matron
   version below an already applied app migration. Matron never creates tables at request time.
   Missing required tables or columns fail app startup with a `http.RouteConflict.InvalidPattern`
-  reason naming the table. Apps combining `Identity.Session` and `Policy.ByRole` also run the
+  reason naming the table (and startup also verifies the account foreign key on
+  `matron_admin_roles`). Apps combining `Identity.Session` and `Policy.ByRole` also run the
   separate `matron.role_migrations(start_version)` for `matron_admin_roles`; apps also run
   `matron.role_fk_migration(version)` with a free version from their own sequence (new apps and
   upgrades): it rebuilds the table with a foreign key to `matron_admin_accounts(username)`
@@ -428,8 +429,11 @@ scope.
   every action. `Policy.ByRole(rules)` takes typed rules built with `role_rule(role, column, actions)`
   or `role_rule_scoped(role, column, actions, scope)`; missing or unknown roles allow nothing,
   multiple roles union actions and the row scopes of rules granting the requested action, and the
-  table-wide scope, Read scope and action scope are combined by AND; an app layer wrapping `Policy`
-  can add another scope condition with `sql.and_all`. `Principal` carries
+  table-wide scope, Read scope and action scope are combined by AND. Write routes require both
+  Read and the write action, so a write rule must include Read or be combined with a role that
+  grants Read. A wrapping `Policy` layer must end with `..` so `scope_for`, `validate` and
+  `roles_required` delegate to the wrapped policy; it can add another scope condition in `scope`
+  with `sql.and_all`. `Principal` carries
   `roles: Vec<str> = []`. `Identity` has optional session operations with defaults that keep
   phase 1 strategies working: `authenticate`, `open_session`, `logout`, `session_enabled`,
   `required_tables`.
