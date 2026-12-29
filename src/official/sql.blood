@@ -42,6 +42,14 @@ priv fn sql_table_meta<T: sql.Table>() -> TableMeta {
     }
 }
 
+/// Encode a registered choice value through the official `sql.ToVal` trait.
+priv fn sql_choice_db<T: sql.ToVal>(move v: T) -> Result<DbValue, DbFailure> {
+    match (try sql.ToVal.to_val(v)) {
+        .Ok(val) => .Ok(sql_value_of(val)),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
 priv fn sql_value_of(v: sql.Val) -> DbValue {
     match v {
         sql.Val.Null => DbValue.Null,
@@ -134,6 +142,71 @@ priv fn run_rows(q: sql.Query) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db }
         },
         .Ok(.Exec { .. }) => .Err(DbFailure {}),
         .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// Read target rows for a foreign-key choice: key and display columns only.
+priv fn sql_fk_target_rows(
+    table: str,
+    key_col: str,
+    label_col: str,
+    term: Option<str>,
+    limit: u64,
+) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
+    let b = sql.begin(12u64, 256u64)
+    b.lit("SELECT ")
+    b.push_ident(key_col)
+    b.lit(", ")
+    b.push_ident(label_col)
+    b.lit(" FROM ")
+    b.push_ident(table)
+    if term is .Some(t) {
+        let pattern: str = like_pattern(t)
+        b.lit(" WHERE (LOWER(CAST(")
+        b.push_ident(key_col)
+        b.lit(" AS TEXT)) LIKE LOWER(")
+        b.push_val(sql.Val.Text(pattern.clone()))
+        b.lit(") ESCAPE '!' OR LOWER(CAST(")
+        b.push_ident(label_col)
+        b.lit(" AS TEXT)) LIKE LOWER(")
+        b.push_val(sql.Val.Text(pattern.clone()))
+        b.lit(") ESCAPE '!')")
+    }
+    b.lit(" ORDER BY CAST(")
+    b.push_ident(label_col)
+    b.lit(" AS TEXT) ASC, CAST(")
+    b.push_ident(key_col)
+    b.lit(" AS TEXT) ASC LIMIT ")
+    b.push_val(sql.Val.Int(limit.to_i64()))
+    run_rows(b.finish())
+}
+
+/// Find one target row by its typed key value.
+priv fn sql_fk_target_lookup_value(
+    table: str,
+    key_col: str,
+    label_col: str,
+    move key_val: DbValue,
+) -> Result<Option<DbRow>, DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 120u64)
+    b.lit("SELECT ")
+    b.push_ident(key_col)
+    b.lit(", ")
+    b.push_ident(label_col)
+    b.lit(" FROM ")
+    b.push_ident(table)
+    b.lit(" WHERE ")
+    b.push_ident(key_col)
+    b.lit(" = ")
+    b.push_val(sql_param_of(key_val))
+    b.lit(" LIMIT 2")
+    let rows = run_rows(b.finish())?
+    if rows.len() == 0u64 {
+        .Ok(.None)
+    } else if rows.len() > 1u64 {
+        .Err(DbFailure {})
+    } else {
+        .Ok(.Some(rows[0].clone()))
     }
 }
 
@@ -1051,4 +1124,388 @@ priv fn sql_account_create(acct: NewAccount) -> Result<(), WriteFailure> needs {
         .Ok(_) => .Ok(()),
         .Err(e) => .Err(map_sql_error_patterns(e)),
     }
+}
+
+/// Whether the active database is PostgreSQL.
+priv fn sql_is_postgres() -> bool needs { sql.Db } {
+    sql.Db.dialect() is sql.Dialect.Postgres
+}
+
+/// List user table names from the active catalog.
+priv fn sql_tx_catalog_tables(tx: sql.Tx) -> Result<Vec<str>, DbFailure> needs { sql.Db } {
+    if sql_is_postgres() {
+        let b = sql.begin(4u64, 128u64)
+        b.lit("SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname = current_schema() ORDER BY c.relname")
+        let rows = match tx_run_rows(tx, b.finish()) {
+            .Ok(rows) => rows,
+            .Err(_) => return .Err(DbFailure {}),
+        }
+        let out: Vec<str> = Vec.with_capacity<str>(rows.len())
+        for i in 0u64..rows.len() {
+            if rows[i].vals.len() != 1u64 {
+                return .Err(DbFailure {})
+            }
+            match rows[i].vals[0].clone() {
+                DbValue.Text(s) => out.push(s),
+                _ => return .Err(DbFailure {}),
+            }
+        }
+        return .Ok(out)
+    }
+    let b = sql.begin(4u64, 160u64)
+    b.lit("SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) != 'sqlite_' ORDER BY name")
+    let rows = match tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => rows,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    let out: Vec<str> = Vec.with_capacity<str>(rows.len())
+    for i in 0u64..rows.len() {
+        if rows[i].vals.len() != 1u64 {
+            return .Err(DbFailure {})
+        }
+        match rows[i].vals[0].clone() {
+            DbValue.Text(s) => out.push(s),
+            _ => return .Err(DbFailure {}),
+        }
+    }
+    .Ok(out)
+}
+
+/// SQLite PRAGMA table_info for a catalog table name (quoted as an identifier).
+priv fn sql_tx_sqlite_table_info(tx: sql.Tx, table: str) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 120u64)
+    b.lit("PRAGMA table_xinfo(")
+    b.push_ident(table)
+    b.lit(")")
+    match tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => .Ok(rows),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// SQLite PRAGMA foreign_key_list for a catalog table name (quoted as an identifier).
+priv fn sql_tx_sqlite_fks(tx: sql.Tx, table: str) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 120u64)
+    b.lit("PRAGMA foreign_key_list(")
+    b.push_ident(table)
+    b.lit(")")
+    match tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => .Ok(rows),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// PostgreSQL foreign keys with ordered child/parent column pairs.
+priv fn sql_tx_pg_fks(tx: sql.Tx) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
+    let b = sql.begin(8u64, 1200u64)
+    b.lit("SELECT child_rel.relname, parent_rel.relname, con.confdeltype::text, con.confupdtype::text, con.confmatchtype::text, ca.attname, pa.attname, con.conname, cns.nspname, pns.nspname, CASE WHEN con.confdelsetcols IS NULL OR u.child_attnum = ANY(con.confdelsetcols) THEN 1 ELSE 0 END FROM pg_constraint con JOIN pg_class child_rel ON child_rel.oid = con.conrelid JOIN pg_class parent_rel ON parent_rel.oid = con.confrelid JOIN pg_namespace cns ON cns.oid = child_rel.relnamespace JOIN pg_namespace pns ON pns.oid = parent_rel.relnamespace LEFT JOIN pg_constraint pcon ON pcon.oid = con.conparentid JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS u(child_attnum, parent_attnum, ord) ON true JOIN pg_attribute ca ON ca.attrelid = con.conrelid AND ca.attnum = u.child_attnum JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.parent_attnum WHERE con.contype = 'f' AND (con.conparentid = 0 OR (pcon.conrelid = con.conrelid AND pns.nspname = current_schema())) AND (cns.nspname = current_schema() OR pns.nspname = current_schema()) ORDER BY cns.nspname, child_rel.relname, con.conname, u.ord")
+    match tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => .Ok(rows),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// PostgreSQL columns with nullability and default presence.
+priv fn sql_tx_pg_columns(tx: sql.Tx) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 700u64)
+    b.lit("SELECT c.relname, a.attname, CASE WHEN a.attnotnull THEN 1 ELSE 0 END, CASE WHEN ad.adnum IS NULL THEN 0 ELSE 1 END, COALESCE(pg_get_expr(ad.adbin, ad.adrelid), '') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum WHERE c.relkind IN ('r','p') AND n.nspname = current_schema() AND a.attnum > 0 AND NOT a.attisdropped ORDER BY c.relname, a.attnum")
+    match tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => .Ok(rows),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// PostgreSQL primary-key columns in key order.
+priv fn sql_tx_pg_pks(tx: sql.Tx) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 500u64)
+    b.lit("SELECT c.relname, a.attname FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON true JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum WHERE con.contype = 'p' AND n.nspname = current_schema() ORDER BY c.relname, k.ord")
+    match tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => .Ok(rows),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// Current PostgreSQL schema name (empty string on SQLite).
+priv fn sql_tx_current_schema(tx: sql.Tx) -> Result<str, DbFailure> needs { sql.Db } {
+    if !sql_is_postgres() {
+        return .Ok("")
+    }
+    let b = sql.begin(2u64, 64u64)
+    b.lit("SELECT current_schema()")
+    let rows = match tx_run_rows(tx, b.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(DbFailure {})
+    }
+    match rows[0].vals[0].clone() {
+        DbValue.Text(s) => .Ok(s),
+        DbValue.Null => .Ok(""),
+        _ => .Err(DbFailure {}),
+    }
+}
+
+/// Evaluate a column default expression inside the transaction, used to predict SET DEFAULT.
+priv fn sql_tx_eval_default(tx: sql.Tx, expr: str) -> Result<DbValue, DbFailure> needs { sql.Db } {
+    if expr.len() == 0u64 {
+        return .Ok(DbValue.Null)
+    }
+    let b = sql.begin(4u64, 128u64)
+    b.lit("SELECT ")
+    b.lit(expr)
+    let rows = match tx_run_rows(tx, b.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(DbFailure {}),
+    }
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(DbFailure {})
+    }
+    .Ok(rows[0].vals[0].clone())
+}
+
+/// Select child rows matching a foreign-key join to one parent row in a transaction. Using a join
+/// keeps the database's own collation and affinity semantics for the parent key.
+priv fn sql_tx_select_fk_children(
+    tx: sql.Tx,
+    child_table: str,
+    child_cols: [str],
+    parent_table: str,
+    parent_cols: [str],
+    child_key_cols: [str],
+    parent_key_cols: [str],
+    parent_key_vals: Vec<DbValue>,
+    order_cols: [str],
+    limit: u64,
+) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
+    if child_cols.len() == 0u64 || child_key_cols.len() == 0u64 || child_key_cols.len() != parent_cols.len()
+        || parent_key_cols.len() == 0u64 || parent_key_cols.len() != parent_key_vals.len() {
+        return .Err(DbFailure {})
+    }
+    let b = sql.begin(10u64 + child_cols.len() * 2u64 + parent_cols.len() * 8u64 + parent_key_cols.len() * 5u64, 384u64)
+    b.lit("SELECT ")
+    for i in 0u64..child_cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.lit("matron_c.")
+        b.push_ident(child_cols[i])
+    }
+    b.lit(" FROM ")
+    b.push_ident(child_table)
+    b.lit(" AS matron_c JOIN ")
+    b.push_ident(parent_table)
+    b.lit(" AS matron_p ON ")
+    for i in 0u64..child_key_cols.len() {
+        if i > 0u64 {
+            b.lit(" AND ")
+        }
+        b.lit("matron_p.")
+        b.push_ident(parent_cols[i])
+        b.lit(" = matron_c.")
+        b.push_ident(child_key_cols[i])
+    }
+    b.lit(" WHERE ")
+    for i in 0u64..parent_key_cols.len() {
+        if i > 0u64 {
+            b.lit(" AND ")
+        }
+        b.lit("matron_p.")
+        b.push_ident(parent_key_cols[i])
+        b.lit(" = ")
+        b.push_val(sql_param_of(parent_key_vals[i].clone()))
+    }
+    if order_cols.len() > 0u64 {
+        b.lit(" ORDER BY ")
+        for i in 0u64..order_cols.len() {
+            if i > 0u64 {
+                b.lit(", ")
+            }
+            b.lit("matron_c.")
+            b.push_ident(order_cols[i])
+            b.lit(" ASC")
+        }
+    }
+    b.lit(" LIMIT ")
+    b.push_val(sql.Val.Int(limit.to_i64()))
+    match tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => .Ok(rows),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// Select rows from one table with equality filters inside a transaction.
+priv fn sql_tx_select_where(
+    tx: sql.Tx,
+    table: str,
+    cols: [str],
+    filters: Vec<(str, DbValue)>,
+    order_cols: [str],
+    limit: u64,
+) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
+    if cols.len() == 0u64 {
+        return .Err(DbFailure {})
+    }
+    let b = sql.begin(8u64 + cols.len() * 2u64 + filters.len() * 4u64 + order_cols.len() * 2u64, 256u64)
+    b.lit("SELECT ")
+    for i in 0u64..cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.push_ident(cols[i])
+    }
+    b.lit(" FROM ")
+    b.push_ident(table)
+    if filters.len() > 0u64 {
+        b.lit(" WHERE ")
+        for i in 0u64..filters.len() {
+            if i > 0u64 {
+                b.lit(" AND ")
+            }
+            b.push_ident(filters[i].0)
+            b.lit(" = ")
+            b.push_val(sql_param_of(filters[i].1.clone()))
+        }
+    }
+    if order_cols.len() > 0u64 {
+        b.lit(" ORDER BY ")
+        for i in 0u64..order_cols.len() {
+            if i > 0u64 {
+                b.lit(", ")
+            }
+            b.push_ident(order_cols[i])
+            b.lit(" ASC")
+        }
+    }
+    b.lit(" LIMIT ")
+    b.push_val(sql.Val.Int(limit.to_i64()))
+    match tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => .Ok(rows),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// Delete rows matching equality filters inside a transaction.
+priv fn sql_tx_delete_where(
+    tx: sql.Tx,
+    table: str,
+    filters: Vec<(str, DbValue)>,
+) -> Result<i64, DbFailure> needs { sql.Db } {
+    if filters.len() == 0u64 {
+        return .Err(DbFailure {})
+    }
+    let b = sql.begin(6u64 + filters.len() * 4u64, 192u64)
+    b.lit("DELETE FROM ")
+    b.push_ident(table)
+    b.lit(" WHERE ")
+    for i in 0u64..filters.len() {
+        if i > 0u64 {
+            b.lit(" AND ")
+        }
+        b.push_ident(filters[i].0)
+        b.lit(" = ")
+        b.push_val(sql_param_of(filters[i].1.clone()))
+    }
+    match (try sql.Tx.exec(tx, b.finish())) {
+        .Ok(n) => .Ok(n),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// Lock all listed tables in one sorted statement on PostgreSQL; SQLite write transactions already
+/// hold the single writer lock.
+priv fn sql_tx_lock_tables(tx: sql.Tx, tables: [str]) -> Result<(), DbFailure> needs { sql.Db } {
+    if !sql_is_postgres() || tables.len() == 0u64 {
+        return .Ok(())
+    }
+    let b = sql.begin(4u64 + tables.len() * 2u64, 128u64)
+    b.lit("LOCK TABLE ")
+    for i in 0u64..tables.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.push_ident(tables[i])
+    }
+    b.lit(" IN EXCLUSIVE MODE")
+    match (try sql.Tx.exec(tx, b.finish())) {
+        .Ok(_) => .Ok(()),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// Insert one change-log row inside a transaction and require exactly one affected row.
+priv fn sql_tx_log(tx: sql.Tx, draft: ChangeLogDraft, row_key: str, columns: str) -> Result<(), DbFailure> needs { sql.Db } {
+    let q = build_log_insert(draft, row_key, columns)
+    match (try sql.Tx.exec(tx, q)) {
+        .Ok(n) => if n == 1i64 { .Ok(()) } else { .Err(DbFailure {}) },
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// Read one row revision inside a transaction.
+priv fn sql_tx_read_revision(tx: sql.Tx, table: str, row_key: str) -> Result<i64, DbFailure> needs { sql.Db } {
+    match tx_row_revision(tx, table, row_key) {
+        .Ok(n) => .Ok(n),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// Bump one row revision inside a transaction.
+priv fn sql_tx_bump_revision(tx: sql.Tx, table: str, row_key: str, current: i64) -> Result<i64, DbFailure> needs { sql.Db } {
+    match tx_bump_row_revision(tx, table, row_key, current) {
+        .Ok(n) => .Ok(n),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// Run a closure in a read-only transaction.
+priv fn sql_tx_read<T>(body: |mut sql.Tx| -> T from { body }) -> Result<T, DbFailure> needs { sql.Db } {
+    match (try sql.tx_with(sql.TxMode.ReadOnly, body)) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+
+/// Run the delete transaction for one row. Failures roll the whole transaction back.
+priv fn sql_delete_transaction(
+    who: Principal,
+    m: Model,
+    registered_names: Vec<str>,
+    move pk_val: DbValue,
+    submitted_version: str,
+    csrf_key: str,
+    now_ns: i64,
+) -> DeleteExecOutcome needs { Policy, sql.Db } {
+    let who_c: Principal = who.clone()
+    let m_c: Model = m.clone()
+    let pk_c: DbValue = pk_val
+    let ver_c: str = submitted_version.clone()
+    let key_c: str = csrf_key.clone()
+    let names_c: Vec<str> = registered_names.clone()
+    let result: DeleteExecOutcome = try {
+        let out: DeleteExecOutcome = sql.tx_write(|mut tx: sql.Tx| -> DeleteExecOutcome {
+            match delete_impact_run(tx, who_c.clone(), m_c.clone(), names_c.clone(), pk_c.clone(), ver_c.clone(), key_c.clone(), now_ns) {
+                .Ok(v) => v,
+                .Err(e) => fail e,
+            }
+        })?
+        out
+    } catch {
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.UniqueViolation
+        | sql.Error.ForeignKeyViolation
+        | sql.Error.Constraint
+        | sql.Error.Syntax { .. }
+        | sql.Error.NotFound
+        | sql.Error.Decode
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal
+        | DbFailure { .. } => DeleteExecOutcome.DbFailed,
+    }
+    result
 }

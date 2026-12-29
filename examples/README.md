@@ -3,9 +3,14 @@
 ## Shop
 
 `examples/shop` is a small product catalogue admin. It is a workspace member of its own and
-registers one `products` model with a custom cell, a custom price input widget, a theme and
-custom views. It uses the built-in `matron.Identity.Session` login and `matron.Policy.Full`, so
-administrators can create, edit and delete products. The same binary uses SQLite by default and
+registers `products` (with a custom cell and custom price input widget), `warehouses`, `orders`
+and `stock_alerts`. `orders` registers an app enum `ProductStatus` with `matron.choices`, a
+required direct product foreign key with `matron.foreign_key` and a nullable warehouse foreign key
+with `matron.optional_foreign_key`. Sixty seeded warehouses make the warehouse choice searchable.
+`stock_alerts` also has a nullable product choice. `order_notes` and `product_reviews` are
+intentionally unregistered: deleting a product previews cascading orders, updated stock alerts and
+blocking reviews. It uses the built-in `matron.Identity.Session` login and `matron.Policy.Full`, so
+administrators can create, edit and delete rows. The same binary uses SQLite by default and
 PostgreSQL when `MATRON_PG_URL` is set.
 
 ### Configuration
@@ -35,10 +40,12 @@ PORT=8080 MATRON_SQLITE=/tmp/matron-shop.db \
 
 Open `http://127.0.0.1:8080/` and sign in at `/~matron/login`. The start creates the Matron
 tables with `matron.migrations(1i64)`, creates the first admin account from the environment when
-there are no accounts, creates `products` if needed and seeds five sample rows.
+there are no accounts, creates the shop tables if needed and seeds five products, 60 warehouses
+and related demo rows on a fresh database.
 
-The same flow is checked by a script that logs in, creates, edits, hits a stale `409`, deletes
-and signs out:
+The same flow is checked by a script that logs in, searches, creates, edits, hits a stale `409`,
+searches a foreign key while keeping other entered values, rejects an invalid enum, previews and
+deletes a product with cascade and update effects, checks a blocked preview and signs out:
 
 ```bash
 BASE_URL=http://127.0.0.1:8080 ADMIN_USER=admin ADMIN_PASSWORD=smoke-test-pass \
@@ -77,6 +84,20 @@ docker rm -f matron-live-pg
 
 The local gate skips tests tagged `live_pg`. CI runs them in the `postgres` job with a
 PostgreSQL 17 service and runs `scripts/smoke_example.sh` against both database jobs.
+
+### Upgrading a phase 2 database
+
+An existing phase 2 shop database has `products` and the Matron tables. Run the new binary with
+the same variables: startup runs `CREATE TABLE IF NOT EXISTS` for `warehouses`, `orders`,
+`order_notes`, `stock_alerts` and `product_reviews`, seeds the 60 warehouses when that table is
+empty, and keeps existing products and admin accounts. The related demo orders/alerts/reviews are
+only inserted when `products` is empty, so existing product rows are not touched. No new Matron
+table or migration is added (`matron.migrations` still returns four migrations), and an app that
+does not register choices or foreign keys keeps compiling and working without registration
+changes. To adopt phase 3 in another app, add the new tables/foreign keys through the app's own
+migrations and use `matron.choices`/`matron.optional_choices` and
+`matron.foreign_key`/`matron.optional_foreign_key` in model registration; the database catalog,
+not registration, drives delete previews.
 
 ### Upgrading a phase 1 database
 

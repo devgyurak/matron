@@ -1,0 +1,242 @@
+/// Foreign-key choice rendering and validation.
+namespace matron
+
+/// Rows shown directly in a select before switching to search.
+pub const FK_DIRECT_LIMIT: u64 = 50u64
+
+/// Most search matches shown for one foreign-key search.
+pub const FK_SEARCH_LIMIT: u64 = 50u64
+
+/// Result of rendering one foreign-key control.
+priv enum FkControlOutcome {
+    Html(html.Html),
+    PolicyFailed,
+    DbFailed,
+}
+
+/// Result of validating one foreign-key form value.
+priv enum FkValueOutcome {
+    Value(DbValue),
+    Invalid,
+    Forbidden,
+    PolicyFailed,
+    DbFailed,
+}
+
+priv const FK_KEY_PREFIX: str = "__matron_key__:"
+
+priv fn fk_key_encode(text: str) -> str {
+    if text.len() == 0u64 {
+        return "${FK_KEY_PREFIX}empty"
+    }
+    if text.starts_with(FK_KEY_PREFIX) {
+        return "${FK_KEY_PREFIX}v:${text}"
+    }
+    text.clone()
+}
+
+priv fn fk_key_decode(raw: str) -> str {
+    let empty_key: str = "${FK_KEY_PREFIX}empty"
+    if raw == empty_key {
+        return ""
+    }
+    let escaped_prefix: str = "${FK_KEY_PREFIX}v:"
+    if raw.starts_with(escaped_prefix) {
+        return raw[escaped_prefix.len()..].clone()
+    }
+    raw.clone()
+}
+
+priv fn fk_key_label(raw: str) -> str {
+    if raw == "${FK_KEY_PREFIX}empty" {
+        "(empty string)"
+    } else {
+        fk_key_decode(raw)
+    }
+}
+
+priv fn fk_query_name(name: str) -> str {
+    "${name}__matron_q"
+}
+
+priv fn fk_search_name(name: str) -> str {
+    "${name}__matron_search"
+}
+
+priv fn fk_key_text(kind: InputType, move v: DbValue) -> str {
+    if kind is .F32 {
+        match FromDb.from_db<f32>(v.clone()) {
+            .Some(x) => f32_text(x),
+            .None => db_value_text(v) ?? "",
+        }
+    } else {
+        db_value_text(v) ?? ""
+    }
+}
+
+priv fn fk_label_text(move v: DbValue) -> str {
+    match db_value_text(v) {
+        .Some(text) => text,
+        .None => "NULL",
+    }
+}
+
+priv fn render_fk_unavailable(name: str, optional: bool, current_key: str) -> html.Html {
+    let opts: Vec<SelectOption> = []
+    if optional {
+        opts.push(SelectOption { key: "", label: "NULL", selected: current_key.len() == 0u64 })
+    } else {
+        opts.push(SelectOption { key: "", label: "Select...", selected: current_key.len() == 0u64 })
+    }
+    if current_key.len() > 0u64 {
+        opts.push(SelectOption { key: current_key.clone(), label: fk_key_label(current_key.clone()), selected: true })
+    }
+    let select_html: html.Html = render_select(name, opts)
+    html"$select_html<p class=\"matron-muted\">Related choices are unavailable.</p>"
+}
+
+priv fn fk_lookup_label(
+    who: Principal,
+    spec: ForeignKeySpec,
+    current_key: str,
+    current_value: Option<DbValue>,
+) -> TargetLookupOutcome needs { Policy, sql.Db } {
+    match current_value {
+        .Some(v) => relation_target_lookup_value(who, spec, v.clone()),
+        .None => relation_target_lookup_text(who, spec, fk_key_decode(current_key)),
+    }
+}
+
+/// Render one foreign-key select (direct when few rows, searchable when many) and preserve
+/// the current value even when it is not in the rows returned by the query.
+priv fn render_fk_control(
+    who: Principal,
+    name: str,
+    spec: ForeignKeySpec,
+    current_key: str,
+    current_value: Option<DbValue>,
+    q: str,
+) -> FkControlOutcome needs { Policy, sql.Db } {
+    let direct: Vec<DbRow> = match relation_target_rows(who, spec, .None, FK_DIRECT_LIMIT + 1u64) {
+        .Rows(rows) => rows,
+        .Denied => return .Html(render_fk_unavailable(name, spec.optional, current_key)),
+        .PolicyFailed => return .PolicyFailed,
+        .DbFailed => return .DbFailed,
+    }
+    let many: bool = direct.len() > FK_DIRECT_LIMIT
+    let rows: Vec<DbRow> = []
+    let truncated: bool = false
+    if !many {
+        for i in 0u64..direct.len() {
+            rows.push(direct[i].clone())
+        }
+    } else if q.len() > 0u64 {
+        match relation_target_rows(who, spec, .Some(q.clone()), FK_SEARCH_LIMIT + 1u64) {
+            .Rows(found) => {
+                if found.len() > FK_SEARCH_LIMIT {
+                    truncated = true
+                    for i in 0u64..FK_SEARCH_LIMIT {
+                        rows.push(found[i].clone())
+                    }
+                } else {
+                    for i in 0u64..found.len() {
+                        rows.push(found[i].clone())
+                    }
+                }
+            },
+            .Denied => return .Html(render_fk_unavailable(name, spec.optional, current_key)),
+            .PolicyFailed => return .PolicyFailed,
+            .DbFailed => return .DbFailed,
+        }
+    }
+    let opts: Vec<SelectOption> = []
+    if spec.optional {
+        opts.push(SelectOption { key: "", label: "NULL", selected: current_key.len() == 0u64 })
+    } else {
+        opts.push(SelectOption { key: "", label: "Select...", selected: current_key.len() == 0u64 })
+    }
+    let matched: bool = false
+    for i in 0u64..rows.len() {
+        let raw_opt: Option<str> = db_value_text(rows[i].vals[0].clone())
+        if raw_opt is .Some(_) {
+            let key: str = fk_key_encode(fk_key_text(spec.key_type, rows[i].vals[0].clone()))
+            let label: str = fk_label_text(rows[i].vals[1].clone())
+            let selected: bool = key == current_key
+            if selected {
+                matched = true
+            }
+            opts.push(SelectOption { key: key.clone(), label, selected })
+        }
+    }
+    if current_key.len() > 0u64 && !matched {
+        let label: str = match fk_lookup_label(who, spec, current_key.clone(), current_value) {
+            .Found(row) => fk_label_text(row.vals[1].clone()),
+            .NotFound => fk_key_label(current_key.clone()),
+            .Denied => return .Html(render_fk_unavailable(name, spec.optional, current_key)),
+            .PolicyFailed => return .PolicyFailed,
+            .DbFailed => return .DbFailed,
+        }
+        opts.push(SelectOption { key: current_key.clone(), label, selected: true })
+    }
+    let select_html: html.Html = render_select(name, opts)
+    if !many {
+        return .Html(select_html)
+    }
+    let qname: str = fk_query_name(name)
+    let sname: str = fk_search_name(name)
+    let search_html: html.Html = html"<span class=\"matron-fk-search\"><input type=\"search\" name=\"$qname\" value=\"$q\"><button type=\"submit\" name=\"$sname\" value=\"1\">Search</button></span>"
+    let hint: html.Html = if truncated {
+        html"<p class=\"matron-muted\">Showing the first ${FK_SEARCH_LIMIT} matches. Refine the search.</p>"
+    } else if q.len() > 0u64 && rows.len() == 0u64 {
+        html"<p class=\"matron-muted\">No matches.</p>"
+    } else if q.len() == 0u64 {
+        html"<p class=\"matron-muted\">Type a search term to load choices.</p>"
+    } else {
+        html""
+    }
+    .Html(html"$search_html$hint$select_html")
+}
+
+/// Validate a submitted foreign-key value. Missing optional values become NULL; any non-null key
+/// must exist in the target table and the target table must be readable unless the stored value
+/// is preserved unchanged while Read is denied.
+priv fn validate_fk_value(
+    who: Principal,
+    field: FormField,
+    spec: ForeignKeySpec,
+    present: bool,
+    raw: str,
+    has_prev: bool,
+    move prev: DbValue,
+) -> FkValueOutcome needs { Policy, sql.Db } {
+    if !present {
+        return .Invalid
+    }
+    if raw.len() == 0u64 {
+        if spec.optional { return .Value(DbValue.Null) }
+        return .Invalid
+    }
+    let unchanged: bool = has_prev && form_raw_unchanged(field, prev.clone(), raw.clone(), false)
+    if unchanged {
+        match prev {
+            DbValue.Null => return .Invalid,
+            other => match relation_target_lookup_value(who, spec, other.clone()) {
+                .Found(_) => return .Value(other),
+                .NotFound => return .Value(other),
+                .Denied => return .Value(other),
+                .PolicyFailed => return .PolicyFailed,
+                .DbFailed => return .DbFailed,
+            },
+        }
+    }
+    match relation_target_lookup_text(who, spec, fk_key_decode(raw.clone())) {
+        .Found(row) => match row.vals[0].clone() {
+            DbValue.Null => .Invalid,
+            key => .Value(key),
+        },
+        .NotFound => .Invalid,
+        .Denied => .Forbidden,
+        .PolicyFailed => .PolicyFailed,
+        .DbFailed => .DbFailed,
+    }
+}
