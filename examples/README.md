@@ -109,7 +109,11 @@ existing admin account named by `MATRON_ADMIN_USER` gets the `admin` role; the o
 the `east` role. Existing products, orders, alerts and accounts stay. `matron.migrations` itself
 still returns four migrations, while the role table and its rebuild use the separate versions 5
 and 6; another app with its own migrations should choose free versions for those two calls and
-call `Policy.ByRole`/`Policy` wrappers with `..` as in `examples/shop`.
+call `Policy.ByRole`/`Policy` wrappers with `..` as in `examples/shop`. An app with its own
+non-wrapping `Policy` layer must also add explicit `scope`, `scope_for`, `validate` and
+`roles_required` methods (returning `.None`, `.None`, `.None` and `false` for unrestricted rows)
+because those phase 4 hooks have no shared service defaults; built-in `Policy.ReadOnly` and
+`Policy.Full` already implement them.
 
 ### Upgrading a phase 2 database
 
@@ -118,8 +122,10 @@ the same variables: startup runs `CREATE TABLE IF NOT EXISTS` for `warehouses`, 
 `order_notes`, `stock_alerts` and `product_reviews`, seeds the 60 warehouses when that table is
 empty, and keeps existing products and admin accounts. The related demo orders/alerts/reviews are
 only inserted when `products` is empty, so existing product rows are not touched. No new table is
-needed by `matron.migrations` itself (it still returns four migrations), and an app that does not
-register choices or foreign keys keeps compiling and working without registration changes. To
+needed by `matron.migrations` itself (it still returns four migrations), and an app using the
+built-in `Policy.ReadOnly`/`Policy.Full` that does not register choices or foreign keys keeps
+compiling and working without registration changes; a custom non-wrapping `Policy` must add the
+four required phase 4 hook methods listed above (or wrap a built-in policy with `..`). To
 adopt phase 3 in another app, add the new tables/foreign keys through the app's own migrations and
 use `matron.choices`/`matron.optional_choices` and
 `matron.foreign_key`/`matron.optional_foreign_key` in model registration; the database catalog,

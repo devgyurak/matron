@@ -103,7 +103,7 @@ priv fn screen_action_get(m: Model, act: ModelAction, req: http.Request, who: Pr
     let .Some(pk_name) = m.meta.pk else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
-    let scope: TableScope = match policy_scope_action(who.clone(), Action.Read, m.meta.table.clone()) {
+    let scope: TableScope = match policy_scope_action(who.clone(), Action.Update, m.meta.table.clone()) {
         .Scoped(s) => s,
         .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
     }
@@ -155,7 +155,7 @@ priv fn screen_action_post(
     let .Some(pk_val) = row_pk_value(m, raw_id.clone()) else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
-    let scope: TableScope = match policy_scope_action(who.clone(), Action.Read, m.meta.table.clone()) {
+    let scope: TableScope = match policy_scope_action(who.clone(), Action.Update, m.meta.table.clone()) {
         .Scoped(s) => s,
         .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
     }

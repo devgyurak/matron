@@ -104,6 +104,35 @@ priv layer ActionScopePolicy: Policy {
     }
 }
 
+priv layer ActionUpdateScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn allows_action(_who: Principal, _action: str, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(who: Principal, action: Action, table: str) -> Option<sql.Query> {
+        if table == "action_items" && (action is .Update || action is .Delete) {
+            return .Some(sql.eq(ActionItem.c().branch, who.id.clone()))
+        }
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
 priv layer ActionDenyPolicy: Policy {
     fn allows(_who: Principal, _action: Action, _table: str) -> bool {
         true
@@ -530,5 +559,27 @@ test "given invalid action registrations, when models validate, then each reason
     match e5 {
         .Some(msg) => assert msg.contains("needs a primary key"),
         .None => assert false,
+    }
+}
+
+test "given unscoped Read but scoped Update, when an action targets another branch, then the action is 404 and unchanged" {
+    // Given
+    provide { ActionSite, ActionIdentity, ActionUpdateScopePolicy, TestActions, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        action_setup()?
+        sql.exec_script("INSERT INTO action_items (id, name, note, branch) VALUES (2, 'Other', 'hidden', 'west')")?
+        let visible = write_get("/~matron/action/action_items/archive?id=1")
+        let visible_body = write_body(visible)
+        let csrf = extract_hidden(visible_body, "csrf_token")
+        let version = extract_hidden(visible_body, "version")
+        // When
+        let get_hidden = write_get("/~matron/action/action_items/archive?id=2")
+        let post_hidden = write_post_form("/~matron/action/action_items/archive?id=2", "csrf_token=${csrf}&version=${version}")
+        let note: str = sql.scalar("SELECT note FROM action_items WHERE id = 2", [])?
+        // Then
+        assert visible.status == 200u16
+        assert get_hidden.status == 404u16
+        assert post_hidden.status == 404u16
+        assert note == "hidden"
+        assert action_log_count()? == 0i64
     }
 }

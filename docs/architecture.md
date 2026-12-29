@@ -79,7 +79,9 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 - Detail shows only the columns registered in `list`, in that order, so unreferenced table
   columns are never exposed. A model with an empty `list` is refused at startup. A detail query
   that matches more than one row is an error (`500`), never a silent first row. `sql.Table`
-  supports one primary key; composite database keys are not representable.
+  supports one primary key; composite database keys are not representable. Edit, Delete and
+  custom-action buttons appear on detail only when the row is also inside the corresponding
+  Update/Delete row scope, so a visible row does not offer links that answer `404`.
 - Lists order by the primary key only, so hidden columns never affect order and only the key must
   be sortable. Tables without a unique key, and ties inside a composite key, have no tiebreaker
   and may change order between pages; Matron does not promise stable pagination for them.
@@ -215,7 +217,8 @@ live in `src/relations.blood` so phase 4 row scope has one place to add its cond
 ### Delete impact and execution
 
 The delete preview reads the actual catalog, not registration metadata. SQLite loads
-`sqlite_master`, `PRAGMA table_xinfo` (including generated columns) and `PRAGMA foreign_key_list`;
+`sqlite_master` (ordinary tables; virtual tables cannot declare foreign keys and are skipped),
+`PRAGMA table_xinfo` (including generated columns) and `PRAGMA foreign_key_list`;
 PostgreSQL loads table columns with default expressions and collations from `pg_collation`,
 primary keys and `pg_constraint` foreign
 keys with `unnest(conkey, confkey) WITH ORDINALITY`, `confdeltype`/`confupdtype`/`confmatchtype`,
@@ -307,8 +310,13 @@ wrong number of rows). Database triggers and checks outside the catalog are not 
 preview; a trigger that changes rows outside the planned impact is not logged by Matron.
 
 No new Matron table or migration was added; `matron.migrations(start_version)` still returns four
-migrations, so phase 2 apps keep their migration numbers. Phase 2 apps compile and run unchanged
-when they do not register choices or foreign keys.
+migrations, so phase 2 apps keep their migration numbers. Phase 2 apps using the built-in
+`Policy.ReadOnly`/`Policy.Full` and no choices or foreign keys keep compiling and running
+unchanged. An app with its own non-wrapping `Policy` layer must add explicit `scope`, `scope_for`,
+`validate` and `roles_required` methods returning `.None`, `.None`, `.None` and `false` when it
+needs the previous unrestricted behavior; a wrapping `Policy` layer must end with `..` (or
+implement those methods itself), and omitting them is a compile error instead of a row-scope
+bypass.
 
 ## Query paths on app tables
 
@@ -380,10 +388,11 @@ revision bump, and change-log insert with action `action:<name>` and empty colum
 service whose default layer refuses; an app supplies a wrapping layer
 (`needs { sql.Db, matron.Actions }`, `..`) that receives `mut tx: sql.Tx` and performs its writes
 there. Any handler error rolls back the whole transaction and returns `400`; a handler that deletes
-or rekeys its target row is rolled back with `400`; a handler that moves the row outside the Read
+or rekeys its target row is rolled back with `400`; a handler that moves the row outside the Update
 scope is rolled back with `403`; a failed log or database statement returns `500` and rolls back.
-Custom actions use the Read row scope and require both Read and `allows_action`; models with
-actions require the CSRF key and change-log/version tables at startup even without form columns.
+Custom actions use the Update row scope (which already includes the Read scope) and require
+`allows_action`; models with actions require the CSRF key and change-log/version tables at startup
+even without form columns.
 `Policy.Full` allows actions and `Policy.ReadOnly`/the default deny them.
 
 ## Custom pages
@@ -520,7 +529,7 @@ key.
   silently allowing all rows. `Policy.ByRole(rules)` takes typed rules built with
   `role_rule(role, column, actions)` or `role_rule_scoped(role, column, actions, condition)` where
   the condition comes from `role_eq`, `role_ne`, `role_lt`, `role_le`, `role_gt`, `role_ge`,
-  `role_like`, `role_is_null`, `role_is_not_null`, `role_all` and `role_any`; a condition whose
+  `role_is_null`, `role_is_not_null`, `role_all` and `role_any`; a condition whose
   typed column belongs to another table is refused at startup. Missing or unknown roles allow
   nothing, multiple roles union actions and the row scopes of rules granting the requested action,
   and the table-wide scope, Read scope and action scope are combined by AND. Write routes require

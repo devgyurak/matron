@@ -31,6 +31,7 @@ priv fn write_failure_message(f: WriteFailure) -> str {
         .NotFound => "This row does not exist.",
         .Conflict => "This row changed since the form was opened. Reload and try again.",
         .Forbidden => "This change is outside your permissions.",
+        .Related => "This change would modify related rows through a foreign key.",
         .Database => "The change could not be saved.",
     }
 }
@@ -398,6 +399,9 @@ priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Res
             if failure is .Forbidden {
                 return gate_error_page(403u16, "Forbidden", "This change is outside your permissions.")
             }
+            if failure is .Related {
+                return gate_error_page(403u16, "Forbidden", write_failure_message(failure))
+            }
             if failure is .NotFound {
                 return gate_error_page(404u16, "Not found", "This row does not exist.")
             }
@@ -601,6 +605,9 @@ priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Re
         .Err(failure) => {
             if failure is .Forbidden {
                 return gate_error_page(403u16, "Forbidden", "This change is outside your permissions.")
+            }
+            if failure is .Related {
+                return gate_error_page(403u16, "Forbidden", write_failure_message(failure))
             }
             if failure is .NotFound {
                 return gate_error_page(404u16, "Not found", "This row does not exist.")

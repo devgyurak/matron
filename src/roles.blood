@@ -13,8 +13,8 @@ pub struct RoleRule {
 }
 
 /// One typed row condition for a scoped role rule. Build conditions with `role_eq`,
-/// `role_ne`, `role_lt`, `role_le`, `role_gt`, `role_ge`, `role_in_list`, `role_like`,
-/// `role_is_null`, `role_is_not_null`, `role_all` or `role_any`; `role_rule_scoped` refuses a
+/// `role_ne`, `role_lt`, `role_le`, `role_gt`, `role_ge`, `role_is_null`,
+/// `role_is_not_null`, `role_all` or `role_any`; `role_rule_scoped` refuses a
 /// condition whose typed column belongs to another table at startup.
 pub struct RoleCondition {
     priv table: str,
@@ -60,11 +60,6 @@ pub fn role_gt<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> RoleCondition {
 /// Build one typed role-scope greater-than-or-equal condition.
 pub fn role_ge<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> RoleCondition {
     RoleCondition { table: sql_col_table(c), query: sql_role_ge(c, x) }
-}
-
-/// Build one typed role-scope `LIKE` condition.
-pub fn role_like<T>(c: sql.Col<T>, pat: str) -> RoleCondition {
-    RoleCondition { table: sql_col_table(c), query: sql_role_like(c, pat) }
 }
 
 /// Build one typed role-scope `IS NULL` condition.

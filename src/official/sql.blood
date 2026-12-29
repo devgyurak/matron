@@ -112,10 +112,6 @@ priv fn sql_role_ge<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> sql.Query {
     sql.ge(c, x)
 }
 
-priv fn sql_role_like<T>(c: sql.Col<T>, pat: str) -> sql.Query {
-    sql.like(c, pat)
-}
-
 priv fn sql_role_is_null<T>(c: sql.Col<T>) -> sql.Query {
     sql.is_null(c)
 }
@@ -870,6 +866,7 @@ priv fn sql_write_create(
         WriteFailure.NotFound => return .Err(WriteFailure.NotFound),
         WriteFailure.Conflict => return .Err(WriteFailure.Conflict),
         WriteFailure.Forbidden => return .Err(WriteFailure.Forbidden),
+        WriteFailure.Related => return .Err(WriteFailure.Related),
         WriteFailure.Database => return .Err(WriteFailure.Database),
         sql.Error.UniqueViolation => return .Err(WriteFailure.Unique),
         sql.Error.ForeignKeyViolation => return .Err(WriteFailure.ForeignKey),
@@ -986,7 +983,7 @@ priv fn sql_write_update(
                 fk_update_modifies_rows(cat, table.clone(), set_cols.clone())
             }
             if blocked {
-                fail WriteFailure.Forbidden
+                fail WriteFailure.Related
             }
             let up = sql.begin(12u64 + set_cols.len() * 2u64, 180u64)
             up.lit("UPDATE ")
@@ -1056,6 +1053,7 @@ priv fn sql_write_update(
         WriteFailure.NotFound => return .Err(WriteFailure.NotFound),
         WriteFailure.Conflict => return .Err(WriteFailure.Conflict),
         WriteFailure.Forbidden => return .Err(WriteFailure.Forbidden),
+        WriteFailure.Related => return .Err(WriteFailure.Related),
         WriteFailure.Database => return .Err(WriteFailure.Database),
         sql.Error.UniqueViolation => return .Err(WriteFailure.Unique),
         sql.Error.ForeignKeyViolation => return .Err(WriteFailure.ForeignKey),
@@ -1164,6 +1162,7 @@ priv fn sql_write_delete(
         WriteFailure.NotFound => return .Err(WriteFailure.NotFound),
         WriteFailure.Conflict => return .Err(WriteFailure.Conflict),
         WriteFailure.Forbidden => return .Err(WriteFailure.Forbidden),
+        WriteFailure.Related => return .Err(WriteFailure.Related),
         WriteFailure.Database => return .Err(WriteFailure.Database),
         sql.Error.UniqueViolation => return .Err(WriteFailure.Unique),
         sql.Error.ForeignKeyViolation => return .Err(WriteFailure.ForeignKey),
@@ -1231,6 +1230,7 @@ priv fn sql_account_set_password(acct: NewAccount) -> Result<i64, WriteFailure> 
         WriteFailure.NotFound => .Err(WriteFailure.NotFound),
         WriteFailure.Conflict => .Err(WriteFailure.Conflict),
         WriteFailure.Forbidden => .Err(WriteFailure.Forbidden),
+        WriteFailure.Related => .Err(WriteFailure.Related),
         WriteFailure.Database => .Err(WriteFailure.Database),
         sql.Error.UniqueViolation => .Err(WriteFailure.Unique),
         sql.Error.ForeignKeyViolation => .Err(WriteFailure.ForeignKey),
@@ -1344,6 +1344,7 @@ priv fn sql_admin_role_assign(username: str, role: str) -> Result<(), WriteFailu
         WriteFailure.NotFound => return .Err(WriteFailure.NotFound),
         WriteFailure.Conflict => return .Err(WriteFailure.Conflict),
         WriteFailure.Forbidden => return .Err(WriteFailure.Forbidden),
+        WriteFailure.Related => return .Err(WriteFailure.Related),
         WriteFailure.Database => return .Err(WriteFailure.Database),
         sql.Error.UniqueViolation => return .Err(WriteFailure.Unique),
         sql.Error.ForeignKeyViolation => return .Err(WriteFailure.ForeignKey),
@@ -1534,7 +1535,7 @@ priv fn sql_tx_catalog_tables(tx: sql.Tx) -> Result<Vec<str>, DbFailure> needs {
         return .Ok(out)
     }
     let b = sql.begin(4u64, 160u64)
-    b.lit("SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) != 'sqlite_' ORDER BY name")
+    b.lit("SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) != 'sqlite_' AND (sql IS NULL OR substr(upper(ltrim(sql)), 1, 20) != 'CREATE VIRTUAL TABLE') ORDER BY name")
     let rows = match tx_run_rows(tx, b.finish()) {
         .Ok(rows) => rows,
         .Err(_) => return .Err(DbFailure {}),
