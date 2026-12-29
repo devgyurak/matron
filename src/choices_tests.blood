@@ -183,3 +183,29 @@ test "given a nullable enum, when the empty option is posted, then NULL is store
         assert opt is .None
     }
 }
+
+test "given an optional enum with a stored empty string outside the list, when another field is edited, then the empty string stays" {
+    // Given
+    provide { ChoiceSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        choice_setup()?
+        sql.exec("INSERT INTO choice_orders (id, name, status, opt_status) VALUES (1, 'Old', 'draft', '')", [])?
+        let form = write_get("/~matron/choice_orders/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/choice_orders/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&status=draft&opt_status=__matron_enum_empty_value__")
+        let opt: Option<str> = sql.scalar_opt("SELECT opt_status FROM choice_orders WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert html.contains("(empty string)")
+        assert res.status == 303u16
+        let kept: bool = match opt {
+            .Some(v) => v.len() == 0u64,
+            .None => false,
+        }
+        assert kept
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}

@@ -23,6 +23,38 @@ priv enum FkValueOutcome {
     DbFailed,
 }
 
+priv const FK_KEY_PREFIX: str = "__matron_key__:"
+
+priv fn fk_key_encode(text: str) -> str {
+    if text.len() == 0u64 {
+        return "${FK_KEY_PREFIX}empty"
+    }
+    if text.starts_with(FK_KEY_PREFIX) {
+        return "${FK_KEY_PREFIX}v:${text}"
+    }
+    text.clone()
+}
+
+priv fn fk_key_decode(raw: str) -> str {
+    let empty_key: str = "${FK_KEY_PREFIX}empty"
+    if raw == empty_key {
+        return ""
+    }
+    let escaped_prefix: str = "${FK_KEY_PREFIX}v:"
+    if raw.starts_with(escaped_prefix) {
+        return raw[escaped_prefix.len()..].clone()
+    }
+    raw.clone()
+}
+
+priv fn fk_key_label(raw: str) -> str {
+    if raw == "${FK_KEY_PREFIX}empty" {
+        "(empty string)"
+    } else {
+        fk_key_decode(raw)
+    }
+}
+
 priv fn fk_query_name(name: str) -> str {
     "${name}__matron_q"
 }
@@ -46,7 +78,7 @@ priv fn render_fk_unavailable(name: str, optional: bool, current_key: str) -> ht
         opts.push(SelectOption { key: "", label: "Select...", selected: current_key.len() == 0u64 })
     }
     if current_key.len() > 0u64 {
-        opts.push(SelectOption { key: current_key.clone(), label: current_key.clone(), selected: true })
+        opts.push(SelectOption { key: current_key.clone(), label: fk_key_label(current_key.clone()), selected: true })
     }
     let select_html: html.Html = render_select(name, opts)
     html"$select_html<p class=\"matron-muted\">Related choices are unavailable.</p>"
@@ -60,7 +92,7 @@ priv fn fk_lookup_label(
 ) -> TargetLookupOutcome needs { Policy, sql.Db } {
     match current_value {
         .Some(v) => relation_target_lookup_value(who, spec, v.clone()),
-        .None => relation_target_lookup_text(who, spec, current_key),
+        .None => relation_target_lookup_text(who, spec, fk_key_decode(current_key)),
     }
 }
 
@@ -115,7 +147,8 @@ priv fn render_fk_control(
     let matched: bool = false
     for i in 0u64..rows.len() {
         let key_text: Option<str> = db_value_text(rows[i].vals[0].clone())
-        if key_text is .Some(key) {
+        if key_text is .Some(raw_key) {
+            let key: str = fk_key_encode(raw_key)
             let label: str = fk_label_text(rows[i].vals[1].clone())
             let selected: bool = key == current_key
             if selected {
@@ -127,7 +160,7 @@ priv fn render_fk_control(
     if current_key.len() > 0u64 && !matched {
         let label: str = match fk_lookup_label(who, spec, current_key.clone(), current_value) {
             .Found(row) => fk_label_text(row.vals[1].clone()),
-            .NotFound => current_key.clone(),
+            .NotFound => fk_key_label(current_key.clone()),
             .Denied => return .Html(render_fk_unavailable(name, spec.optional, current_key)),
             .PolicyFailed => return .PolicyFailed,
             .DbFailed => return .DbFailed,
@@ -185,7 +218,7 @@ priv fn validate_fk_value(
             },
         }
     }
-    match relation_target_lookup_text(who, spec, raw.clone()) {
+    match relation_target_lookup_text(who, spec, fk_key_decode(raw.clone())) {
         .Found(row) => match row.vals[0].clone() {
             DbValue.Null => .Invalid,
             key => .Value(key),

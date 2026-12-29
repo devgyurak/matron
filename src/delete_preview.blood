@@ -144,16 +144,8 @@ priv fn render_delete_page(
         let deleted_groups: Vec<GroupRows> = group_impact_rows(deleted_rows)
         let update_groups: Vec<GroupRows> = group_impact_rows(update_rows)
         let blocking_groups: Vec<GroupRows> = group_impact_rows(blocking_rows)
-        let g1: html.Html = if eval.policy_denied {
-            html"<section><h2>Rows that will be deleted</h2><p class=\"matron-muted\">There is related data you cannot view.</p></section>"
-        } else {
-            render_impact_group("Rows that will be deleted", deleted_groups, models.clone(), eval.clone(), 1u64)
-        }
-        let g2: html.Html = if eval.policy_denied {
-            html"<section><h2>Rows whose values will change</h2><p class=\"matron-muted\">There is related data you cannot view.</p></section>"
-        } else {
-            render_impact_group("Rows whose values will change", update_groups, models.clone(), eval.clone(), 2u64)
-        }
+        let g1: html.Html = render_impact_group("Rows that will be deleted", deleted_groups, models.clone(), eval.clone(), 1u64)
+        let g2: html.Html = render_impact_group("Rows whose values will change", update_groups, models.clone(), eval.clone(), 2u64)
         let g3: html.Html = render_impact_group("Rows that block deletion", blocking_groups, models, eval.clone(), 3u64)
         html"$g1$g2$g3"
     }

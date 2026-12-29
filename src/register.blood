@@ -113,8 +113,8 @@ priv fn choice_field_error(f: FormField) -> Option<str> {
                 return .Some("choices for column `${f.name}` must not be empty")
             }
             for i in 0u64..spec.items.len() {
-                if spec.items[i].key.len() == 0u64 {
-                    return .Some("choices for column `${f.name}` must not use an empty value")
+                if spec.items[i].key.len() == 0u64 || spec.items[i].key == ENUM_EMPTY_VALUE_KEY {
+                    return .Some("choices for column `${f.name}` must not use an empty or reserved value")
                 }
                 for j in 0u64..i {
                     if spec.items[j].key == spec.items[i].key {

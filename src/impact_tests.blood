@@ -538,3 +538,82 @@ test "given more affected rows than the limit, when delete is requested, then th
         assert cascade_count == 100i64
     }
 }
+
+test "given a collated parent key, when preview renders, then the child SQLite cascades is included" {
+    // Given
+    provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE rel_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL, code TEXT COLLATE NOCASE UNIQUE NOT NULL)")?
+        sql.exec_script("CREATE TABLE rel_collated_child (id BIGINT PRIMARY KEY, parent_code TEXT REFERENCES rel_parents(code) ON DELETE CASCADE)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO rel_parents (id, name, code) VALUES (1, 'Parent', 'Code')")?
+        sql.exec_script("INSERT INTO rel_collated_child (id, parent_code) VALUES (10, 'code')")?
+        // When
+        let preview = write_get("/~matron/rel_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/rel_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM rel_collated_child", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("rel_collated_child")
+        assert res.status == 303u16
+        assert count == 0i64
+    }
+}
+
+test "given an empty no-key child table, when preview renders, then the parent can still be deleted" {
+    // Given
+    provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE rel_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL)")?
+        sql.exec_script("CREATE TABLE rel_nokey_child (parent_id BIGINT REFERENCES rel_parents(id) ON DELETE CASCADE)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO rel_parents (id, name, code) VALUES (1, 'Parent', 'Code')")?
+        // When
+        let preview = write_get("/~matron/rel_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/rel_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM rel_parents", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("type=\"submit\">Delete</button>")
+        assert res.status == 303u16
+        assert count == 0i64
+    }
+}
+
+test "given an application table whose name starts with sqlite and a letter, when preview renders, then it is included" {
+    // Given
+    provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE rel_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL)")?
+        sql.exec_script("CREATE TABLE sqliteitems (id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES rel_parents(id) ON DELETE CASCADE)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO rel_parents (id, name, code) VALUES (1, 'Parent', 'Code')")?
+        sql.exec_script("INSERT INTO sqliteitems (id, parent_id) VALUES (10, 1)")?
+        // When
+        let preview = write_get("/~matron/rel_parents/delete?id=1")
+        // Then
+        assert preview.status == 200u16
+        assert write_body(preview).contains("sqliteitems")
+    }
+}
+
+test "given overlapping cascades over the row limit, when preview renders, then delete is refused" {
+    // Given
+    provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE rel_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL)")?
+        sql.exec_script("CREATE TABLE rel_overlap (id BIGINT PRIMARY KEY, long_id BIGINT REFERENCES rel_parents(id) ON DELETE CASCADE, short_id BIGINT REFERENCES rel_parents(id) ON DELETE CASCADE)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO rel_parents (id, name, code) VALUES (1, 'Parent', 'Code')")?
+        sql.exec_script("INSERT INTO rel_overlap (id, long_id, short_id) VALUES (1, 1, 1), (2, 1, 1), (3, 1, 1), (4, 1, 1), (5, 1, 1), (6, 1, 1), (7, 1, 1), (8, 1, 1), (9, 1, 1), (10, 1, 1), (11, 1, 1), (12, 1, 1), (13, 1, 1), (14, 1, 1), (15, 1, 1), (16, 1, 1), (17, 1, 1), (18, 1, 1), (19, 1, 1), (20, 1, 1), (21, 1, 1), (22, 1, 1), (23, 1, 1), (24, 1, 1), (25, 1, 1), (26, 1, 1), (27, 1, 1), (28, 1, 1), (29, 1, 1), (30, 1, 1), (31, 1, 1), (32, 1, 1), (33, 1, 1), (34, 1, 1), (35, 1, 1), (36, 1, 1), (37, 1, 1), (38, 1, 1), (39, 1, 1), (40, 1, 1), (41, 1, 1), (42, 1, 1), (43, 1, 1), (44, 1, 1), (45, 1, 1), (46, 1, 1), (47, 1, 1), (48, 1, 1), (49, 1, 1), (50, 1, 1), (51, 1, 1), (52, 1, 1), (53, 1, 1), (54, 1, 1), (55, 1, 1), (56, 1, 1), (57, 1, 1), (58, 1, 1), (59, 1, 1), (60, 1, 1), (61, 1, 1), (62, 1, 1), (63, 1, 1), (64, 1, 1), (65, 1, 1), (66, 1, 1), (67, 1, 1), (68, 1, 1), (69, 1, 1), (70, 1, 1), (71, 1, 1), (72, 1, 1), (73, 1, 1), (74, 1, 1), (75, 1, 1), (76, 1, 1), (77, 1, 1), (78, 1, 1), (79, 1, 1), (80, 1, 1), (81, 1, 1), (82, 1, 1), (83, 1, 1), (84, 1, 1), (85, 1, 1), (86, 1, 1), (87, 1, 1), (88, 1, 1), (89, 1, 1), (90, 1, 1), (91, 1, NULL), (92, 1, NULL), (93, 1, NULL), (94, 1, NULL), (95, 1, NULL), (96, 1, NULL), (97, 1, NULL), (98, 1, NULL), (99, 1, NULL), (100, 1, NULL), (101, 1, NULL)")?
+        // When
+        let preview = write_get("/~matron/rel_parents/delete?id=1")
+        let html = write_body(preview)
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("Too many rows would be affected")
+        assert !html.contains("type=\"submit\">Delete</button>")
+    }
+}

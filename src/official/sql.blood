@@ -1182,7 +1182,7 @@ priv fn sql_tx_catalog_tables(tx: sql.Tx) -> Result<Vec<str>, DbFailure> needs {
         return .Ok(out)
     }
     let b = sql.begin(4u64, 160u64)
-    b.lit("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+    b.lit("SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) != 'sqlite_' ORDER BY name")
     let rows = match tx_run_rows(tx, b.finish()) {
         .Ok(rows) => rows,
         .Err(_) => return .Err(DbFailure {}),
@@ -1248,6 +1248,76 @@ priv fn sql_tx_pg_columns(tx: sql.Tx) -> Result<Vec<DbRow>, DbFailure> needs { s
 priv fn sql_tx_pg_pks(tx: sql.Tx) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
     let b = sql.begin(4u64, 500u64)
     b.lit("SELECT c.relname, a.attname FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON true JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum WHERE con.contype = 'p' AND n.nspname = current_schema() ORDER BY c.relname, k.ord")
+    match tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => .Ok(rows),
+        .Err(_) => .Err(DbFailure {}),
+    }
+}
+
+/// Select child rows matching a foreign-key join to one parent row in a transaction. Using a join
+/// keeps the database's own collation and affinity semantics for the parent key.
+priv fn sql_tx_select_fk_children(
+    tx: sql.Tx,
+    child_table: str,
+    child_cols: [str],
+    parent_table: str,
+    parent_cols: [str],
+    child_key_cols: [str],
+    parent_key_cols: [str],
+    parent_key_vals: Vec<DbValue>,
+    order_cols: [str],
+    limit: u64,
+) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
+    if child_cols.len() == 0u64 || child_key_cols.len() == 0u64 || child_key_cols.len() != parent_cols.len()
+        || parent_key_cols.len() == 0u64 || parent_key_cols.len() != parent_key_vals.len() {
+        return .Err(DbFailure {})
+    }
+    let b = sql.begin(10u64 + child_cols.len() * 2u64 + parent_cols.len() * 8u64 + parent_key_cols.len() * 5u64, 384u64)
+    b.lit("SELECT ")
+    for i in 0u64..child_cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.lit("matron_c.")
+        b.push_ident(child_cols[i])
+    }
+    b.lit(" FROM ")
+    b.push_ident(child_table)
+    b.lit(" AS matron_c JOIN ")
+    b.push_ident(parent_table)
+    b.lit(" AS matron_p ON ")
+    for i in 0u64..child_key_cols.len() {
+        if i > 0u64 {
+            b.lit(" AND ")
+        }
+        b.lit("matron_p.")
+        b.push_ident(parent_cols[i])
+        b.lit(" = matron_c.")
+        b.push_ident(child_key_cols[i])
+    }
+    b.lit(" WHERE ")
+    for i in 0u64..parent_key_cols.len() {
+        if i > 0u64 {
+            b.lit(" AND ")
+        }
+        b.lit("matron_p.")
+        b.push_ident(parent_key_cols[i])
+        b.lit(" = ")
+        b.push_val(sql_param_of(parent_key_vals[i].clone()))
+    }
+    if order_cols.len() > 0u64 {
+        b.lit(" ORDER BY ")
+        for i in 0u64..order_cols.len() {
+            if i > 0u64 {
+                b.lit(", ")
+            }
+            b.lit("matron_c.")
+            b.push_ident(order_cols[i])
+            b.lit(" ASC")
+        }
+    }
+    b.lit(" LIMIT ")
+    b.push_val(sql.Val.Int(limit.to_i64()))
     match tx_run_rows(tx, b.finish()) {
         .Ok(rows) => .Ok(rows),
         .Err(_) => .Err(DbFailure {}),

@@ -86,7 +86,10 @@ priv fn render_form_controls(
                 let current_key: str = if use_initial {
                     match initial_values[i].clone() {
                         DbValue.Null => "",
-                        other => db_value_text(other.clone()) ?? "",
+                        other => match db_value_text(other.clone()) {
+                            .Some(text) => fk_key_encode(text),
+                            .None => "",
+                        },
                     }
                 } else {
                     let (present, raw) = raw_field(raw_pairs, f.name.clone())

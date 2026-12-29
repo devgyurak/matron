@@ -267,3 +267,61 @@ test "given many target rows, when search excludes the current value, then the c
         assert searched_body.contains("New Title")
     }
 }
+
+@derive(sql.Table)
+@sql.Table(name: "review_text_customers")
+priv struct ReviewTextCustomer {
+    priv id: str,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "review_text_orders")
+priv struct ReviewTextOrder {
+    priv id: i64,
+    priv title: str,
+    priv customer_id: Option<str>,
+}
+
+priv layer ReviewTextSite: Site {
+    fn models() -> Vec<Model> {
+        let c = ReviewTextCustomer.c()
+        let o = ReviewTextOrder.c()
+        [matron.model<ReviewTextOrder>(.{
+            list: [matron.col(o.id), matron.col(o.title)],
+            form: [
+                matron.input(o.id),
+                matron.input(o.title),
+                matron.optional_foreign_key(o.customer_id, c.id, c.name),
+            ],
+        })]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+test "given a stored empty text foreign key, when another field is saved, then the relation is preserved" {
+    // Given
+    provide { ReviewTextSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE review_text_customers (id TEXT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE review_text_orders (id BIGINT PRIMARY KEY, title TEXT NOT NULL, customer_id TEXT REFERENCES review_text_customers(id))")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO review_text_customers (id, name) VALUES ('', 'Empty ID')")?
+        sql.exec_script("INSERT INTO review_text_orders (id, title, customer_id) VALUES (1, 'Before', '')")?
+        let edit = write_get("/~matron/review_text_orders/edit?id=1")
+        let html = write_body(edit)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let saved = write_post_form("/~matron/review_text_orders/edit?id=1", "csrf_token=${csrf}&version=${version}&title=After&customer_id=__matron_key__:empty")
+        let kept: i64 = sql.scalar("SELECT COUNT(*) FROM review_text_orders WHERE title = 'After' AND customer_id = ''", [])?
+        let logs = write_logs()?
+        // Then
+        assert edit.status == 200u16
+        assert html.contains("Empty ID")
+        assert saved.status == 303u16
+        assert kept == 1i64
+        assert logs.len() == 1u64
+        assert logs[0].columns == "title"
+    }
+}

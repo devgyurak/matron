@@ -832,9 +832,8 @@ priv fn compute_impact(
             if fk.parent_table != parent_row.table {
                 continue
             }
-            let filters: Vec<(str, DbValue)> = match fk_filters_for_parent(fk, parent_row) {
-                .Some(f) => f,
-                .None => continue,
+            if fk_filters_for_parent(fk, parent_row) is .None {
+                continue
             }
             let child_meta: CatalogTable = match catalog_table_clone(cat, fk.child_table.clone()) {
                 .Some(t) => t,
@@ -843,24 +842,29 @@ priv fn compute_impact(
                     break
                 },
             }
-            if child_meta.pk.len() == 0u64 || child_meta.columns.len() == 0u64 {
+            if child_meta.columns.len() == 0u64 {
                 unresolved = true
                 break
             }
             let child_cols: Vec<str> = catalog_column_names(child_meta.clone())
             let child_pk: Vec<str> = child_meta.pk.clone()
-            let total: u64 = impact_total(deleted.clone(), updated.clone(), blocking.clone())
-            let remaining: u64 = if total >= DELETE_IMPACT_LIMIT {
-                1u64
-            } else {
-                DELETE_IMPACT_LIMIT - total + 1u64
-            }
-            let rows: Vec<DbRow> = match sql_tx_select_where(tx, fk.child_table.clone(), child_cols, filters, child_pk, remaining) {
+            let rows: Vec<DbRow> = match sql_tx_select_fk_children(
+                tx,
+                fk.child_table.clone(),
+                child_cols,
+                parent_row.table,
+                fk.parent_cols.clone(),
+                fk.child_cols.clone(),
+                parent_row.pk_cols,
+                parent_row.pk_vals,
+                child_pk,
+                DELETE_IMPACT_LIMIT + 1u64,
+            ) {
                 .Ok(r) => r,
                 .Err(_) => return .DbFailed,
             }
-            if total >= DELETE_IMPACT_LIMIT && rows.len() > 0u64 {
-                limit_exceeded = true
+            if rows.len() > 0u64 && child_meta.pk.len() == 0u64 {
+                unresolved = true
                 break
             }
             for ri in 0u64..rows.len() {
@@ -971,9 +975,8 @@ priv fn compute_impact(
                 if !intersects {
                     continue
                 }
-                let filters: Vec<(str, DbValue)> = match fk_filters_for_parent(fk, update_row.row) {
-                    .Some(f) => f,
-                    .None => continue,
+                if fk_filters_for_parent(fk, update_row.row) is .None {
+                    continue
                 }
                 let child_meta: CatalogTable = match catalog_table_clone(cat, fk.child_table.clone()) {
                     .Some(t) => t,
@@ -991,7 +994,18 @@ priv fn compute_impact(
                 } else {
                     [child_meta.columns[0].name.clone()]
                 }
-                let ref_rows: Vec<DbRow> = match sql_tx_select_where(tx, fk.child_table.clone(), cols, filters, [], 1u64) {
+                let ref_rows: Vec<DbRow> = match sql_tx_select_fk_children(
+                    tx,
+                    fk.child_table.clone(),
+                    cols,
+                    update_row.row.table,
+                    fk.parent_cols.clone(),
+                    fk.child_cols.clone(),
+                    update_row.row.pk_cols,
+                    update_row.row.pk_vals,
+                    [],
+                    1u64,
+                ) {
                     .Ok(r) => r,
                     .Err(_) => return .DbFailed,
                 }

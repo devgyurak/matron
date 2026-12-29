@@ -272,25 +272,3 @@ priv fn write_update_record(
         draft,
     )
 }
-
-priv fn write_delete_record(
-    m: Model,
-    who: Principal,
-    pk_val: DbValue,
-    version_token: str,
-    now_ns: i64,
-    scope_key: str,
-) -> Result<WriteResult, WriteFailure> needs { sql.Db } {
-    let .Some(pk_name) = m.meta.pk else { return .Err(WriteFailure.Database) }
-    let all_cols = model_columns_csv(m)
-    let draft: ChangeLogDraft = change_draft(who, "delete", m.meta.table, now_ns)
-    sql_write_delete(
-        m.meta.table,
-        all_cols.view_of(),
-        pk_name,
-        pk_val,
-        scope_key,
-        version_token,
-        draft,
-    )
-}

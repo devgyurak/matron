@@ -169,7 +169,8 @@ value. The column and the choice values share the same Rust-like generic type `T
 column is an `unknown_field` compile error and a wrong value type is `type_mismatch`. An app custom
 enum works when it implements `sql.ToVal` and `sql.FromVal`, as it must for `sql.Table`. Choice
 keys are the `ToVal` scalar encoded as text; duplicate or empty keys and empty choice lists refuse
-startup naming the column. A submitted value not in the list is `400`; a value already stored
+startup naming the column. Empty-string stored values use an internal option key so they stay
+distinct from `NULL`. A submitted value not in the list is `400`; a value already stored
 outside the list is rendered as an extra selected option and preserved exactly when another field
 changes. The empty option of an optional select stores `NULL`. Form columns ending in
 `__matron_empty` are reserved; foreign-key protocol names ending in `__matron_q` and
@@ -196,8 +197,9 @@ database stays unchanged.
 A target with at most `FK_DIRECT_LIMIT` (50) rows renders a direct select. More rows render a
 search input and submit button inside the same form; submitting it re-renders the form with the
 raw entered values, the search term and up to `FK_SEARCH_LIMIT` (50) matches, without writing.
-The current value stays selected even when it is outside the search results, and target labels are
-escaped through the official `html` package (`html.Buffer`, because interpolating an `Html`
+The current value stays selected even when it is outside the search results, including an empty
+text key (encoded with an escaped internal key so it cannot collide with `NULL`), and target labels
+are escaped through the official `html` package (`html.Buffer`, because interpolating an `Html`
 fragment inside `<select>` is refused). All related-row reads for both choices and delete impact
 live in `src/relations.blood` so phase 4 row scope has one place to add its condition.
 
@@ -212,10 +214,14 @@ SQLite 3.50 (through the pinned driver) and PostgreSQL 17 that both catalog shap
 `SELECT ... FROM pragma_foreign_key_list(...)` fails, so PRAGMA queries are used.
 
 Impact is computed as a closure from the deleted row over every foreign key where the current
-table is the parent: `CASCADE` adds child rows to the delete set recursively, `SET NULL`/`SET
+table is the parent. Child rows are matched with a join from the child FK columns to the parent key
+columns restricted by the parent row's primary key, so each database's own collation and affinity
+rules decide which rows are related. The impact closure proceeds: `CASCADE` adds child rows to the delete set recursively, `SET NULL`/`SET
 DEFAULT` add rows to the update set, and `NO ACTION`/`RESTRICT` add blocking rows. Composite keys,
 multi-hop chains, cycles, self-references, non-primary unique targets and multiple foreign keys to
-the same table are followed; rows already scheduled for delete are not updated or blocked twice.
+the same table are followed; rows already scheduled for delete are not updated or blocked twice. Each per-FK read takes
+`DELETE_IMPACT_LIMIT + 1` rows, so overlapping foreign keys cannot hide enough new rows to pass
+the limit. A table without a primary key blocks only if the FK actually matches rows.
 Any catalog entry that cannot be interpreted (missing table or column, unknown action or match
 kind, an affected row in a table without a primary key) or an `ON UPDATE` action that would react
 to a `SET NULL`/`SET DEFAULT` column change blocks the delete instead of being ignored. A `SET
