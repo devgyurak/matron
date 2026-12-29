@@ -242,6 +242,14 @@ priv fn model_page_size(m: Model) -> u64 {
     }
 }
 
+priv fn model_table_names(models: Vec<Model>) -> Vec<str> {
+    let names: Vec<str> = Vec.with_capacity<str>(models.len())
+    for i in 0u64..models.len() {
+        names.push(models[i].meta.table.clone())
+    }
+    names
+}
+
 priv fn model_columns_csv(m: Model) -> Vec<str> {
     let names: Vec<str> = Vec.with_capacity<str>(m.meta.columns.len())
     for i in 0u64..m.meta.columns.len() {

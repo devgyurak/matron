@@ -270,6 +270,7 @@ test "given a cascaded table whose Delete policy is denied, when preview and del
         let cascade_count: i64 = sql.scalar("SELECT COUNT(*) FROM rel_cascade WHERE parent_id = 1", [])?
         // Then
         assert preview.status == 200u16
+        assert html.contains("There is related data you cannot view.")
         assert !html.contains("rel_cascade")
         assert !html.contains("secret cascade note")
         assert !html.contains("type=\"submit\">Delete</button>")
@@ -806,6 +807,111 @@ test "given a hundred blocking rows, when preview renders, then it shows the blo
         assert html.contains("Rows that block deletion")
         assert html.contains("rel_many_block")
         assert !html.contains("Too many rows would be affected")
+        assert !html.contains("type=\"submit\">Delete</button>")
+    }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "rel_upper_parents")
+priv struct RelUpperParent {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "rel_upper_children")
+priv struct RelUpperChild {
+    priv id: i64,
+    priv parent_id: i64,
+}
+
+priv layer RelUpperSite: Site {
+    fn models() -> Vec<Model> {
+        let p = RelUpperParent.c()
+        let c = RelUpperChild.c()
+        [
+            matron.model<RelUpperParent>(.{
+                list: [matron.col(p.id), matron.col(p.name)],
+                form: [matron.input(p.id), matron.input(p.name)],
+            }),
+            matron.model<RelUpperChild>(.{
+                list: [matron.col(c.id), matron.col(c.parent_id)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer RelUpperPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, table: str) -> bool {
+        table == "rel_upper_parents" || table == "rel_upper_children"
+    }
+}
+
+test "given SQLite table names with different case, when delete runs, then registered names drive policy logs and revisions" {
+    // Given
+    provide { RelUpperSite, WriteIdentity, RelUpperPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE REL_UPPER_PARENTS (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE REL_UPPER_CHILDREN (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES REL_UPPER_PARENTS(id) ON DELETE CASCADE)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO REL_UPPER_PARENTS (id, name) VALUES (1, 'One')")?
+        sql.exec_script("INSERT INTO REL_UPPER_CHILDREN (id, parent_id) VALUES (10, 1)")?
+        // When
+        let preview = write_get("/~matron/rel_upper_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/rel_upper_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let log_names: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log WHERE table_name IN ('rel_upper_parents', 'rel_upper_children')", [])?
+        let upper_logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log WHERE table_name IN ('REL_UPPER_PARENTS', 'REL_UPPER_CHILDREN')", [])?
+        let rev_names: i64 = sql.scalar("SELECT COUNT(*) FROM matron_row_versions WHERE table_name = 'rel_upper_parents' AND row_key = '1'", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("rel_upper_children")
+        assert res.status == 303u16
+        assert log_names == 2i64
+        assert upper_logs == 0i64
+        assert rev_names == 1i64
+    }
+}
+
+test "given a set default NULL on a non-nullable column, when delete is requested, then it is blocked" {
+    // Given
+    provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE rel_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL)")?
+        sql.exec_script("CREATE TABLE rel_def_null (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL DEFAULT NULL REFERENCES rel_parents(id) ON DELETE SET DEFAULT)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO rel_parents (id, name, code) VALUES (1, 'One', 'P1')")?
+        sql.exec_script("INSERT INTO rel_def_null (id, parent_id) VALUES (10, 1)")?
+        // When
+        let preview = write_get("/~matron/rel_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/rel_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent_count: i64 = sql.scalar("SELECT COUNT(*) FROM rel_parents WHERE id = 1", [])?
+        // Then
+        assert preview.status == 200u16
+        assert !html.contains("type=\"submit\">Delete</button>")
+        assert res.status == 409u16
+        assert parent_count == 1i64
+    }
+}
+
+test "given a set default on a child primary-key column, when delete is requested, then it is blocked" {
+    // Given
+    provide { RelSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE rel_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL)")?
+        sql.exec_script("CREATE TABLE rel_def_pk (parent_id BIGINT NOT NULL DEFAULT 2 REFERENCES rel_parents(id) ON DELETE SET DEFAULT, n BIGINT NOT NULL, PRIMARY KEY (parent_id, n))")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO rel_parents (id, name, code) VALUES (1, 'One', 'P1'), (2, 'Two', 'P2')")?
+        sql.exec_script("INSERT INTO rel_def_pk (parent_id, n) VALUES (1, 5)")?
+        // When
+        let preview = write_get("/~matron/rel_parents/delete?id=1")
+        let html = write_body(preview)
+        // Then
+        assert preview.status == 200u16
         assert !html.contains("type=\"submit\">Delete</button>")
     }
 }

@@ -215,8 +215,10 @@ keys with `unnest(conkey, confkey) WITH ORDINALITY`, `confdeltype`/`confupdtype`
 names. Constraints whose child or parent is outside the current schema are recorded as unresolved
 facts: a child outside the schema referencing a current parent blocks that parent's delete, while a
 current child referencing an external parent does not silently attach to a same-named local table.
-SQLite FK names are matched case-insensitively against the catalog. Catalog identifiers are quoted
-as identifiers; request text is never used as a table name. The design check confirmed on SQLite
+SQLite FK names and model table names are matched case-insensitively, and each catalog table is
+mapped to its registered model name for policy, logs, revisions and preview rendering. Catalog
+identifiers are quoted as identifiers; request text is never used as a table name. Constraints
+inherited by partitions (`conparentid <> 0`) are skipped so a partition row is not counted twice. The design check confirmed on SQLite
 3.50 (through the pinned driver) and PostgreSQL 17 that both catalog shapes work; on SQLite
 `SELECT ... FROM pragma_foreign_key_list(...)` fails, so PRAGMA queries are used.
 
@@ -238,16 +240,23 @@ Any catalog entry that cannot be interpreted (missing table or column, unknown a
 kind, an affected row in a table without a primary key) or an `ON UPDATE` action that would react
 to a `SET NULL`/`SET DEFAULT` column change blocks the delete instead of being ignored. A `SET
 NULL` on a non-nullable column, a `SET DEFAULT` on a non-nullable column without a default, or a
-`SET DEFAULT` whose evaluated default tuple points at no remaining parent row are blocking rows.
-`SET NULL`/`SET DEFAULT` column lists restrict the changed columns to the listed columns. At most
+`SET DEFAULT` whose evaluated default tuple violates a non-nullable column, fails `MATCH FULL`, or
+points at no remaining parent row are blocking rows; changing a child primary-key column is also
+blocking. `SET NULL`/`SET DEFAULT` column lists restrict the changed columns to the listed columns,
+and a column-list `SET DEFAULT` tuple keeps the current value of unlisted columns. Foreign-key
+target keys of type `f32` are formatted with `f32` text so the form key matches the `f32` parser. At most
 `DELETE_IMPACT_LIMIT` (100) deleted and updated rows may be affected, counting the target row;
-blocking rows do not count toward this limit and are still shown as blockers. More than the limit
-is refused with a reason and no partial preview or deletion. Each table group shows at most
+blocking rows do not count toward this limit and are still shown as blockers, up to a separate cap
+of 100 collected blockers with a note when more may exist. More than the affected-row limit is
+refused with a reason and no partial preview or deletion. Each table group shows at most
 `DELETE_PREVIEW_ROWS` (20) rows, with a note when more exist.
 
 Before any related table rows are read, `Policy` is asked for the action that table needs
 (`Delete` for cascades, `Update` for value changes, `Read` for blockers and display); a denied or
-failing gate stops that read and fails closed. The preview separates rows that will be deleted,
+failing gate stops that read and fails closed. A denied action blocks deletion even if no matching
+rows exist, and the preview shows "There is related data you cannot view." instead of "None.".
+Delete execution runs the same policy preflight for every reachable related table before taking
+locks, then locks only tables whose action would modify them (plus the target table). The preview separates rows that will be deleted,
 rows whose values will change and rows that block deletion. A registered model's rows are shown through its list columns when `Policy.Read` allows
 the table; an unregistered table shows only its name and row count; a table without `Read` shows
 only "There is related data you cannot view." and never its name or values. For every cascaded

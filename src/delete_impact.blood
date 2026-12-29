@@ -257,10 +257,106 @@ priv fn delete_token_for_impact(
     delete_token_fallback(tx, csrf_key, m, pk_val, impact.fingerprint.clone())
 }
 
+priv struct PreflightGate {
+    priv table: str,
+    priv need_delete: bool,
+    priv need_update: bool,
+    priv need_read: bool,
+}
+
+priv fn preflight_find(list: Vec<PreflightGate>, table: str) -> Option<u64> {
+    for i in 0u64..list.len() {
+        if list[i].table == table {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Ask Policy for every action a reachable related table could need before taking locks.
+/// Returns 0 allowed, 1 denied, 2 policy failed.
+priv fn impact_preflight_policy(who: Principal, cat: Catalog, root_table: str) -> u64 needs { Policy } {
+    let tables: Vec<str> = [root_table.clone()]
+    let changed: bool = true
+    while changed {
+        changed = false
+        for fi in 0u64..cat.fks.len() {
+            let fk: ForeignKey = cat.fks[fi].clone()
+            if tables.contains(fk.parent_table.clone()) && !tables.contains(fk.child_table.clone()) {
+                tables.push(fk.child_table.clone())
+                changed = true
+            }
+        }
+    }
+    let gates: Vec<PreflightGate> = []
+    for ti in 0u64..tables.len() {
+        gates.push(PreflightGate { table: tables[ti].clone(), need_delete: false, need_update: false, need_read: false })
+    }
+    for fi in 0u64..cat.fks.len() {
+        let fk: ForeignKey = cat.fks[fi].clone()
+        if !tables.contains(fk.parent_table.clone()) {
+            continue
+        }
+        match preflight_find(gates, fk.child_table.clone()) {
+            .Some(gi) => match fk.on_delete {
+                .Cascade => gates[gi].need_delete = true,
+                .SetNull | .SetDefault => gates[gi].need_update = true,
+                .NoAction | .Restrict => gates[gi].need_read = true,
+            },
+            .None => {},
+        }
+    }
+    for gi in 0u64..gates.len() {
+        let g: PreflightGate = gates[gi].clone()
+        if g.need_delete {
+            match gate_policy(who, Action.Delete, g.table.clone()) {
+                GateDecision.Allowed => {},
+                GateDecision.Denied => return 1u64,
+                GateDecision.Failed => return 2u64,
+            }
+        }
+        if g.need_update {
+            match gate_policy(who, Action.Update, g.table.clone()) {
+                GateDecision.Allowed => {},
+                GateDecision.Denied => return 1u64,
+                GateDecision.Failed => return 2u64,
+            }
+        }
+        if g.need_read {
+            match gate_policy(who, Action.Read, g.table.clone()) {
+                GateDecision.Allowed => {},
+                GateDecision.Denied => return 1u64,
+                GateDecision.Failed => return 2u64,
+            }
+        }
+    }
+    0u64
+}
+
+/// Tables lock for a delete: root and tables reachable through cascade or value-changing edges.
+priv fn impact_lock_modify_tables(cat: Catalog, root_table: str) -> Vec<str> {
+    let names: Vec<str> = [root_table.clone()]
+    let changed: bool = true
+    while changed {
+        changed = false
+        for fi in 0u64..cat.fks.len() {
+            let fk: ForeignKey = cat.fks[fi].clone()
+            let modifies: bool = fk.on_delete is .Cascade || fk.on_delete is .SetNull || fk.on_delete is .SetDefault
+            if modifies && names.contains(fk.parent_table.clone()) && !names.contains(fk.child_table.clone()) {
+                names.push(fk.child_table.clone())
+                changed = true
+            }
+        }
+    }
+    names.sort()
+    names
+}
+
 /// Compute the delete preview inside one read-only transaction and sign its version token.
 priv fn load_delete_impact(
     who: Principal,
     m: Model,
+    registered_names: Vec<str>,
     move pk_val: DbValue,
     csrf_key: str,
 ) -> PreviewLoadOutcome needs { Policy, sql.Db } {
@@ -268,8 +364,9 @@ priv fn load_delete_impact(
     let m_c: Model = m.clone()
     let pk_c: DbValue = pk_val
     let key_c: str = csrf_key.clone()
+    let names_c: Vec<str> = registered_names.clone()
     let result: Result<PreviewLoadOutcome, DbFailure> = sql_tx_read(|mut tx: sql.Tx| -> PreviewLoadOutcome {
-        let cat: Catalog = match catalog_load(tx) {
+        let cat: Catalog = match catalog_load(tx, names_c.clone()) {
             .Ok(c) => c,
             .Err(_) => return .DbFailed,
         }
@@ -280,7 +377,7 @@ priv fn load_delete_impact(
         let impact_outcome: ImpactOutcome = compute_impact(tx, who_c.clone(), cat, m_c.meta.table.clone(), pk_name, pk_c.clone())
         match impact_outcome {
             .Ok(impact) => {
-                let token: str = match delete_token_for_impact(tx, key_c.clone(), m_c.clone(), impact.clone(), pk_c.clone()) {
+                let token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), impact.clone(), pk_c.clone()) {
                     .Ok(t) => t,
                     .Err(_) => return .DbFailed,
                 }
@@ -324,6 +421,7 @@ priv fn delete_impact_run(
     tx: sql.Tx,
     who: Principal,
     m: Model,
+    registered_names: Vec<str>,
     move pk_val: DbValue,
     submitted_version: str,
     csrf_key: str,
@@ -335,14 +433,20 @@ priv fn delete_impact_run(
     let version_c: str = submitted_version.clone()
     let key_c: str = csrf_key.clone()
     let result: Result<DeleteExecOutcome, DbFailure> = {
-        let cat: Catalog = match catalog_load(tx) {
+        let cat: Catalog = match catalog_load(tx, registered_names.clone()) {
             .Ok(c) => c,
             .Err(_) => return .Err(DbFailure {}),
         }
-        let lock_tables: Vec<str> = impact_lock_tables(cat.clone(), m_c.meta.table.clone())
-        match sql_tx_lock_tables(tx, lock_tables.view_of()) {
-            .Ok(_) => {},
-            .Err(_) => return .Err(DbFailure {}),
+        let preflight: u64 = impact_preflight_policy(who_c.clone(), cat.clone(), m_c.meta.table.clone())
+        if preflight == 2u64 {
+            return .Ok(DeleteExecOutcome.PolicyFailed)
+        }
+        if preflight == 0u64 {
+            let lock_tables: Vec<str> = impact_lock_modify_tables(cat.clone(), m_c.meta.table.clone())
+            match sql_tx_lock_tables(tx, lock_tables.view_of()) {
+                .Ok(_) => {},
+                .Err(_) => return .Err(DbFailure {}),
+            }
         }
         let pk_name: str = match m_c.meta.pk {
             .Some(pk) => pk,
@@ -358,7 +462,7 @@ priv fn delete_impact_run(
         if eval.policy_failed {
             return .Ok(DeleteExecOutcome.PolicyFailed)
         }
-        let fresh_token: str = match delete_token_from_impact(tx, key_c, m_c.clone(), impact.clone()) {
+        let fresh_token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), impact.clone(), pk_c.clone()) {
             .Ok(t) => t,
             .Err(_) => return .Err(DbFailure {}),
         }
@@ -468,10 +572,11 @@ priv fn delete_impact_run(
 priv fn execute_delete_impact(
     who: Principal,
     m: Model,
+    registered_names: Vec<str>,
     move pk_val: DbValue,
     submitted_version: str,
     csrf_key: str,
     now_ns: i64,
 ) -> DeleteExecOutcome needs { Policy, sql.Db } {
-    sql_delete_transaction(who, m, pk_val, submitted_version, csrf_key, now_ns)
+    sql_delete_transaction(who, m, registered_names, pk_val, submitted_version, csrf_key, now_ns)
 }

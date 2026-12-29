@@ -63,6 +63,17 @@ priv fn fk_search_name(name: str) -> str {
     "${name}__matron_search"
 }
 
+priv fn fk_key_text(kind: InputType, move v: DbValue) -> str {
+    if kind is .F32 {
+        match FromDb.from_db<f32>(v.clone()) {
+            .Some(x) => f32_text(x),
+            .None => db_value_text(v) ?? "",
+        }
+    } else {
+        db_value_text(v) ?? ""
+    }
+}
+
 priv fn fk_label_text(move v: DbValue) -> str {
     match db_value_text(v) {
         .Some(text) => text,
@@ -146,9 +157,9 @@ priv fn render_fk_control(
     }
     let matched: bool = false
     for i in 0u64..rows.len() {
-        let key_text: Option<str> = db_value_text(rows[i].vals[0].clone())
-        if key_text is .Some(raw_key) {
-            let key: str = fk_key_encode(raw_key)
+        let raw_opt: Option<str> = db_value_text(rows[i].vals[0].clone())
+        if raw_opt is .Some(_) {
+            let key: str = fk_key_encode(fk_key_text(spec.key_type, rows[i].vals[0].clone()))
             let label: str = fk_label_text(rows[i].vals[1].clone())
             let selected: bool = key == current_key
             if selected {

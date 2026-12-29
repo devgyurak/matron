@@ -210,35 +210,6 @@ priv fn sql_fk_target_lookup_value(
     }
 }
 
-/// Find one target row by the canonical text of its key.
-priv fn sql_fk_target_lookup_text(
-    table: str,
-    key_col: str,
-    label_col: str,
-    raw_key: str,
-) -> Result<Option<DbRow>, DbFailure> needs { sql.Db } {
-    let b = sql.begin(4u64, 120u64)
-    b.lit("SELECT ")
-    b.push_ident(key_col)
-    b.lit(", ")
-    b.push_ident(label_col)
-    b.lit(" FROM ")
-    b.push_ident(table)
-    b.lit(" WHERE CAST(")
-    b.push_ident(key_col)
-    b.lit(" AS TEXT) = ")
-    b.push_val(sql.Val.Text(raw_key.clone()))
-    b.lit(" LIMIT 2")
-    let rows = run_rows(b.finish())?
-    if rows.len() == 0u64 {
-        .Ok(.None)
-    } else if rows.len() > 1u64 {
-        .Err(DbFailure {})
-    } else {
-        .Ok(.Some(rows[0].clone()))
-    }
-}
-
 /// Fetch one page of rows with optional search across `search_cols`.
 priv fn sql_list_rows(
     table: str,
@@ -1227,7 +1198,7 @@ priv fn sql_tx_sqlite_fks(tx: sql.Tx, table: str) -> Result<Vec<DbRow>, DbFailur
 /// PostgreSQL foreign keys with ordered child/parent column pairs.
 priv fn sql_tx_pg_fks(tx: sql.Tx) -> Result<Vec<DbRow>, DbFailure> needs { sql.Db } {
     let b = sql.begin(8u64, 1200u64)
-    b.lit("SELECT child_rel.relname, parent_rel.relname, con.confdeltype::text, con.confupdtype::text, con.confmatchtype::text, ca.attname, pa.attname, con.conname, cns.nspname, pns.nspname, CASE WHEN con.confdelsetcols IS NULL OR u.child_attnum = ANY(con.confdelsetcols) THEN 1 ELSE 0 END FROM pg_constraint con JOIN pg_class child_rel ON child_rel.oid = con.conrelid JOIN pg_class parent_rel ON parent_rel.oid = con.confrelid JOIN pg_namespace cns ON cns.oid = child_rel.relnamespace JOIN pg_namespace pns ON pns.oid = parent_rel.relnamespace JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS u(child_attnum, parent_attnum, ord) ON true JOIN pg_attribute ca ON ca.attrelid = con.conrelid AND ca.attnum = u.child_attnum JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.parent_attnum WHERE con.contype = 'f' AND (cns.nspname = current_schema() OR pns.nspname = current_schema()) ORDER BY cns.nspname, child_rel.relname, con.conname, u.ord")
+    b.lit("SELECT child_rel.relname, parent_rel.relname, con.confdeltype::text, con.confupdtype::text, con.confmatchtype::text, ca.attname, pa.attname, con.conname, cns.nspname, pns.nspname, CASE WHEN con.confdelsetcols IS NULL OR u.child_attnum = ANY(con.confdelsetcols) THEN 1 ELSE 0 END FROM pg_constraint con JOIN pg_class child_rel ON child_rel.oid = con.conrelid JOIN pg_class parent_rel ON parent_rel.oid = con.confrelid JOIN pg_namespace cns ON cns.oid = child_rel.relnamespace JOIN pg_namespace pns ON pns.oid = parent_rel.relnamespace JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS u(child_attnum, parent_attnum, ord) ON true JOIN pg_attribute ca ON ca.attrelid = con.conrelid AND ca.attnum = u.child_attnum JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.parent_attnum WHERE con.contype = 'f' AND con.conparentid = 0 AND (cns.nspname = current_schema() OR pns.nspname = current_schema()) ORDER BY cns.nspname, child_rel.relname, con.conname, u.ord")
     match tx_run_rows(tx, b.finish()) {
         .Ok(rows) => .Ok(rows),
         .Err(_) => .Err(DbFailure {}),
@@ -1495,18 +1466,12 @@ priv fn sql_tx_read<T>(body: |mut sql.Tx| -> T from { body }) -> Result<T, DbFai
     }
 }
 
-/// Run a closure in a write transaction.
-priv fn sql_tx_write<T>(body: |mut sql.Tx| -> T from { body }) -> Result<T, DbFailure> needs { sql.Db } {
-    match (try sql.tx_write(body)) {
-        .Ok(v) => .Ok(v),
-        .Err(_) => .Err(DbFailure {}),
-    }
-}
 
 /// Run the delete transaction for one row. Failures roll the whole transaction back.
 priv fn sql_delete_transaction(
     who: Principal,
     m: Model,
+    registered_names: Vec<str>,
     move pk_val: DbValue,
     submitted_version: str,
     csrf_key: str,
@@ -1517,9 +1482,10 @@ priv fn sql_delete_transaction(
     let pk_c: DbValue = pk_val
     let ver_c: str = submitted_version.clone()
     let key_c: str = csrf_key.clone()
+    let names_c: Vec<str> = registered_names.clone()
     let result: DeleteExecOutcome = try {
         let out: DeleteExecOutcome = sql.tx_write(|mut tx: sql.Tx| -> DeleteExecOutcome {
-            match delete_impact_run(tx, who_c.clone(), m_c.clone(), pk_c.clone(), ver_c.clone(), key_c.clone(), now_ns) {
+            match delete_impact_run(tx, who_c.clone(), m_c.clone(), names_c.clone(), pk_c.clone(), ver_c.clone(), key_c.clone(), now_ns) {
                 .Ok(v) => v,
                 .Err(e) => fail e,
             }

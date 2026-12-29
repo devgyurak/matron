@@ -70,6 +70,28 @@ priv struct LpFloatOrder {
     priv target_key: f64,
 }
 
+@derive(sql.Table)
+@sql.Table(name: "lp_sd_parents")
+priv struct LpSdParent {
+    priv id: i64,
+    priv a: i64,
+    priv b: i64,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_f32_targets")
+priv struct LpF32Target {
+    priv id: f32,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_f32_orders")
+priv struct LpF32Order {
+    priv id: i64,
+    priv target_key: f32,
+}
+
 priv layer LiveRelSite: Site {
     fn models() -> Vec<Model> {
         let p = LpRelParent.c()
@@ -81,6 +103,9 @@ priv layer LiveRelSite: Site {
         let scp = LpScParent.c()
         let ft = LpFloatTarget.c()
         let fo = LpFloatOrder.c()
+        let sdp = LpSdParent.c()
+        let f32t = LpF32Target.c()
+        let f32o = LpF32Order.c()
         [
             matron.model<LpRelParent>(.{
                 list: [matron.col(p.id), matron.col(p.name)],
@@ -117,6 +142,18 @@ priv layer LiveRelSite: Site {
                 list: [matron.col(fo.id), matron.col(fo.target_key)],
                 form: [matron.input(fo.id), matron.foreign_key(fo.target_key, ft.id, ft.label)],
             }),
+            matron.model<LpSdParent>(.{
+                list: [matron.col(sdp.id), matron.col(sdp.a), matron.col(sdp.b)],
+                form: [matron.input(sdp.id), matron.input(sdp.a), matron.input(sdp.b)],
+            }),
+            matron.model<LpF32Target>(.{
+                list: [matron.col(f32t.id), matron.col(f32t.label)],
+                form: [matron.input(f32t.id), matron.input(f32t.label)],
+            }),
+            matron.model<LpF32Order>(.{
+                list: [matron.col(f32o.id), matron.col(f32o.target_key)],
+                form: [matron.input(f32o.id), matron.foreign_key(f32o.target_key, f32t.id, f32t.label)],
+            }),
         ]
     }
     fn csrf_key() -> str { WRITE_KEY }
@@ -124,7 +161,7 @@ priv layer LiveRelSite: Site {
 }
 
 priv fn lp_drop_all() -> str {
-    "DROP TABLE IF EXISTS lp_rel_multihop, lp_rel_cascade, lp_rel_setnull, lp_rel_setdefault, lp_rel_restrict, lp_rel_noaction, lp_rel_code_child, lp_rel_multi, lp_rel_comp_children, lp_rel_comp_parents, lp_rel_nodes, lp_rel_cycle_a, lp_rel_cycle_b, lp_rel_parents, lp_conc_children, lp_conc_parents, lp_sc_children, lp_sc_parents, lp_float_orders, lp_float_targets, matron_change_log, matron_row_versions, matron_admin_sessions, matron_admin_accounts, schema_migrations; DROP FUNCTION IF EXISTS lp_conc_sleep()"
+    "DROP TABLE IF EXISTS lp_rel_multihop, lp_rel_cascade, lp_rel_setnull, lp_rel_setdefault, lp_rel_restrict, lp_rel_noaction, lp_rel_code_child, lp_rel_multi, lp_rel_comp_children, lp_rel_comp_parents, lp_rel_nodes, lp_rel_cycle_a, lp_rel_cycle_b, lp_rel_parents, lp_conc_children, lp_conc_parents, lp_sc_children, lp_sc_parents, lp_float_orders, lp_float_targets, lp_sd_children, lp_sd_parents, lp_f32_orders, lp_f32_targets, matron_change_log, matron_row_versions, matron_admin_sessions, matron_admin_accounts, schema_migrations; DROP FUNCTION IF EXISTS lp_conc_sleep()"
 }
 
 priv fn lp_wait_for_delete() -> () needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
@@ -452,6 +489,94 @@ test "given a PostgreSQL float foreign key, when a form is saved, then typed ver
         assert form.status == 200u16
         assert html.contains("value=\"1.0\"")
         assert html.contains("One")
+        assert res.status == 303u16
+        assert count == 1i64
+        sql.exec_script(lp_drop_all())?
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL column-list SET DEFAULT on a composite key, when delete runs, then the unlisted column keeps its value" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_sd")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_sd"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_sd_parents (id BIGINT PRIMARY KEY, a BIGINT NOT NULL, b BIGINT NOT NULL, UNIQUE(a, b)); CREATE TABLE lp_sd_children (id BIGINT PRIMARY KEY, a BIGINT NOT NULL, b BIGINT NOT NULL DEFAULT 2, FOREIGN KEY (a, b) REFERENCES lp_sd_parents(a, b) ON DELETE SET DEFAULT (b))")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_sd_parents (id, a, b) VALUES (1, 10, 20), (2, 10, 2); INSERT INTO lp_sd_children (id, a, b) VALUES (10, 10, 20)")?
+        let preview = write_get("/~matron/lp_sd_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/lp_sd_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let a: i64 = sql.scalar("SELECT a FROM lp_sd_children WHERE id = 10", [])?
+        let b: i64 = sql.scalar("SELECT b FROM lp_sd_children WHERE id = 10", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("lp_sd_children")
+        assert res.status == 303u16
+        assert a == 10i64
+        assert b == 2i64
+        sql.exec_script(lp_drop_all())?
+    }
+}
+
+@tag("live_pg")
+test "given a PostgreSQL f32 foreign key, when a form is saved, then the key is formatted and parsed as f32" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_f32")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_f32"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_f32_targets (id REAL PRIMARY KEY, label TEXT NOT NULL); CREATE TABLE lp_f32_orders (id BIGINT PRIMARY KEY, target_key REAL NOT NULL REFERENCES lp_f32_targets(id))")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_f32_targets (id, label) VALUES (0.1, 'Point One')")?
+        let form = write_get("/~matron/lp_f32_orders/new")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let res = write_post_form("/~matron/lp_f32_orders/new", "csrf_token=${csrf}&id=1&target_key=0.1")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_f32_orders WHERE id = 1", [])?
+        // Then
+        assert form.status == 200u16
+        assert html.contains("value=\"0.1\"")
+        assert html.contains("Point One")
         assert res.status == 303u16
         assert count == 1i64
         sql.exec_script(lp_drop_all())?

@@ -52,8 +52,12 @@ priv fn render_impact_group(
     models: Vec<Model>,
     eval: ImpactEvaluation,
     kind: u64,
+    hidden_relation: bool,
 ) -> html.Html {
     if groups.len() == 0u64 {
+        if hidden_relation {
+            return html"<section><h2>$title</h2><p class=\"matron-muted\">There is related data you cannot view.</p></section>"
+        }
         return html"<section><h2>$title</h2><p class=\"matron-muted\">None.</p></section>"
     }
     let parts: Vec<html.Html> = []
@@ -103,6 +107,9 @@ priv fn render_impact_group(
             },
         }
     }
+    if hidden_relation {
+        parts.push(html"<p class=\"matron-muted\">There is related data you cannot view.</p>")
+    }
     html"<section><h2>$title</h2>$parts</section>"
 }
 
@@ -144,10 +151,15 @@ priv fn render_delete_page(
         let deleted_groups: Vec<GroupRows> = group_impact_rows(deleted_rows)
         let update_groups: Vec<GroupRows> = group_impact_rows(update_rows)
         let blocking_groups: Vec<GroupRows> = group_impact_rows(blocking_rows)
-        let g1: html.Html = render_impact_group("Rows that will be deleted", deleted_groups, models.clone(), eval.clone(), 1u64)
-        let g2: html.Html = render_impact_group("Rows whose values will change", update_groups, models.clone(), eval.clone(), 2u64)
-        let g3: html.Html = render_impact_group("Rows that block deletion", blocking_groups, models, eval.clone(), 3u64)
-        html"$g1$g2$g3"
+        let g1: html.Html = render_impact_group("Rows that will be deleted", deleted_groups, models.clone(), eval.clone(), 1u64, impact.hidden_delete)
+        let g2: html.Html = render_impact_group("Rows whose values will change", update_groups, models.clone(), eval.clone(), 2u64, impact.hidden_update)
+        let g3: html.Html = render_impact_group("Rows that block deletion", blocking_groups, models, eval.clone(), 3u64, impact.hidden_blocking)
+        let more: html.Html = if impact.blocking_truncated {
+            html"<p class=\"matron-muted\">More blocking rows may exist.</p>"
+        } else {
+            html""
+        }
+        html"$g1$g2$g3$more"
     }
     let reason: html.Html = if eval.unresolved {
         html"<p class=\"matron-form-error\">This row cannot be deleted because related data could not be determined.</p>"
