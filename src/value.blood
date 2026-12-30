@@ -78,6 +78,8 @@ priv enum WriteFailure {
     Constraint,
     NotFound,
     Conflict,
+    Forbidden,
+    Related,
     Database,
 }
 
@@ -94,6 +96,23 @@ priv struct ChangeLogDraft {
 priv struct WriteResult {
     priv row_key: str,
     priv changed: str,
+}
+
+/// Result of looking up a header that must appear at most once.
+priv enum HeaderLookup {
+    Absent,
+    One(str),
+    Duplicate,
+}
+
+/// Result of a custom action transaction.
+priv enum ActionExecOutcome {
+    Done(str),
+    NotFound,
+    Conflict,
+    Forbidden,
+    ActionFailed(str),
+    DbFailed,
 }
 
 priv fn db_value_text(move v: DbValue) -> Option<str> {
@@ -161,4 +180,5 @@ priv struct NewAccount {
 priv struct SessionRow {
     priv username: str,
     priv label: str,
+    priv roles: Vec<str>,
 }

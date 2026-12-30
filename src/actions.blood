@@ -1,0 +1,188 @@
+/// Custom per-row actions: registration, confirmation screen, transactional execution and log.
+namespace matron
+
+/// One registered action on a model row. The typed column ties the registration to a table.
+pub struct ModelAction {
+    priv name: str,
+    priv label: str,
+    priv table: str,
+    priv column: str,
+}
+
+/// Register a custom action on the table of `c`. The column must be the model primary key.
+pub fn action<T>(c: sql.Col<T>, name: str, label: str) -> ModelAction {
+    let shown: str = if label.len() > 0u64 { label.clone() } else { name.clone() }
+    ModelAction {
+        name: name.clone(),
+        label: shown,
+        table: sql_col_table(c),
+        column: sql_col_name(c),
+    }
+}
+
+priv fn action_name_valid(name: str) -> bool {
+    if name.len() == 0u64 || name.len() > 64u64 {
+        return false
+    }
+    let bs: [u8] = name
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        let digit = b >= '0' && b <= '9'
+        if !(alpha || digit || b == '_' || b == '-') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn action_url(table: str, name: str, id: str) -> str {
+    "/~matron/action/${enc_part(table)}/${enc_part(name)}?id=${enc_part(id)}"
+}
+
+priv fn action_row_details(m: Model, row: DbRow) -> html.Html {
+    let items: Vec<html.Html> = []
+    for ci in 0u64..m.list.len() {
+        let col = m.list[ci]
+        let label: str = list_label(m, ci)
+        match model_column_index(m, col.name) {
+            .Some(meta_idx) => {
+                let v = row.vals[meta_idx].clone()
+                let cell = render_column_value(col, v)
+                items.push(html"<dt>$label</dt><dd>$cell</dd>")
+            },
+            .None => {},
+        }
+    }
+    html"<dl>$items</dl>"
+}
+
+priv fn render_action_page(
+    m: Model,
+    move act: ModelAction,
+    raw_id: str,
+    version: str,
+    csrf_token: str,
+    row: DbRow,
+    who: Principal,
+) -> http.Response needs { Site, Views, Identity, Policy, std.sys.Clock } {
+    let theme: Theme = Site.theme()
+    let banner: html.Html = Views.top_banner()
+    let title: str = act.label.clone()
+    let table_name: str = m.meta.table.clone()
+    let action_path: str = action_url(table_name, act.name.clone(), raw_id.clone())
+    let cancel: str = detail_url(table_name, raw_id.clone())
+    let details: html.Html = action_row_details(m, row)
+    let content = html"""
+<div class="matron-banner">$banner</div>
+<main class="matron-main">
+<h1>$title</h1>
+$details
+<form class="matron-form" method="post" action="$action_path">
+<input type="hidden" name="csrf_token" value="$csrf_token">
+<input type="hidden" name="version" value="$version">
+<p><button type="submit">$title</button> <a href="$cancel">Cancel</a></p>
+</form>
+</main>
+"""
+    let nav: html.Html = match nav_with_pages(who) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    http_html_response(200u16, page_shell(theme, title, content, nav))
+}
+
+priv fn screen_action_get(m: Model, act: ModelAction, req: http.Request, who: Principal) -> http.Response needs { Site, Views, Identity, Policy, sql.Db, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
+    let raw_id: str = match http_query_value(req, "id") {
+        .Some(id) => move id,
+        .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+    }
+    let .Some(pk_val) = row_pk_value(m, raw_id.clone()) else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let .Some(pk_name) = m.meta.pk else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let scope: TableScope = match policy_scope_action(who.clone(), Action.Update, m.meta.table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
+    let all_cols = model_columns_csv(m)
+    let versioned: Option<RevisionedRow> = match sql_detail_row_revision(m.meta.table, scope, all_cols.view_of(), pk_name, pk_val) {
+        .Ok(r) => r,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
+    }
+    let .Some(loaded) = versioned else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let found: DbRow = loaded.row
+    let canonical_id: str = match model_column_index(m, pk_name) {
+        .Some(pk_idx) => match db_value_text(found.vals[pk_idx].clone()) {
+            .Some(text) => text,
+            .None => raw_id.clone(),
+        },
+        .None => raw_id.clone(),
+    }
+    let csrf_key: str = Site.csrf_key()
+    let version: str = row_version_token(csrf_key, m.meta.table, canonical_id, loaded.revision, all_cols.view_of(), found.clone())
+    let csrf_token: str = csrf_token_for(csrf_key, who.clone(), now_wall_u64())
+    render_action_page(m, act.clone(), raw_id, version, csrf_token, found, who)
+}
+
+priv fn screen_action_post(
+    m: Model,
+    act: ModelAction,
+    req: http.Request,
+    who: Principal,
+) -> http.Response needs { Site, Views, Identity, Policy, Actions, sql.Db, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
+    let csrf_key: str = Site.csrf_key()
+    let pairs = match csrf_checked_form(req, who.clone(), csrf_key.clone()) {
+        .Ok(p) => p,
+        .Err(res) => return res,
+    }
+    let allowed: Vec<str> = [CSRF_FIELD.clone(), "version"]
+    if !form_keys_valid(pairs.clone(), allowed) {
+        return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
+    }
+    let (has_version, version) = raw_field(pairs, "version")
+    if !has_version || version.len() != 64u64 {
+        return gate_error_page(400u16, "Bad request", "The form is missing its version.")
+    }
+    let raw_id: str = match http_query_value(req, "id") {
+        .Some(id) => move id,
+        .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+    }
+    let .Some(pk_val) = row_pk_value(m, raw_id.clone()) else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let scope: TableScope = match policy_scope_action(who.clone(), Action.Update, m.meta.table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
+    let now_ns: i64 = now_wall_ns()
+    match sql_action_transaction(
+        who,
+        m,
+        act.name,
+        pk_val,
+        version,
+        scope,
+        csrf_key,
+        now_ns,
+    ) {
+        .Done(key) => http_see_other(detail_url(m.meta.table, key)),
+        .NotFound => gate_error_page(404u16, "Not found", "This row does not exist."),
+        .Conflict => gate_error_page(409u16, "Conflict", "This row changed since the form was opened. Reload and try again."),
+        .Forbidden => gate_error_page(403u16, "Forbidden", "This change is outside your permissions."),
+        .ActionFailed(message) => gate_error_page(400u16, "Action failed", message),
+        .DbFailed => gate_error_page(500u16, "Database error", "The action could not be completed."),
+    }
+}

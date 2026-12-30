@@ -1,0 +1,271 @@
+/// Signed proxy-header identity. Only HMAC-SHA256 (`HS256`) and Ed25519 (`EdDSA`) tokens are
+/// supported; the algorithm and key come from the app configuration, never from the token.
+namespace matron
+
+/// Header carrying the signed proxy token by default.
+pub const PROXY_HEADER: str = "x-matron-proxy-token"
+
+/// Clock skew allowance for `exp` and `nbf` in seconds.
+pub const PROXY_LEEWAY_SECS: u64 = 60u64
+
+/// Supported proxy token signature algorithms.
+@derive(Copy, Eq, Show)
+pub enum ProxyAlgorithm {
+    Hs256,
+    Ed25519,
+}
+
+/// Configuration for `Identity.ProxyHeader`. `key` is the HMAC secret for `Hs256`, or the
+/// 64-character hex Ed25519 public key for `Ed25519`.
+pub struct ProxyConfig {
+    pub algorithm: ProxyAlgorithm,
+    pub key: str,
+    pub issuer: str,
+    pub audience: str,
+    pub header: str = PROXY_HEADER,
+    pub leeway_secs: u64 = PROXY_LEEWAY_SECS,
+}
+
+@derive(std.Json)
+priv struct ProxyHeader {
+    priv alg: str,
+}
+
+@derive(std.Json)
+priv struct ProxyClaims {
+    priv iss: str,
+    priv aud: std.json.Value,
+    priv exp: i64,
+    priv sub: str,
+    priv name: Option<str> = Option<str>.None,
+    priv nbf: Option<i64> = Option<i64>.None,
+    priv roles: Option<std.json.Value> = Option<std.json.Value>.None,
+}
+
+priv fn proxy_now_secs() -> i64 needs { std.sys.Clock } {
+    let ns: i64 = std.sys.Clock.wall().ns
+    if ns <= 0i64 {
+        0i64
+    } else {
+        ns / 1_000_000_000i64
+    }
+}
+
+priv fn proxy_b64url_decode(part: str) -> Option<Vec<u8>> {
+    if part.len() == 0u64 || part.len() > 8192u64 {
+        return .None
+    }
+    let bs: [u8] = part
+    match (try std.enc.base64_decode_vec(bs, std.enc.Base64.UrlNoPad)) {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
+
+priv fn proxy_audience_matches(value: std.json.Value, want: str) -> bool {
+    match value {
+        .Str { value } => value == want,
+        .List { items } => {
+            let found: bool = false
+            for item in items.view_of() {
+                match item {
+                    .Str { value } => if value == want {
+                        found = true
+                    },
+                    _ => {},
+                }
+            }
+            found
+        },
+        _ => false,
+    }
+}
+
+priv fn proxy_header_valid(name: str) -> bool {
+    if name.len() == 0u64 || name.len() > 128u64 {
+        return false
+    }
+    let bs: [u8] = name
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        let digit = b >= '0' && b <= '9'
+        if !(alpha || digit || b == '-' || b == '_') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn proxy_config_valid(cfg: ProxyConfig) -> Option<str> {
+    if cfg.issuer.len() == 0u64 || cfg.audience.len() == 0u64 {
+        return .Some("ProxyConfig issuer and audience must not be empty")
+    }
+    if cfg.key.len() == 0u64 {
+        return .Some("ProxyConfig key must not be empty")
+    }
+    if cfg.algorithm is .Hs256 && cfg.key.len() < 32u64 {
+        return .Some("ProxyConfig HS256 key must be at least 32 bytes")
+    }
+    if !proxy_header_valid(cfg.header.clone()) {
+        return .Some("ProxyConfig header must be a valid header name")
+    }
+    if cfg.algorithm is .Ed25519 {
+        let decoded = match (try std.enc.hex_decode_vec(cfg.key.clone())) {
+            .Ok(v) => v,
+            .Err(_) => return .Some("ProxyConfig Ed25519 key must be 64 hex characters"),
+        }
+        if decoded.len() != 32u64 {
+            return .Some("ProxyConfig Ed25519 key must be 32 bytes in hex")
+        }
+    }
+    .None
+}
+
+priv fn proxy_verify(cfg: ProxyConfig, token: str) -> Option<Principal> needs { std.sys.Clock } {
+    if token.len() == 0u64 || token.len() > 16384u64 {
+        return .None
+    }
+    let parts: Vec<str> = std.text.split(token, ".")
+    if parts.len() != 3u64 {
+        return .None
+    }
+    let header_bytes: Vec<u8> = match proxy_b64url_decode(parts[0].clone()) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let payload_bytes: Vec<u8> = match proxy_b64url_decode(parts[1].clone()) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let sig_bytes: Vec<u8> = match proxy_b64url_decode(parts[2].clone()) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let header: ProxyHeader = match (try std.json.decode_bytes<ProxyHeader>(header_bytes.view_of())) {
+        .Ok(h) => h,
+        .Err(_) => return .None,
+    }
+    let expected_alg: str = match cfg.algorithm {
+        .Hs256 => "HS256",
+        .Ed25519 => "EdDSA",
+    }
+    if header.alg != expected_alg {
+        return .None
+    }
+    let signing: str = "${parts[0]}.${parts[1]}"
+    let signing_bytes: [u8] = signing
+    match cfg.algorithm {
+        .Hs256 => {
+            let key_bytes: [u8] = cfg.key
+            if sig_bytes.len() != 32u64 || !std.crypto.hmac_sha256_verify(key_bytes, signing_bytes, sig_bytes.view_of()) {
+                return .None
+            }
+        },
+        .Ed25519 => {
+            let key_vec: Vec<u8> = match (try std.enc.hex_decode_vec(cfg.key.clone())) {
+                .Ok(v) => v,
+                .Err(_) => return .None,
+            }
+            if key_vec.len() != 32u64 || sig_bytes.len() != 64u64 {
+                return .None
+            }
+            let key_arr: [u8; 32] = [0u8; 32]
+            for i in 0u64..32u64 {
+                key_arr[i] = key_vec[i]
+            }
+            match std.crypto.ed25519_verify_bytes(key_arr, signing_bytes, sig_bytes.view_of()) {
+                .Valid => {},
+                .Invalid => return .None,
+            }
+        },
+    }
+    let claims: ProxyClaims = match (try std.json.decode_bytes<ProxyClaims>(payload_bytes.view_of())) {
+        .Ok(c) => c,
+        .Err(_) => return .None,
+    }
+    if claims.iss != cfg.issuer {
+        return .None
+    }
+    if !proxy_audience_matches(claims.aud, cfg.audience.clone()) {
+        return .None
+    }
+    if claims.sub.len() == 0u64 {
+        return .None
+    }
+    let now: i64 = proxy_now_secs()
+    let leeway: i64 = std.num.min(cfg.leeway_secs, 86_400u64).to_i64()
+    if claims.exp < now {
+        if claims.exp < -leeway {
+            return .None
+        }
+        if now - claims.exp > leeway {
+            return .None
+        }
+    }
+    match claims.nbf {
+        .Some(nbf) => {
+            let latest: i64 = if now <= std.i64.MAX - leeway { now + leeway } else { std.i64.MAX }
+            if nbf > latest {
+                return .None
+            }
+        },
+        .None => {},
+    }
+    let roles: Vec<str> = []
+    match claims.roles {
+        .None => {},
+        .Some(value) => match value {
+            .List { items } => {
+                for item in items.view_of() {
+                    match item {
+                        .Str { value } => {
+                            if value.len() == 0u64 || value.len() > 128u64 {
+                                return .None
+                            }
+                            let rb: [u8] = value
+                            for j in 0u64..rb.len() {
+                                if rb[j] == 0u8 {
+                                    return .None
+                                }
+                            }
+                            roles.push(value.clone())
+                        },
+                        _ => return .None,
+                    }
+                }
+            },
+            _ => return .None,
+        },
+    }
+    let label: str = match claims.name {
+        .Some(n) => if n.len() > 0u64 { n } else { claims.sub.clone() },
+        .None => claims.sub.clone(),
+    }
+    .Some(Principal { id: claims.sub, label, roles })
+}
+
+/// Built-in proxy-header identity. A missing header is no identity; a malformed, duplicated,
+/// expired, wrong-issuer, wrong-audience or wrongly signed header raises `AuthError`.
+pub layer Identity.ProxyHeader(move config: ProxyConfig): Identity needs { std.sys.Clock } {
+    fn identify(req: http.Request) -> Option<Principal> fails { AuthError } {
+        if proxy_config_valid(config.clone()) is .Some {
+            // Even if a wrapping Identity layer omits `..` and never calls validate(), an invalid
+            // configuration must fail closed instead of verifying with an empty or short key.
+            fail AuthError { message: "proxy identity configuration is invalid" }
+        }
+        let token: str = match http_unique_header(req, config.header.clone()) {
+            HeaderLookup.Absent => return .None,
+            HeaderLookup.Duplicate => fail AuthError { message: "proxy token rejected" },
+            HeaderLookup.One(t) => t,
+        }
+        match proxy_verify(config.clone(), token) {
+            .Some(p) => .Some(p),
+            .None => fail AuthError { message: "proxy token rejected" },
+        }
+    }
+
+    fn validate() -> Option<str> {
+        proxy_config_valid(config.clone())
+    }
+}

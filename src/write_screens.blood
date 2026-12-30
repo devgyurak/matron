@@ -30,6 +30,8 @@ priv fn write_failure_message(f: WriteFailure) -> str {
         .Constraint => "The database rejected this value.",
         .NotFound => "This row does not exist.",
         .Conflict => "This row changed since the form was opened. Reload and try again.",
+        .Forbidden => "This change is outside your permissions.",
+        .Related => "This change would modify related rows through a foreign key.",
         .Database => "The change could not be saved.",
     }
 }
@@ -272,6 +274,10 @@ priv fn form_response(
     let theme: Theme = Site.theme()
     let banner: html.Html = Views.top_banner()
     let csrf_token: str = csrf_token_for(Site.csrf_key(), who, now_wall_u64())
+    let nav: html.Html = match nav_with_pages(who.clone()) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
     let rendered = render_form_page(
         m,
         who,
@@ -291,7 +297,7 @@ priv fn form_response(
         global_error,
         submit_label,
         cancel_url,
-        session_nav(who.clone()),
+        nav,
     )
     match rendered {
         .Html(body) => http_html_response(status, body),
@@ -301,6 +307,14 @@ priv fn form_response(
 }
 
 priv fn screen_new_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { Site, Views, Identity, Policy, sql.Db, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
+    match policy_scope_action(who.clone(), Action.Create, m.meta.table.clone()) {
+        .Scoped(_) => {},
+        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
     let _ = req
     let fields = form_fields_for(m, false)
     let initial = form_initial_values(fields)
@@ -326,6 +340,10 @@ priv fn screen_new_get(m: Model, req: http.Request, who: Principal) -> http.Resp
 }
 
 priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
     let csrf_key: str = Site.csrf_key()
     let pairs = match csrf_checked_form(req, who, csrf_key) {
         .Ok(p) => p,
@@ -335,6 +353,10 @@ priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Res
     let allowed = form_allowed_keys(fields, false)
     if !form_keys_valid(pairs, allowed) {
         return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
+    }
+    let scope: TableScope = match policy_scope_action(who.clone(), Action.Create, m.meta.table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
     }
     if form_is_search(fields.clone(), pairs.clone()) {
         return form_response(
@@ -383,9 +405,15 @@ priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Res
         .DbFailed => return gate_error_page(500u16, "Database error", "The form could not be read."),
     }
     let now_ns: i64 = now_wall_ns()
-    match write_create_record(m, who, validated, now_ns, csrf_key) {
+    match write_create_record(m, who, scope, validated, now_ns, csrf_key) {
         .Ok(res) => http_see_other(detail_url(m.meta.table, res.row_key)),
         .Err(failure) => {
+            if failure is .Forbidden {
+                return gate_error_page(403u16, "Forbidden", "This change is outside your permissions.")
+            }
+            if failure is .Related {
+                return gate_error_page(403u16, "Forbidden", write_failure_message(failure))
+            }
             if failure is .NotFound {
                 return gate_error_page(404u16, "Not found", "This row does not exist.")
             }
@@ -418,6 +446,10 @@ priv fn screen_new_post(m: Model, req: http.Request, who: Principal) -> http.Res
 }
 
 priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
     let raw_id: str = match http_query_value(req, "id") {
         .Some(id) => move id,
         .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
@@ -429,7 +461,11 @@ priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Res
     let .Some(pk_name) = m.meta.pk else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
-    let versioned: Option<RevisionedRow> = match sql_detail_row_revision(m.meta.table, all_cols.view_of(), pk_name, pk_val) {
+    let scope: TableScope = match policy_scope_action(who.clone(), Action.Update, m.meta.table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
+    let versioned: Option<RevisionedRow> = match sql_detail_row_revision(m.meta.table, scope, all_cols.view_of(), pk_name, pk_val) {
         .Ok(r) => r,
         .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
     }
@@ -477,6 +513,10 @@ priv fn screen_edit_get(m: Model, req: http.Request, who: Principal) -> http.Res
 }
 
 priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
     let csrf_key: str = Site.csrf_key()
     let pairs = match csrf_checked_form(req, who, csrf_key) {
         .Ok(p) => p,
@@ -502,7 +542,11 @@ priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Re
     let .Some(pk_name) = m.meta.pk else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
-    let versioned: Option<RevisionedRow> = match sql_detail_row_revision(m.meta.table, all_cols.view_of(), pk_name, pk_val.clone()) {
+    let scope: TableScope = match policy_scope_action(who.clone(), Action.Update, m.meta.table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
+    let versioned: Option<RevisionedRow> = match sql_detail_row_revision(m.meta.table, scope.clone(), all_cols.view_of(), pk_name, pk_val.clone()) {
         .Ok(r) => r,
         .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
     }
@@ -576,9 +620,15 @@ priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Re
         .DbFailed => return gate_error_page(500u16, "Database error", "The form could not be read."),
     }
     let now_ns: i64 = now_wall_ns()
-    match write_update_record(m, who, pk_val, version, validated, now_ns, csrf_key) {
+    match write_update_record(m, who, scope, pk_val, version, validated, now_ns, csrf_key) {
         .Ok(_) => http_see_other(detail_url(m.meta.table, raw_id)),
         .Err(failure) => {
+            if failure is .Forbidden {
+                return gate_error_page(403u16, "Forbidden", "This change is outside your permissions.")
+            }
+            if failure is .Related {
+                return gate_error_page(403u16, "Forbidden", write_failure_message(failure))
+            }
             if failure is .NotFound {
                 return gate_error_page(404u16, "Not found", "This row does not exist.")
             }
@@ -611,6 +661,10 @@ priv fn screen_edit_post(m: Model, req: http.Request, who: Principal) -> http.Re
 }
 
 priv fn screen_delete_get(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
     let raw_id: str = match http_query_value(req, "id") {
         .Some(id) => move id,
         .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
@@ -636,6 +690,10 @@ priv fn screen_delete_get(m: Model, req: http.Request, who: Principal) -> http.R
 }
 
 priv fn screen_delete_post(m: Model, req: http.Request, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
     let csrf_key: str = Site.csrf_key()
     let pairs = match csrf_checked_form(req, who.clone(), csrf_key.clone()) {
         .Ok(p) => p,

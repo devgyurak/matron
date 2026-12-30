@@ -29,6 +29,7 @@ pub struct ModelOptions {
     pub list: Vec<Column>,
     pub search: Vec<Column> = [],
     pub form: Vec<FormField> = [],
+    pub actions: Vec<ModelAction> = [],
     pub page_size: u64 = DEFAULT_PAGE_SIZE,
 }
 
@@ -38,6 +39,7 @@ pub struct Model {
     priv list: Vec<Column>,
     priv search: Vec<Column>,
     priv form: Vec<FormField>,
+    priv actions: Vec<ModelAction>,
     priv page_size: u64,
     priv invalid: Option<str>,
 }
@@ -192,6 +194,51 @@ priv fn form_pk_error(meta: TableMeta, start: Option<str>) -> Option<str> {
     .None
 }
 
+priv fn action_error(meta: TableMeta, a: ModelAction) -> Option<str> {
+    if a.table != meta.table {
+        return .Some("action `${a.name}` belongs to table `${a.table}`, not `${meta.table}`")
+    }
+    if !action_name_valid(a.name.clone()) {
+        return .Some("action name `${a.name}` must use only ASCII letters, digits, `_` or `-`")
+    }
+    let .Some(pk_name) = meta.pk else {
+        return .Some("model `${meta.table}` needs a primary key for actions")
+    }
+    if a.column != pk_name {
+        return .Some("action `${a.name}` must use primary key column `${pk_name}`")
+    }
+    for i in 0u64..meta.columns.len() {
+        if meta.columns[i].name == a.column {
+            if meta.columns[i].sql_type.contains("BLOB") || meta.columns[i].sql_type.contains("BYTEA") {
+                return .Some("model `${meta.table}` needs a text or numeric primary key for actions")
+            }
+            return .None
+        }
+    }
+    .Some("action `${a.name}` refers to unknown column `${a.column}`")
+}
+
+priv fn first_action_error(meta: TableMeta, actions: Vec<ModelAction>, start: Option<str>) -> Option<str> {
+    let found: Option<str> = start.clone()
+    if found is .Some { .. } {
+        return found
+    }
+    for i in 0u64..actions.len() {
+        if found is .None {
+            let err = action_error(meta, actions[i].clone())
+            if err is .Some { .. } {
+                found = err
+            }
+            for j in 0u64..i {
+                if actions[j].name == actions[i].name && found is .None {
+                    found = .Some("action `${actions[i].name}` is registered twice")
+                }
+            }
+        }
+    }
+    found
+}
+
 /// Build a model from a `sql.Table` struct and its column options.
 /// A column belonging to another table is recorded and stops the app at start.
 pub fn model<T: sql.Table>(move options: ModelOptions) -> Model {
@@ -211,14 +258,33 @@ pub fn model<T: sql.Table>(move options: ModelOptions) -> Model {
     } else {
         invalid3
     }
+    let invalid5: Option<str> = first_action_error(meta, options.actions.clone(), invalid4)
     Model {
         meta,
         list: options.list,
         search: options.search,
         form: options.form,
+        actions: options.actions,
         page_size: options.page_size,
-        invalid: invalid4,
+        invalid: invalid5,
     }
+}
+
+priv fn model_has_actions(m: Model) -> bool {
+    m.actions.len() > 0u64
+}
+
+priv fn model_actions(m: Model) -> Vec<ModelAction> {
+    m.actions.clone()
+}
+
+priv fn model_action_find(m: Model, name: str) -> Option<ModelAction> {
+    for i in 0u64..m.actions.len() {
+        if m.actions[i].name == name {
+            return .Some(m.actions[i].clone())
+        }
+    }
+    .None
 }
 
 /// First startup validation error among the registered models, naming the offending column.

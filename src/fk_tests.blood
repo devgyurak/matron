@@ -73,6 +73,22 @@ priv layer FkDenyCustomersPolicy: Policy {
     fn allows(_who: Principal, _action: Action, table: str) -> bool {
         table != "fk_customers"
     }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
 }
 
 priv layer FkFailCustomersPolicy: Policy {
@@ -81,6 +97,22 @@ priv layer FkFailCustomersPolicy: Policy {
             fail AuthError { message: "target policy down" }
         }
         true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 }
 
@@ -416,6 +448,22 @@ priv layer FkDenyF32TargetReadPolicy: Policy {
             return false
         }
         true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 }
 

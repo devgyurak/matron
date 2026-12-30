@@ -1,0 +1,641 @@
+/// PostgreSQL row-level scope tests for every query path.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "lp_scope_items")
+priv struct LpScopeItem {
+    priv id: i64,
+    priv name: str,
+    priv branch: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_scope_children")
+priv struct LpScopeChild {
+    priv id: i64,
+    priv parent_id: i64,
+    priv label: str,
+    priv branch: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_scope_orders")
+priv struct LpScopeOrder {
+    priv id: i64,
+    priv title: str,
+    priv item_id: Option<i64>,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_scope_codes")
+priv struct LpScopeCode {
+    priv id: i64,
+    priv code: str,
+    priv branch: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_scope_loose")
+priv struct LpScopeLoose {
+    priv id: i64,
+    priv parent_id: Option<i64>,
+    priv label: str,
+}
+
+priv layer LpScopeSite: Site {
+    fn models() -> Vec<Model> {
+        let i = LpScopeItem.c()
+        let c = LpScopeChild.c()
+        let o = LpScopeOrder.c()
+        [
+            matron.model<LpScopeItem>(.{
+                list: [matron.col(i.id), matron.col(i.name), matron.col(i.branch)],
+                search: [matron.col(i.name)],
+                form: [matron.input(i.id), matron.input(i.name), matron.input(i.branch)],
+                page_size: 1u64,
+            }),
+            matron.model<LpScopeChild>(.{
+                list: [matron.col(c.id), matron.col(c.parent_id), matron.col(c.label), matron.col(c.branch)],
+                form: [matron.input(c.id), matron.input(c.parent_id), matron.input(c.label), matron.input(c.branch)],
+            }),
+            matron.model<LpScopeOrder>(.{
+                list: [matron.col(o.id), matron.col(o.title), matron.col(o.item_id)],
+                form: [
+                    matron.input(o.id),
+                    matron.input(o.title),
+                    matron.optional_foreign_key(o.item_id, i.id, i.name),
+                ],
+            }),
+            matron.model<LpScopeCode>(.{
+                list: [matron.col(LpScopeCode.c().id), matron.col(LpScopeCode.c().code), matron.col(LpScopeCode.c().branch)],
+                form: [
+                    matron.input(LpScopeCode.c().id),
+                    matron.input(LpScopeCode.c().code),
+                    matron.input(LpScopeCode.c().branch),
+                ],
+            }),
+            matron.model<LpScopeLoose>(.{
+                list: [matron.col(LpScopeLoose.c().id), matron.col(LpScopeLoose.c().parent_id), matron.col(LpScopeLoose.c().label)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LpScopeIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "east", label: "East User" })
+    }
+}
+
+priv layer LpScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(who: Principal, table: str) -> Option<sql.Query> fails { AuthError } {
+        if table == "lp_scope_items" {
+            return .Some(sql.eq(LpScopeItem.c().branch, who.id.clone()))
+        }
+        if table == "lp_scope_children" {
+            return .Some(sql.eq(LpScopeChild.c().branch, who.id.clone()))
+        }
+        if table == "lp_scope_codes" {
+            return .Some(sql.eq(LpScopeCode.c().branch, who.id.clone()))
+        }
+        if table == "lp_scope_loose" {
+            return .Some(sql.is_not_null(LpScopeLoose.c().parent_id))
+        }
+        .None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv fn lp_scope_reset_schema(url: str, schema: str) -> () needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
+    let admin_cfg: pg.Config = pg.Config.from_url(url.clone())?
+    let admin = pg.connect(admin_cfg)?
+    defer pg.Conn.close(move admin)
+    let _ = pg.Conn.exec(mut admin, "DROP SCHEMA IF EXISTS ${schema} CASCADE", [], 0u64, pg.PrepareMode.Auto)?
+    let _ = pg.Conn.exec(mut admin, "CREATE SCHEMA ${schema}", [], 0u64, pg.PrepareMode.Auto)?
+}
+
+priv fn lp_scope_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE lp_scope_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, branch TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE lp_scope_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES lp_scope_items(id) ON DELETE CASCADE, label TEXT NOT NULL, branch TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE lp_scope_orders (id BIGINT PRIMARY KEY, title TEXT NOT NULL, item_id BIGINT REFERENCES lp_scope_items(id))")?
+    sql.exec_script("CREATE TABLE lp_scope_codes (id BIGINT PRIMARY KEY, code TEXT NOT NULL UNIQUE, branch TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE lp_scope_code_children (id BIGINT PRIMARY KEY, parent_code TEXT NOT NULL REFERENCES lp_scope_codes(code) ON UPDATE CASCADE, branch TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE lp_scope_loose (id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES lp_scope_items(id) ON DELETE SET NULL, label TEXT NOT NULL)")?
+    sql.exec_script("INSERT INTO lp_scope_items (id, name, branch) VALUES (1, 'East One', 'east'), (2, 'West One', 'west'), (3, 'East Two', 'east')")?
+    sql.exec_script("INSERT INTO lp_scope_codes (id, code, branch) VALUES (1, 'CODE1', 'east')")?
+    sql.exec_script("INSERT INTO lp_scope_code_children (id, parent_code, branch) VALUES (30, 'CODE1', 'west')")?
+    sql.exec_script("INSERT INTO lp_scope_loose (id, parent_id, label) VALUES (40, 3, 'Loose Child')")?
+    sql.exec_script("INSERT INTO lp_scope_children (id, parent_id, label, branch) VALUES (10, 1, 'EastChild', 'east'), (11, 1, 'WestChild', 'west')")?
+    let _ = sql.migrate(migrations(1i64))?
+}
+
+priv fn lp_scope_log_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar("SELECT COUNT(*) FROM matron_change_log", [])?
+}
+
+@tag("live_pg")
+test "given PostgreSQL scope, when list search detail and missing rows are requested, then scope hides rows and counts" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_list")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_list"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpScopeSite,
+        LpScopeIdentity,
+        LpScopePolicy,
+        App,
+    } {
+        lp_scope_setup()?
+        // When
+        let list = write_get("/lp_scope_items?page=1")
+        let page2 = write_get("/lp_scope_items?page=2")
+        let page3 = write_get("/lp_scope_items?page=3")
+        let search = write_get("/lp_scope_items?q=West")
+        let hidden = write_get("/lp_scope_items/2")
+        let missing = write_get("/lp_scope_items/999")
+        // Then
+        assert list.status == 200u16
+        assert write_body(list).contains("East One")
+        assert !write_body(list).contains("West One")
+        assert write_body(list).contains("(2 rows)")
+        assert page2.status == 200u16
+        assert write_body(page2).contains("East Two")
+        assert page3.status == 404u16
+        assert search.status == 200u16
+        assert write_body(search).contains("No rows.")
+        assert hidden.status == 404u16
+        assert missing.status == 404u16
+        assert write_body(hidden) == write_body(missing)
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL scope, when create and update results leave the scope, then they are rolled back with 403" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_write")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_write"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpScopeSite,
+        LpScopeIdentity,
+        LpScopePolicy,
+        App,
+    } {
+        lp_scope_setup()?
+        let form = write_get("/~matron/lp_scope_items/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        let edit = write_get("/~matron/lp_scope_items/edit?id=1")
+        let edit_body = write_body(edit)
+        let edit_csrf = extract_hidden(edit_body, "csrf_token")
+        let version = extract_hidden(edit_body, "version")
+        // When
+        let created = write_post_form("/~matron/lp_scope_items/new", "csrf_token=${csrf}&id=50&name=Outside&branch=west")
+        let updated = write_post_form("/~matron/lp_scope_items/edit?id=1", "csrf_token=${edit_csrf}&version=${version}&name=Changed&branch=west")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_scope_items WHERE id = 50", [])?
+        let branch: str = sql.scalar("SELECT branch FROM lp_scope_items WHERE id = 1", [])?
+        // Then
+        assert created.status == 403u16
+        assert updated.status == 403u16
+        assert count == 0i64
+        assert branch == "east"
+        assert lp_scope_log_count()? == 0i64
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL scope, when out-of-scope edit and delete are requested, then they match missing rows" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_hidden")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_hidden"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpScopeSite,
+        LpScopeIdentity,
+        LpScopePolicy,
+        App,
+    } {
+        lp_scope_setup()?
+        let preview = write_get("/~matron/lp_scope_items/delete?id=1")
+        let csrf = extract_hidden(write_body(preview), "csrf_token")
+        let zeros: str = "0000000000000000000000000000000000000000000000000000000000000000"
+        // When
+        let hidden_edit = write_get("/~matron/lp_scope_items/edit?id=2")
+        let missing_edit = write_get("/~matron/lp_scope_items/edit?id=999")
+        let hidden_delete = write_get("/~matron/lp_scope_items/delete?id=2")
+        let missing_delete = write_get("/~matron/lp_scope_items/delete?id=999")
+        let hidden_post = write_post_form("/~matron/lp_scope_items/edit?id=2", "csrf_token=${csrf}&version=${zeros}&name=Hacked&branch=east")
+        let missing_post = write_post_form("/~matron/lp_scope_items/edit?id=999", "csrf_token=${csrf}&version=${zeros}&name=Hacked&branch=east")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_scope_items WHERE id = 2", [])?
+        // Then
+        assert hidden_edit.status == 404u16
+        assert write_body(hidden_edit) == write_body(missing_edit)
+        assert hidden_delete.status == 404u16
+        assert write_body(hidden_delete) == write_body(missing_delete)
+        assert hidden_post.status == 404u16
+        assert write_body(hidden_post) == write_body(missing_post)
+        assert count == 1i64
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL scope, when a related child is outside scope, then delete is blocked and hidden" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_related")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_related"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpScopeSite,
+        LpScopeIdentity,
+        LpScopePolicy,
+        App,
+    } {
+        lp_scope_setup()?
+        // When
+        let preview = write_get("/~matron/lp_scope_items/delete?id=1")
+        let body = write_body(preview)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        let posted = write_post_form("/~matron/lp_scope_items/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let items: i64 = sql.scalar("SELECT COUNT(*) FROM lp_scope_items WHERE id = 1", [])?
+        let children: i64 = sql.scalar("SELECT COUNT(*) FROM lp_scope_children WHERE parent_id = 1", [])?
+        // Then
+        assert preview.status == 200u16
+        assert body.contains("There is related data you cannot view.")
+        assert !body.contains("WestChild")
+        assert !body.contains("type=\"submit\">Delete</button>")
+        assert posted.status == 403u16
+        assert items == 1i64
+        assert children == 2i64
+        assert lp_scope_log_count()? == 0i64
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL scope, when only in-scope related children exist, then delete removes and logs them" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_cascade")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_cascade"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpScopeSite,
+        LpScopeIdentity,
+        LpScopePolicy,
+        App,
+    } {
+        lp_scope_setup()?
+        sql.exec_script("INSERT INTO lp_scope_items (id, name, branch) VALUES (4, 'East Parent', 'east')")?
+        sql.exec_script("INSERT INTO lp_scope_children (id, parent_id, label, branch) VALUES (12, 4, 'EastOnly', 'east')")?
+        let preview = write_get("/~matron/lp_scope_items/delete?id=4")
+        let body = write_body(preview)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let posted = write_post_form("/~matron/lp_scope_items/delete?id=4", "csrf_token=${csrf}&version=${version}")
+        let items: i64 = sql.scalar("SELECT COUNT(*) FROM lp_scope_items WHERE id = 4", [])?
+        let children: i64 = sql.scalar("SELECT COUNT(*) FROM lp_scope_children WHERE id = 12", [])?
+        // Then
+        assert preview.status == 200u16
+        assert body.contains("EastOnly")
+        assert posted.status == 303u16
+        assert items == 0i64
+        assert children == 0i64
+        assert lp_scope_log_count()? == 2i64
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL scope, when foreign-key choices and validation run, then targets outside scope are hidden and rejected" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_fk")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_fk"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpScopeSite,
+        LpScopeIdentity,
+        LpScopePolicy,
+        App,
+    } {
+        lp_scope_setup()?
+        let form = write_get("/~matron/lp_scope_orders/new")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        // When
+        let hidden = write_post_form("/~matron/lp_scope_orders/new", "csrf_token=${csrf}&id=70&title=Bad&item_id=2")
+        let missing = write_post_form("/~matron/lp_scope_orders/new", "csrf_token=${csrf}&id=71&title=Bad&item_id=999")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_scope_orders", [])?
+        // Then
+        assert form.status == 200u16
+        assert body.contains("East One")
+        assert body.contains("East Two")
+        assert !body.contains("West One")
+        assert hidden.status == 400u16
+        assert missing.status == 400u16
+        assert count == 0i64
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL scope, when a foreign-key search runs, then other rows are not matched" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_search")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_search"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpScopeSite,
+        LpScopeIdentity,
+        LpScopePolicy,
+        App,
+    } {
+        lp_scope_setup()?
+        sql.exec_script("INSERT INTO lp_scope_items (id, name, branch) SELECT g, 'East Target ' || g, 'east' FROM generate_series(4, 54) AS g")?
+        sql.exec_script("INSERT INTO lp_scope_items (id, name, branch) VALUES (101, 'West Extra', 'west')")?
+        let form = write_get("/~matron/lp_scope_orders/new")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        // When
+        let res = write_post_form("/~matron/lp_scope_orders/new", "csrf_token=${csrf}&id=70&title=Lookup&item_id=&item_id__matron_q=West&item_id__matron_search=1")
+        let result = write_body(res)
+        // Then
+        assert form.status == 200u16
+        assert !body.contains("East Target 4")
+        assert res.status == 200u16
+        assert result.contains("No matches.")
+        assert !result.contains("West Extra")
+    }
+}
+
+
+@tag("live_pg")
+test "given PostgreSQL scope, when an update cascades to an out-of-scope child, then it is 403 and rolled back" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_ext1")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_ext1"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpScopeSite,
+        LpScopeIdentity,
+        LpScopePolicy,
+        App,
+    } {
+        lp_scope_setup()?
+        let form = write_get("/~matron/lp_scope_codes/edit?id=1")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        // When
+        let res = write_post_form("/~matron/lp_scope_codes/edit?id=1", "csrf_token=${csrf}&version=${version}&code=CODE2&branch=east")
+        let parent: str = sql.scalar("SELECT code FROM lp_scope_codes WHERE id = 1", [])?
+        let child: str = sql.scalar("SELECT parent_code FROM lp_scope_code_children WHERE id = 30", [])?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 403u16
+        assert parent == "CODE1"
+        assert child == "CODE1"
+        assert lp_scope_log_count()? == 0i64
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL scope, when set null would move a child out of update scope, then delete is blocked" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_ext2")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_ext2"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpScopeSite,
+        LpScopeIdentity,
+        LpScopePolicy,
+        App,
+    } {
+        lp_scope_setup()?
+        // When
+        let preview = write_get("/~matron/lp_scope_items/delete?id=3")
+        let body = write_body(preview)
+        let csrf = extract_hidden(body, "csrf_token")
+        let version = extract_hidden(body, "version")
+        let posted = write_post_form("/~matron/lp_scope_items/delete?id=3", "csrf_token=${csrf}&version=${version}")
+        let item: i64 = sql.scalar("SELECT COUNT(*) FROM lp_scope_items WHERE id = 3", [])?
+        // Then
+        assert preview.status == 200u16
+        assert !body.contains("type=\"submit\">Delete</button>")
+        assert posted.status == 403u16
+        assert item == 1i64
+        assert lp_scope_log_count()? == 0i64
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL column with an explicit collation, when the catalog loads, then the collation is recorded" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_coll")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_coll"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpScopeSite,
+        LpScopeIdentity,
+        LpScopePolicy,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_scope_coll_items (id BIGINT PRIMARY KEY, label TEXT COLLATE \"C\" NOT NULL)")?
+        // When
+        let found: str = sql.tx_with(sql.TxMode.ReadOnly, |mut tx: sql.Tx| -> str {
+            match sql_tx_pg_columns(tx) {
+                .Ok(rows) => {
+                    let out: str = ""
+                    for i in 0u64..rows.len() {
+                        let table_name: str = row_text(rows[i].clone(), 0u64) ?? ""
+                        let col_name: str = row_text(rows[i].clone(), 1u64) ?? ""
+                        if table_name == "lp_scope_coll_items" && col_name == "label" {
+                            out = row_text(rows[i].clone(), 7u64) ?? ""
+                        }
+                    }
+                    out
+                },
+                .Err(_) => "",
+            }
+        })?
+        // Then
+        assert found == "C"
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL custom collation, when a changed planned row is matched, then the collation is applied" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_scope_reset_schema(url.clone(), "matron_lp_scope_coll_plan")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_scope_coll_plan"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+    } {
+        sql.exec_script("CREATE COLLATION \"x-ci.coll\" (provider = icu, locale = 'und-u-ks-level2', deterministic = false)")?
+        sql.exec_script("CREATE TABLE lp_coll_plan (id BIGINT PRIMARY KEY, code TEXT COLLATE \"x-ci.coll\" NOT NULL)")?
+        sql.exec_script("INSERT INTO lp_coll_plan (id, code) VALUES (1, 'other')")?
+        let code_col = sql.internal.derive_col<str>("lp_coll_plan", "code")
+        let scope = TableScope { condition: .Some(sql.eq(code_col, "east")) }
+        let pk_cols: Vec<str> = ["id"]
+        let pk_vals: Vec<DbValue> = [DbValue.Int(1i64)]
+        let cols: Vec<str> = ["id", "code"]
+        let types: Vec<str> = ["BIGINT", "TEXT"]
+        let collations: Vec<str> = ["", "x-ci.coll"]
+        let original: Vec<DbValue> = [DbValue.Int(1i64), DbValue.Text("other")]
+        let planned: Vec<DbValue> = [DbValue.Int(1i64), DbValue.Text("EAST")]
+        // When
+        let matched: bool = sql.tx_with(sql.TxMode.ReadOnly, |mut tx: sql.Tx| -> bool {
+            match sql_tx_row_matches_scope(tx, "lp_coll_plan", pk_cols, pk_vals, cols, types, collations, original, planned, scope) {
+                .Ok(v) => v,
+                .Err(_) => false,
+            }
+        })?
+        // Then
+        assert matched
+    }
+}

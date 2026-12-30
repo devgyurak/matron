@@ -122,7 +122,7 @@ priv fn render_delete_page(
     impact: DeleteImpact,
     eval: ImpactEvaluation,
     status: u16,
-) -> http.Response needs { Site, Views, Identity, std.sys.Clock } {
+) -> http.Response needs { Site, Views, Identity, Policy, std.sys.Clock } {
     let theme: Theme = Site.theme()
     let banner: html.Html = Views.top_banner()
     let models: Vec<Model> = Site.models()
@@ -191,5 +191,9 @@ $sections
 </form>
 </main>
 """
-    http_html_response(status, page_shell(theme, title, content, session_nav(who)))
+    let nav: html.Html = match nav_with_pages(who) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    http_html_response(status, page_shell(theme, title, content, nav))
 }

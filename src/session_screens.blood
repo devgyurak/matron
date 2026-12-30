@@ -100,14 +100,17 @@ priv fn screen_login_get(req: http.Request) -> http.Response needs { Site, Ident
 priv fn session_access_allowed(who: Principal) -> bool needs { Site, Policy } fails { AuthError } {
     let models: Vec<Model> = Site.models()
     if models.len() == 0u64 {
-        return Policy.allows(who, Action.Read, "")?
+        if Policy.allows(who, Action.Read, "")? {
+            return true
+        }
+        return pages_any_allowed(who)?
     }
     for i in 0u64..models.len() {
         if Policy.allows(who, Action.Read, models[i].meta.table)? {
             return true
         }
     }
-    false
+    pages_any_allowed(who)?
 }
 
 priv fn login_invalid_response(nonce: str) -> http.Response needs { Site, std.sys.Clock } {

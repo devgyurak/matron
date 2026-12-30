@@ -154,11 +154,43 @@ priv layer WriteFailPolicy: Policy {
     fn allows(_who: Principal, _action: Action, _table: str) -> bool fails { AuthError } {
         fail AuthError { message: "policy down" }
     }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
 }
 
 priv layer WriteUpdateOnlyPolicy: Policy {
     fn allows(_who: Principal, action: Action, _table: str) -> bool {
         action is .Update
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 }
 
@@ -170,6 +202,22 @@ priv layer WriteBitsPolicy(move bits: u64): Policy {
             .Update => (bits & 4u64) != 0u64,
             .Delete => (bits & 8u64) != 0u64,
         }
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 }
 
@@ -346,6 +394,22 @@ priv layer WriteFailActionPolicy(move fail_action: u32): Policy {
             fail AuthError { message: "policy unavailable" }
         }
         true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
     }
 }
 

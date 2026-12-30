@@ -137,6 +137,7 @@ th { font-size: 0.875rem; color: var(--matron-muted); }
 .matron-form button { padding: 0.4rem 0.75rem; border: 1px solid var(--matron-accent); background: var(--matron-accent); color: #fff; border-radius: var(--matron-radius); }
 .matron-submit-proxy { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: clip; }
 .matron-form-error, .matron-field-error { color: #b91c1c; }
+.matron-menu { display: inline-flex; gap: 0.75rem; margin-left: 1rem; }
 .matron-logout { display: inline-flex; align-items: center; gap: 0.5rem; float: right; }
 .matron-logout button { padding: 0.25rem 0.6rem; border: 1px solid var(--matron-border); border-radius: var(--matron-radius); background: var(--matron-surface); }
 </style>
@@ -336,14 +337,22 @@ priv fn render_list_table(m: Model, rows: Vec<DbRow>) -> html.Html {
     html"<table><thead><tr>$heads</tr></thead><tbody>$body_rows</tbody></table>"
 }
 
-priv fn screen_list(m: Model, req: http.Request, can_create: bool, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
+priv fn screen_list(m: Model, req: http.Request, can_create: bool, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
     let query = match parse_list_query(req) {
         .Some(q) => q,
         .None => return gate_error_page(400u16, "Bad request", "The page number or query is invalid."),
     }
+    let scope: TableScope = match policy_scope(who.clone(), m.meta.table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
     let search_names = model_search_names(m)
     let term = query.term.clone()
-    let count_i64: i64 = match sql_count_rows(m.meta.table, search_names.view_of(), term) {
+    let count_i64: i64 = match sql_count_rows(m.meta.table, scope.clone(), search_names.view_of(), term) {
         .Ok(n) => n,
         .Err(_) => return gate_error_page(500u16, "Database error", "The list could not be read."),
     }
@@ -366,6 +375,7 @@ priv fn screen_list(m: Model, req: http.Request, can_create: bool, who: Principa
     }
     let rows: Vec<DbRow> = match sql_list_rows(
         m.meta.table,
+        scope,
         cols.view_of(),
         search_names.view_of(),
         query.term,
@@ -416,7 +426,11 @@ $table_html
 $pager
 </main>
 """
-    http_html_response(200u16, page_shell(theme, title, content, session_nav(who)))
+    let nav: html.Html = match nav_with_pages(who.clone()) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    http_html_response(200u16, page_shell(theme, title, content, nav))
 }
 
 priv fn parse_pk_value(sql_type: str, raw: str) -> Option<DbValue> {
@@ -448,7 +462,31 @@ priv fn parse_pk_value(sql_type: str, raw: str) -> Option<DbValue> {
     .Some(DbValue.Text(raw.clone()))
 }
 
-priv fn screen_detail(m: Model, req: http.Request, can_update: bool, can_delete: bool, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, std.sys.Clock } {
+@derive(Copy, Eq, Show)
+priv enum DetailScopeResult {
+    Allowed,
+    Denied,
+    PolicyFailed,
+    DbFailed,
+}
+
+priv fn detail_pk_in_action_scope(who: Principal, action: Action, table: str, pk_name: str, pk_val: DbValue) -> DetailScopeResult needs { Policy, sql.Db } {
+    let scope: TableScope = match policy_scope_action(who, action, table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return .PolicyFailed,
+    }
+    match sql_detail_row(table, scope, [pk_name.clone()], pk_name, pk_val.clone()) {
+        .Ok(.Some(_)) => .Allowed,
+        .Ok(.None) => .Denied,
+        .Err(_) => .DbFailed,
+    }
+}
+
+priv fn screen_detail(m: Model, req: http.Request, can_update: bool, can_delete: bool, actions: Vec<ModelAction>, who: Principal) -> http.Response needs { sql.Db, Site, Views, Identity, Policy, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
     let .Some(pk_name) = m.meta.pk else {
         return gate_error_page(404u16, "Not found", "This table has no primary key.")
     }
@@ -470,8 +508,13 @@ priv fn screen_detail(m: Model, req: http.Request, can_update: bool, can_delete:
     let .Some(pk_value) = parse_pk_value(sql_type, raw_id) else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
+    let scope: TableScope = match policy_scope(who.clone(), m.meta.table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
     let cols = model_columns_csv(m)
-    let row: Option<DbRow> = match sql_detail_row(m.meta.table, cols.view_of(), pk_name, pk_value) {
+    let pk_check: DbValue = pk_value.clone()
+    let row: Option<DbRow> = match sql_detail_row(m.meta.table, scope, cols.view_of(), pk_name, pk_value) {
         .Ok(r) => r,
         .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
     }
@@ -491,34 +534,70 @@ priv fn screen_detail(m: Model, req: http.Request, can_update: bool, can_delete:
         items.push(html"<dt>$label</dt><dd>$cell</dd>")
     }
     let title: str = m.meta.table.clone()
+    let table_name: str = m.meta.table.clone()
     let back_href: str = "/${m.meta.table}"
-    let edit_button: html.Html = if can_update {
+    let in_update_scope: bool = if can_update || actions.len() > 0u64 {
+        match detail_pk_in_action_scope(who.clone(), Action.Update, table_name.clone(), pk_name.clone(), pk_check.clone()) {
+            .Allowed => true,
+            .Denied => false,
+            .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            .DbFailed => return gate_error_page(500u16, "Database error", "The row could not be read."),
+        }
+    } else {
+        false
+    }
+    let in_delete_scope: bool = if can_delete {
+        match detail_pk_in_action_scope(who.clone(), Action.Delete, table_name.clone(), pk_name.clone(), pk_check.clone()) {
+            .Allowed => true,
+            .Denied => false,
+            .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            .DbFailed => return gate_error_page(500u16, "Database error", "The row could not be read."),
+        }
+    } else {
+        false
+    }
+    let edit_button: html.Html = if can_update && in_update_scope {
         let href = edit_url(m.meta.table, raw_id)
         html"<a class=\"matron-button\" href=\"$href\">Edit</a>"
     } else {
         html""
     }
-    let delete_button: html.Html = if can_delete {
+    let delete_button: html.Html = if can_delete && in_delete_scope {
         let href = delete_url(m.meta.table, raw_id)
         html"<a class=\"matron-button matron-danger\" href=\"$href\">Delete</a>"
     } else {
         html""
     }
+    let action_links: Vec<html.Html> = []
+    let action_table: str = m.meta.table.clone()
+    let action_row_id: str = raw_id.clone()
+    for ai in 0u64..actions.len() {
+        if in_update_scope {
+            let act = actions[ai]
+            let href: str = action_url(action_table, act.name, action_row_id)
+            action_links.push(html"<a class=\"matron-button\" href=\"$href\">${act.label}</a>")
+        }
+    }
+    let action_buttons: html.Html = html"$action_links"
     let content = html"""
 <div class="matron-banner">$banner</div>
 <main class="matron-main">
 <h1>$title</h1>
-<p><a href="$back_href">Back to list</a> $edit_button $delete_button</p>
+<p><a href="$back_href">Back to list</a> $edit_button $delete_button $action_buttons</p>
 <div class="matron-detail">
 <article><dl>$items</dl></article>
 <aside>$beside</aside>
 </div>
 </main>
 """
-    http_html_response(200u16, page_shell(theme, title, content, session_nav(who)))
+    let nav: html.Html = match nav_with_pages(who.clone()) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    http_html_response(200u16, page_shell(theme, title, content, nav))
 }
 
-priv fn screen_index(tables: Vec<str>, who: Principal) -> http.Response needs { Site, Views, Identity, std.sys.Clock } {
+priv fn screen_index(tables: Vec<str>, who: Principal) -> http.Response needs { Site, Views, Identity, Policy, std.sys.Clock } {
     let theme: Theme = Site.theme()
     let banner: html.Html = Views.top_banner()
     let links: Vec<html.Html> = []
@@ -539,5 +618,9 @@ priv fn screen_index(tables: Vec<str>, who: Principal) -> http.Response needs { 
 $body
 </main>
 """
-    http_html_response(200u16, page_shell(theme, "Matron", content, session_nav(who)))
+    let nav: html.Html = match nav_with_pages(who.clone()) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    http_html_response(200u16, page_shell(theme, "Matron", content, nav))
 }

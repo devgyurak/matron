@@ -65,6 +65,18 @@ priv fn gate_external_login_page(status: u16, login: str) -> http.Response {
     http_html_response(status, body)
 }
 
+priv fn gate_policy_action(who: Principal, action: str, table: str) -> GateDecision needs { Policy } {
+    try {
+        if Policy.allows_action(who, action, table)? {
+            GateDecision.Allowed
+        } else {
+            GateDecision.Denied
+        }
+    } catch {
+        AuthError { .. } => GateDecision.Failed,
+    }
+}
+
 priv fn gate_not_allowed_status(who: Principal, action: Action, table: str) -> Option<http.Response> needs { Policy } {
     match gate_policy(who, action, table) {
         GateDecision.Allowed => .None,
@@ -156,11 +168,17 @@ priv fn gate_model_index(models: Vec<Model>, table: str) -> Option<u64> {
 
 priv fn gate_index(who: Principal) -> http.Response needs { Site, Identity, Policy, Views, std.sys.Clock } {
     let models: Vec<Model> = Site.models()
+    let has_page: bool = match (try pages_any_allowed(who.clone())) {
+        .Ok(v) => v,
+        .Err(_) => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
     if models.len() == 0u64 {
-        match gate_policy(who, Action.Read, "") {
-            GateDecision.Denied => return gate_error_page(403u16, "Forbidden", "You may not read this table."),
-            GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
-            GateDecision.Allowed => {},
+        if !has_page {
+            match gate_policy(who, Action.Read, "") {
+                GateDecision.Denied => return gate_error_page(403u16, "Forbidden", "You may not read this table."),
+                GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+                GateDecision.Allowed => {},
+            }
         }
     }
     let allowed: Vec<str> = []
@@ -171,7 +189,7 @@ priv fn gate_index(who: Principal) -> http.Response needs { Site, Identity, Poli
             GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
         }
     }
-    if models.len() > 0u64 && allowed.len() == 0u64 {
+    if models.len() > 0u64 && allowed.len() == 0u64 && !has_page {
         return gate_error_page(403u16, "Forbidden", "You may not read this table.")
     }
     screen_index(allowed, who)
@@ -266,10 +284,66 @@ priv fn gate_model(who: Principal, rid: u32, req: http.Request) -> http.Response
     if rid == 1u32 {
         return screen_list(model, req, can_create, who)
     }
-    screen_detail(model, req, can_update, can_delete, who)
+    let allowed_actions: Vec<ModelAction> = []
+    let model_acts: Vec<ModelAction> = model_actions(model.clone())
+    let can_action_write: bool = if model_acts.len() > 0u64 {
+        match gate_policy(who.clone(), Action.Update, model.meta.table) {
+            GateDecision.Allowed => true,
+            GateDecision.Denied => false,
+            GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        }
+    } else {
+        false
+    }
+    for ai in 0u64..model_acts.len() {
+        let act = model_acts[ai].clone()
+        match gate_policy_action(who, act.name, model.meta.table) {
+            GateDecision.Allowed => if can_action_write { allowed_actions.push(act) },
+            GateDecision.Denied => {},
+            GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        }
+    }
+    screen_detail(model, req, can_update, can_delete, allowed_actions, who)
 }
 
-priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std.sys.Clock, std.sys.Random } {
+priv fn gate_action(who: Principal, rid: u32, req: http.Request) -> http.Response needs { Site, Identity, Policy, Views, Actions, sql.Db, std.sys.Clock } {
+    let table: str = http_decoded_param(req, 0u64) ?? ""
+    let action_name: str = http_decoded_param(req, 1u64) ?? ""
+    let models: Vec<Model> = Site.models()
+    let idx = match gate_model_index(models, table) {
+        .Some(i) => i,
+        .None => {
+            if gate_not_allowed_status(who, Action.Read, table) is .Some(res) {
+                return res
+            }
+            return gate_error_page(404u16, "Not found", "There is no registered model for this table.")
+        },
+    }
+    let model = models[idx]
+    if gate_not_allowed_status(who, Action.Read, model.meta.table) is .Some(res) {
+        return res
+    }
+    match gate_policy(who.clone(), Action.Update, model.meta.table) {
+        GateDecision.Allowed => {},
+        GateDecision.Denied => return gate_error_page(403u16, "Forbidden", "You may not perform this action."),
+        GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
+    match gate_policy_action(who.clone(), action_name.clone(), model.meta.table.clone()) {
+        GateDecision.Allowed => {},
+        GateDecision.Denied => return gate_error_page(403u16, "Forbidden", "You may not perform this action."),
+        GateDecision.Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
+    let act: ModelAction = match model_action_find(model.clone(), action_name) {
+        .Some(a) => a,
+        .None => return gate_error_page(404u16, "Not found", "There is no such action for this model."),
+    }
+    if rid == 30u32 {
+        return screen_action_get(model, act, req, who)
+    }
+    screen_action_post(model, act, req, who)
+}
+
+priv layer AppLayer: http.App needs { Site, Identity, Policy, Actions, Pages, sql.Db, Views, std.sys.Clock, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let login_url: str = Site.login_url()
         if !valid_login_url(login_url) {
@@ -287,9 +361,30 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
                 reason: move message,
             }
         }
+        if Policy.validate() is .Some(message) {
+            fail http.RouteConflict.InvalidPattern {
+                index: 0u64,
+                path: "",
+                reason: move message,
+            }
+        }
+        if validate_pages(Site.pages()) is .Some(message) {
+            fail http.RouteConflict.InvalidPattern {
+                index: 0u64,
+                path: "",
+                reason: move message,
+            }
+        }
+        if Identity.validate() is .Some(message) {
+            fail http.RouteConflict.InvalidPattern {
+                index: 0u64,
+                path: "",
+                reason: move message,
+            }
+        }
         let has_writes: bool = false
         for i in 0u64..models.len() {
-            if model_has_form(models[i]) {
+            if model_has_form(models[i]) || model_has_actions(models[i]) {
                 has_writes = true
             }
         }
@@ -353,6 +448,22 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
                     }
                 }
             }
+            if Policy.roles_required() {
+                if !sql_table_has_columns(ADMIN_ROLES_TABLE, ["username", "role"]) {
+                    fail http.RouteConflict.InvalidPattern {
+                        index: 0u64,
+                        path: "",
+                        reason: "Matron table matron_admin_roles is missing or has the wrong columns; run matron.role_migrations(start_version) and matron.role_fk_migration(next_free_version) when Session and Policy.ByRole are combined",
+                    }
+                }
+                if !sql_roles_account_fk_present() {
+                    fail http.RouteConflict.InvalidPattern {
+                        index: 0u64,
+                        path: "",
+                        reason: "Matron table matron_admin_roles needs its account foreign key; run matron.role_fk_migration(next_free_version)",
+                    }
+                }
+            }
         }
         http_add_get(mut b, "/", 0u32)?
         http_add_get(mut b, "/{table}", 1u32)?
@@ -364,6 +475,9 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
         http_add_post(mut b, "/~matron/{table}/edit", 13u32)?
         http_add_get(mut b, "/~matron/{table}/delete", 14u32)?
         http_add_post(mut b, "/~matron/{table}/delete", 15u32)?
+        http_add_get(mut b, "/~matron/action/{table}/{action}", 30u32)?
+        http_add_post(mut b, "/~matron/action/{table}/{action}", 31u32)?
+        http_add_get(mut b, "/~matron/page/{page}/show", 40u32)?
         if session_screens {
             http_add_get(mut b, LOGIN_PATH, 20u32)?
             http_add_post(mut b, LOGIN_PATH, 21u32)?
@@ -406,6 +520,12 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
         if rid == 10u32 || rid == 11u32 || rid == 12u32 || rid == 13u32 || rid == 14u32 || rid == 15u32 {
             return gate_write(who, rid, req)
         }
+        if rid == 30u32 || rid == 31u32 {
+            return gate_action(who, rid, req)
+        }
+        if rid == 40u32 {
+            return screen_page(who, req)
+        }
         if rid == 22u32 {
             return screen_logout_post(who, req)
         }
@@ -420,4 +540,4 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, sql.Db, Views, std
 
 /// Provide this bundle to mount the admin screens. Add a wrapping `matron.Views` layer
 /// beside it to customize extra areas.
-pub bundle App = { AppLayer, Views.Default }
+pub bundle App = { AppLayer, Views.Default, Actions.Default, Pages.Default }

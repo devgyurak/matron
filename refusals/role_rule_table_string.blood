@@ -1,0 +1,15 @@
+/// Role rule written with a table name string instead of a typed column: type_mismatch.
+/// expect: expected `sql.Col<?0>`
+/// expect: found `str`
+namespace matron.refusals
+
+@derive(sql.Table)
+@sql.Table(name: "refusal_role_items")
+priv struct RefusalRoleItem {
+    priv id: i64,
+    priv branch: str,
+}
+
+priv fn bad() {
+    matron.role_rule("reader", "refusal_role_items", [matron.Action.Read])
+}

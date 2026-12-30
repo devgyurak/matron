@@ -230,6 +230,7 @@ priv fn change_draft(who: Principal, move action: str, table: str, now_ns: i64) 
 priv fn write_create_record(
     m: Model,
     who: Principal,
+    scope: TableScope,
     form: ValidatedForm,
     now_ns: i64,
     csrf_key: str,
@@ -240,6 +241,7 @@ priv fn write_create_record(
     let draft: ChangeLogDraft = change_draft(who, "create", m.meta.table, now_ns)
     sql_write_create(
         m.meta.table,
+        scope,
         form.names.view_of(),
         form.values,
         pk_name,
@@ -251,23 +253,25 @@ priv fn write_create_record(
 priv fn write_update_record(
     m: Model,
     who: Principal,
+    scope: TableScope,
     pk_val: DbValue,
     version_token: str,
     form: ValidatedForm,
     now_ns: i64,
-    scope_key: str,
+    csrf_key: str,
 ) -> Result<WriteResult, WriteFailure> needs { sql.Db } {
     let .Some(pk_name) = m.meta.pk else { return .Err(WriteFailure.Database) }
     let all_cols = model_columns_csv(m)
     let draft: ChangeLogDraft = change_draft(who, "update", m.meta.table, now_ns)
     sql_write_update(
         m.meta.table,
+        scope,
         all_cols.view_of(),
         pk_name,
         pk_val,
         form.names.view_of(),
         form.values,
-        scope_key,
+        csrf_key,
         version_token,
         draft,
     )

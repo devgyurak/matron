@@ -13,6 +13,9 @@ pub const ADMIN_SESSIONS_TABLE: str = "matron_admin_sessions"
 /// Internal per-row revision table used by edit and delete version tokens.
 pub const ROW_VERSIONS_TABLE: str = "matron_row_versions"
 
+/// Role storage table used when Identity.Session and Policy.ByRole are combined.
+pub const ADMIN_ROLES_TABLE: str = "matron_admin_roles"
+
 /// Matron-owned migrations starting at `start_version`. Pass the next free version in the app's own
 /// migration sequence so `sql.migrate` never sees a new Matron version older than an applied app
 /// migration.
@@ -39,4 +42,28 @@ pub fn migrations(start_version: i64) -> Vec<sql.Migration> {
             up: "CREATE TABLE IF NOT EXISTS matron_row_versions (table_name TEXT NOT NULL, row_key TEXT NOT NULL, revision BIGINT NOT NULL, PRIMARY KEY (table_name, row_key))",
         },
     ]
+}
+
+/// Role table for apps combining Identity.Session and Policy.ByRole. Keep separate from
+/// `migrations(start_version)` so phase 1-3 apps keep their migration numbers. Fresh apps also run
+/// `role_fk_migration(next_free_version)` (or pass an unused version with their own sequence).
+pub fn role_migrations(start_version: i64) -> Vec<sql.Migration> {
+    [
+        sql.Migration {
+            version: start_version,
+            name: "matron_admin_roles",
+            up: "CREATE TABLE IF NOT EXISTS matron_admin_roles (username TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (username, role))",
+        },
+    ]
+}
+
+/// Rebuild `matron_admin_roles` with a cascading account foreign key while preserving grants for
+/// existing accounts. The app assigns `version` from its own free migration number so an existing
+/// app migration at a nearby version never collides.
+pub fn role_fk_migration(version: i64) -> sql.Migration {
+    sql.Migration {
+        version,
+        name: "matron_admin_roles_fk",
+        up: "CREATE TABLE matron_admin_roles_fk (username TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (username, role), FOREIGN KEY (username) REFERENCES matron_admin_accounts(username) ON DELETE CASCADE ON UPDATE CASCADE); INSERT INTO matron_admin_roles_fk (username, role) SELECT r.username, r.role FROM matron_admin_roles r JOIN matron_admin_accounts a ON a.username = r.username; DROP TABLE matron_admin_roles; ALTER TABLE matron_admin_roles_fk RENAME TO matron_admin_roles",
+    }
 }

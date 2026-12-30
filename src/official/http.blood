@@ -334,6 +334,73 @@ priv fn http_method_name(req: http.Request) -> str {
     }
 }
 
+/// Look up one header while detecting duplicates in the raw request head. `http.Request.header`
+/// returns only one value, so duplicate security headers are counted here.
+priv fn http_unique_header(req: http.Request, name: str) -> HeaderLookup {
+    let head: http.RequestHead = http.Request.head(req.clone())
+    let raw = http.Request.into_rx(req.clone())
+    let bs: [u8] = raw.view_of()
+    let start: u64 = head.headers.off.to_u64()
+    let end: u64 = start + head.headers.len.to_u64()
+    if bs.len() == 0u64 || start >= end || end > bs.len() {
+        return HeaderLookup.Absent
+    }
+    let i: u64 = start
+    let found: bool = false
+    let value: str = ""
+    while i < end {
+        let line_start: u64 = i
+        while i < end && bs[i] != '\n' {
+            i += 1u64
+        }
+        let line_end: u64 = if i > line_start && bs[i - 1u64] == '\r' { i - 1u64 } else { i }
+        if i < end && bs[i] == '\n' {
+            i += 1u64
+        }
+        if line_end == line_start {
+            break
+        }
+        let colon: u64 = 0u64
+        let has_colon: bool = false
+        for j in line_start..line_end {
+            if !has_colon && bs[j] == ':' {
+                colon = j
+                has_colon = true
+            }
+        }
+        if !has_colon {
+            continue
+        }
+        let header_name: str = match (try std.bytes.to_str(bs[line_start..colon])) {
+            .Ok(s) => s,
+            .Err(_) => "",
+        }
+        if !std.text.eq_ignore_ascii_case(header_name, name) {
+            continue
+        }
+        let vstart: u64 = colon + 1u64
+        let vend: u64 = line_end
+        let vs: u64 = vstart
+        while vs < vend && (bs[vs] == ' ' || bs[vs] == '\t') {
+            vs += 1u64
+        }
+        let vstr: str = match (try std.bytes.to_str(bs[vs..vend])) {
+            .Ok(s) => s.trim().clone(),
+            .Err(_) => "",
+        }
+        if found {
+            return HeaderLookup.Duplicate
+        }
+        found = true
+        value = vstr
+    }
+    if found {
+        HeaderLookup.One(value)
+    } else {
+        HeaderLookup.Absent
+    }
+}
+
 /// Apply Matron's security headers to a response produced by the HTTP layer itself.
 priv fn http_secure_existing(move res: http.Response) -> http.Response {
     http_secure(move res)

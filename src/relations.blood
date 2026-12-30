@@ -26,12 +26,16 @@ priv fn relation_target_rows(
     term: Option<str>,
     limit: u64,
 ) -> TargetRowsOutcome needs { Policy, sql.Db } {
-    match gate_policy(who, Action.Read, spec.target_table) {
+    match gate_policy(who.clone(), Action.Read, spec.target_table.clone()) {
         GateDecision.Denied => return .Denied,
         GateDecision.Failed => return .PolicyFailed,
         GateDecision.Allowed => {},
     }
-    match sql_fk_target_rows(spec.target_table, spec.key_col, spec.label_col, term, limit) {
+    let scope: TableScope = match policy_scope(who, spec.target_table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return .PolicyFailed,
+    }
+    match sql_fk_target_rows(spec.target_table, scope, spec.key_col, spec.label_col, term, limit) {
         .Ok(rows) => .Rows(rows),
         .Err(_) => .DbFailed,
     }
@@ -43,12 +47,16 @@ priv fn relation_target_lookup_value(
     spec: ForeignKeySpec,
     move key_val: DbValue,
 ) -> TargetLookupOutcome needs { Policy, sql.Db } {
-    match gate_policy(who, Action.Read, spec.target_table) {
+    match gate_policy(who.clone(), Action.Read, spec.target_table.clone()) {
         GateDecision.Denied => return .Denied,
         GateDecision.Failed => return .PolicyFailed,
         GateDecision.Allowed => {},
     }
-    match sql_fk_target_lookup_value(spec.target_table, spec.key_col, spec.label_col, move key_val) {
+    let scope: TableScope = match policy_scope(who, spec.target_table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return .PolicyFailed,
+    }
+    match sql_fk_target_lookup_value(spec.target_table, scope, spec.key_col, spec.label_col, move key_val) {
         .Ok(.Some(row)) => .Found(row),
         .Ok(.None) => .NotFound,
         .Err(_) => .DbFailed,
@@ -61,16 +69,20 @@ priv fn relation_target_lookup_text(
     spec: ForeignKeySpec,
     raw_key: str,
 ) -> TargetLookupOutcome needs { Policy, sql.Db } {
-    match gate_policy(who, Action.Read, spec.target_table) {
+    match gate_policy(who.clone(), Action.Read, spec.target_table.clone()) {
         GateDecision.Denied => return .Denied,
         GateDecision.Failed => return .PolicyFailed,
         GateDecision.Allowed => {},
+    }
+    let scope: TableScope = match policy_scope(who, spec.target_table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return .PolicyFailed,
     }
     let key_val: DbValue = match parse_typed(spec.key_type, true, raw_key.clone()) {
         .Ok(v) => v,
         .Err(_) => return .NotFound,
     }
-    match sql_fk_target_lookup_value(spec.target_table, spec.key_col, spec.label_col, key_val.clone()) {
+    match sql_fk_target_lookup_value(spec.target_table.clone(), scope.clone(), spec.key_col.clone(), spec.label_col.clone(), key_val.clone()) {
         .Ok(.Some(row)) => .Found(row),
         .Ok(.None) => {
             if spec.key_type is .F32 {
@@ -78,7 +90,7 @@ priv fn relation_target_lookup_text(
                     DbValue.Real(f) => DbValue.Real(f.to_f32().to_f64()),
                     other => other,
                 }
-                match sql_fk_target_lookup_value(spec.target_table, spec.key_col, spec.label_col, widened) {
+                match sql_fk_target_lookup_value(spec.target_table, scope, spec.key_col, spec.label_col, widened) {
                     .Ok(.Some(row)) => .Found(row),
                     .Ok(.None) => .NotFound,
                     .Err(_) => .DbFailed,
@@ -93,7 +105,7 @@ priv fn relation_target_lookup_text(
 
 /// Related foreign-key child query with the table action policy checked before any row is read.
 priv enum FkRowsOutcome {
-    Rows(Vec<DbRow>),
+    Rows(Vec<DbRow>, bool),
     Denied,
     PolicyFailed,
     DbFailed,
@@ -113,16 +125,26 @@ priv fn relation_fk_children(
     order_cols: [str],
     limit: u64,
 ) -> FkRowsOutcome needs { Policy, sql.Db } {
-    match gate_policy(who, action, child_table) {
+    match gate_policy(who.clone(), action, child_table.clone()) {
         GateDecision.Denied => return .Denied,
         GateDecision.Failed => return .PolicyFailed,
         GateDecision.Allowed => {},
     }
+    let child_scope: TableScope = match policy_scope_action(who, action, child_table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return .PolicyFailed,
+    }
+    // The parent row was already selected under its own scope before its key values were passed
+    // in. The join reads only the parent keys for that one row, so the child action scope is the
+    // row restriction on the result; filtering the parent side again would hide real children.
+    let parent_scope: TableScope = scope_all()
     match sql_tx_select_fk_children(
         tx,
         child_table,
+        child_scope,
         child_cols,
         parent_table,
+        parent_scope,
         parent_cols,
         child_key_cols,
         parent_key_cols,
@@ -130,7 +152,7 @@ priv fn relation_fk_children(
         order_cols,
         limit,
     ) {
-        .Ok(rows) => .Rows(rows),
+        .Ok(pair) => .Rows(pair.0, pair.1),
         .Err(_) => .DbFailed,
     }
 }
@@ -147,8 +169,11 @@ priv enum FkAction {
 
 priv struct CatalogColumn {
     priv name: str,
+    priv sql_type: str,
     priv nullable: bool,
     priv default_expr: Option<str>,
+    priv generated: bool,
+    priv collation: str,
 }
 
 priv struct CatalogTable {
@@ -172,6 +197,7 @@ priv struct UnresolvedFk {
     priv child_table: str,
     priv parent_table: str,
     priv parent_in_catalog: bool,
+    priv on_update: Option<FkAction>,
 }
 
 priv struct Catalog {
@@ -299,6 +325,15 @@ priv fn catalog_column_names(table: CatalogTable) -> Vec<str> {
     out
 }
 
+priv fn catalog_table_has_generated(table: CatalogTable) -> bool {
+    for i in 0u64..table.columns.len() {
+        if table.columns[i].generated {
+            return true
+        }
+    }
+    false
+}
+
 priv fn catalog_sort_pk(move parts: Vec<PkPart>) -> Vec<str> {
     if parts.len() > 1u64 {
         let _ = std.Vec.sort_by_key<PkPart, i64>(mut parts, { p: PkPart => p.ord })
@@ -321,21 +356,24 @@ priv fn catalog_add_column(
     move tables: Vec<CatalogTable>,
     table_name: str,
     col_name: str,
+    sql_type: str,
     nullable: bool,
     default_expr: Option<str>,
+    generated: bool,
+    collation: str,
     case_insensitive: bool,
 ) -> Vec<CatalogTable> {
     let tables_out = tables
     for i in 0u64..tables_out.len() {
         if tables_out[i].name == table_name {
-            tables_out[i].columns.push(CatalogColumn { name: col_name.clone(), nullable, default_expr: default_expr.clone() })
+            tables_out[i].columns.push(CatalogColumn { name: col_name.clone(), sql_type: sql_type.clone(), nullable, default_expr: default_expr.clone(), generated, collation: collation.clone() })
             return tables_out
         }
     }
     if case_insensitive {
         for i in 0u64..tables_out.len() {
             if catalog_name_eq(tables_out[i].name, table_name) {
-                tables_out[i].columns.push(CatalogColumn { name: col_name.clone(), nullable, default_expr: default_expr.clone() })
+                tables_out[i].columns.push(CatalogColumn { name: col_name.clone(), sql_type: sql_type.clone(), nullable, default_expr: default_expr.clone(), generated, collation: collation.clone() })
                 return tables_out
             }
         }
@@ -374,6 +412,7 @@ priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey
                     child_table: raw.child_table.clone(),
                     parent_table: raw.parent_table.clone(),
                     parent_in_catalog: catalog_tables_find_mode(tables, raw.parent_table.clone(), case_insensitive) is .Some { .. },
+                    on_update: .Some(raw.on_update),
                 })
                 continue
             },
@@ -385,6 +424,7 @@ priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey
                     child_table: tables[child_idx].name.clone(),
                     parent_table: raw.parent_table.clone(),
                     parent_in_catalog: false,
+                    on_update: .Some(raw.on_update),
                 })
                 continue
             },
@@ -392,7 +432,7 @@ priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey
         let child_table: CatalogTable = tables[child_idx].clone()
         let parent_table: CatalogTable = tables[parent_idx].clone()
         if raw.child_cols.len() == 0u64 || raw.child_cols.len() != raw.parent_cols.len() {
-            bad.push(UnresolvedFk { child_table: child_table.name.clone(), parent_table: parent_table.name.clone(), parent_in_catalog: true })
+            bad.push(UnresolvedFk { child_table: child_table.name.clone(), parent_table: parent_table.name.clone(), parent_in_catalog: true, on_update: .Some(raw.on_update) })
             continue
         }
         let child_cols: Vec<str> = []
@@ -439,7 +479,7 @@ priv fn catalog_normalize_fks(tables: Vec<CatalogTable>, raw_fks: Vec<ForeignKey
             }
         }
         if mut_invalid {
-            bad.push(UnresolvedFk { child_table: child_table.name.clone(), parent_table: parent_table.name.clone(), parent_in_catalog: true })
+            bad.push(UnresolvedFk { child_table: child_table.name.clone(), parent_table: parent_table.name.clone(), parent_in_catalog: true, on_update: .Some(raw.on_update) })
             continue
         }
         out.push(ForeignKey {
@@ -500,9 +540,89 @@ priv fn catalog_apply_registered_names(cat: Catalog, names: Vec<str>, case_insen
             child_table: registered_table_name(names, cat.unresolved_fks[i].child_table.clone(), case_insensitive),
             parent_table: registered_table_name(names, cat.unresolved_fks[i].parent_table.clone(), case_insensitive),
             parent_in_catalog: cat.unresolved_fks[i].parent_in_catalog,
+            on_update: cat.unresolved_fks[i].on_update,
         })
     }
     Catalog { tables: out_tables, fks: out_fks, unresolved_fks: out_bad }
+}
+
+/// Whether changing any of `cols` on `table` would make the database modify related rows through
+/// an `ON UPDATE` action. Such edits are refused until related-row authorization and logging can
+/// run in the same transaction.
+priv fn fk_update_modifies_rows(cat: Catalog, table: str, cols: Vec<str>) -> bool needs { sql.Db } {
+    if cols.len() == 0u64 {
+        return false
+    }
+    for fi in 0u64..cat.fks.len() {
+        let fk: ForeignKey = cat.fks[fi].clone()
+        let modifies: bool = fk.on_update is .Cascade || fk.on_update is .SetNull || fk.on_update is .SetDefault
+        if !modifies {
+            continue
+        }
+        let same_table: bool = if sql_is_postgres() {
+            fk.parent_table == table
+        } else {
+            catalog_name_eq(fk.parent_table, table)
+        }
+        if !same_table {
+            continue
+        }
+        let generated_cols: Vec<str> = []
+        for ti in 0u64..cat.tables.len() {
+            let same_meta: bool = if sql_is_postgres() {
+                cat.tables[ti].name == table
+            } else {
+                catalog_name_eq(cat.tables[ti].name, table)
+            }
+            if same_meta {
+                for ci in 0u64..cat.tables[ti].columns.len() {
+                    if cat.tables[ti].columns[ci].generated {
+                        generated_cols.push(cat.tables[ti].columns[ci].name.clone())
+                    }
+                }
+            }
+        }
+        for pi in 0u64..fk.parent_cols.len() {
+            for ci in 0u64..cols.len() {
+                let same_col: bool = if sql_is_postgres() {
+                    fk.parent_cols[pi] == cols[ci]
+                } else {
+                    catalog_name_eq(fk.parent_cols[pi], cols[ci])
+                }
+                if same_col {
+                    return true
+                }
+            }
+            for gi in 0u64..generated_cols.len() {
+                let same_col: bool = if sql_is_postgres() {
+                    fk.parent_cols[pi] == generated_cols[gi]
+                } else {
+                    catalog_name_eq(fk.parent_cols[pi], generated_cols[gi])
+                }
+                if same_col {
+                    return true
+                }
+            }
+        }
+    }
+    for ui in 0u64..cat.unresolved_fks.len() {
+        let u: UnresolvedFk = cat.unresolved_fks[ui].clone()
+        if !u.parent_in_catalog {
+            continue
+        }
+        let same_table: bool = if sql_is_postgres() {
+            u.parent_table == table
+        } else {
+            catalog_name_eq(u.parent_table, table)
+        }
+        if same_table {
+            match u.on_update {
+                .Some(.NoAction) | .Some(.Restrict) => {},
+                _ => return true,
+            }
+        }
+    }
+    false
 }
 
 /// Load tables, columns, primary keys and every foreign key from the active database catalog.
@@ -535,6 +655,9 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
                 .Some(s) => s,
                 .None => return .Err(DbFailure {}),
             }
+            let sql_type: str = if 5u64 < cols[i].vals.len() { row_text(cols[i].clone(), 5u64) ?? "" } else { "" }
+            let generated: bool = if 6u64 < cols[i].vals.len() { db_true_value(cols[i].vals[6].clone()) } else { false }
+            let collation: str = if 7u64 < cols[i].vals.len() { row_text(cols[i].clone(), 7u64) ?? "" } else { "" }
             let nullable: bool = if 2u64 < cols[i].vals.len() { !db_true_value(cols[i].vals[2].clone()) } else { true }
             let has_default: bool = if 3u64 < cols[i].vals.len() { db_true_value(cols[i].vals[3].clone()) } else { false }
             let default_expr: Option<str> = if has_default {
@@ -545,7 +668,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
             } else {
                 Option<str>.None
             }
-            tables = catalog_add_column(move tables, table_name.clone(), col_name.clone(), nullable, default_expr, case_insensitive_names)
+            tables = catalog_add_column(move tables, table_name.clone(), col_name.clone(), sql_type, nullable, default_expr, generated, collation, case_insensitive_names)
         }
         let pks = match sql_tx_pg_pks(tx) {
             .Ok(v) => v,
@@ -599,6 +722,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
                     child_table: child_table.clone(),
                     parent_table: parent_table.clone(),
                     parent_in_catalog: parent_current,
+                    on_update: upd_action,
                 })
             }
             let on_delete: FkAction = action ?? FkAction.NoAction
@@ -642,7 +766,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
                     full_match: match_text == "f",
                 })
             } else if child_current && parent_current && mut_invalid {
-                unresolved_fks.push(UnresolvedFk { child_table: child_table.clone(), parent_table: parent_table.clone(), parent_in_catalog: true })
+                unresolved_fks.push(UnresolvedFk { child_table: child_table.clone(), parent_table: parent_table.clone(), parent_in_catalog: true, on_update: upd_action })
             }
             i = j
             if j == 0u64 { break }
@@ -660,15 +784,22 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
             .Ok(v) => v,
             .Err(_) => return .Err(DbFailure {}),
         }
+        let collations = match sql_tx_sqlite_table_collations(tx, table_name.clone()) {
+            .Ok(v) => v,
+            .Err(_) => return .Err(DbFailure {}),
+        }
         let pk_parts: Vec<PkPart> = []
         for ri in 0u64..info.len() {
-            if 6u64 < info[ri].vals.len() && db_int_value(info[ri].vals[6].clone()) is .Some(1i64) {
+            let hidden_kind: i64 = if 6u64 < info[ri].vals.len() { db_int_value(info[ri].vals[6].clone()) ?? 0i64 } else { 0i64 }
+            if hidden_kind == 1i64 {
                 continue
             }
+            let generated: bool = hidden_kind == 2i64 || hidden_kind == 3i64
             let col_name: str = match row_text(info[ri].clone(), 1u64) {
                 .Some(s) => s,
                 .None => return .Err(DbFailure {}),
             }
+            let sql_type: str = row_text(info[ri].clone(), 2u64) ?? ""
             let notnull: bool = if 3u64 < info[ri].vals.len() { db_true_value(info[ri].vals[3].clone()) } else { false }
             let default_expr: Option<str> = if 4u64 < info[ri].vals.len() {
                 match info[ri].vals[4].clone() {
@@ -684,7 +815,13 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
                 pk_parts.push(PkPart { ord: pk_ord, name: col_name.clone() })
             }
             let nullable: bool = !notnull && pk_ord == 0i64
-            tables = catalog_add_column(move tables, table_name, col_name, nullable, default_expr, case_insensitive_names)
+            let collation: str = ""
+            for ci2 in 0u64..collations.len() {
+                if catalog_name_eq(collations[ci2].0, col_name) {
+                    collation = collations[ci2].1.clone()
+                }
+            }
+            tables = catalog_add_column(move tables, table_name, col_name, sql_type, nullable, default_expr, generated, collation, case_insensitive_names)
         }
         let pk_names: Vec<str> = catalog_sort_pk(move pk_parts)
         for pki in 0u64..pk_names.len() {
@@ -769,6 +906,7 @@ priv fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, 
                     child_table: child_table.clone(),
                     parent_table: parent_table.clone(),
                     parent_in_catalog: catalog_tables_find_mode(tables.clone(), parent_table, case_insensitive_names) is .Some { .. },
+                    on_update: upd_action,
                 })
             }
             i = j
@@ -803,6 +941,7 @@ priv struct ImpactUpdateRow {
     priv row: ImpactRow,
     priv columns: Vec<str>,
     priv null_columns: Vec<str>,
+    priv planned_vals: Vec<DbValue>,
 }
 
 priv const MAX_BLOCKING_ROWS: u64 = 100u64
@@ -824,6 +963,8 @@ priv struct DefaultCheck {
     priv source_nullable: Vec<bool>,
     priv full_match: bool,
     priv child_row: ImpactRow,
+    priv child_cols: Vec<str>,
+    priv set_cols: Vec<str>,
 }
 
 priv struct DeleteImpact {
@@ -887,6 +1028,52 @@ priv fn make_impact_row(table: CatalogTable, vals: Vec<DbValue>, is_root: bool) 
         vals: vals.clone(),
         is_root,
     })
+}
+
+priv fn impact_row_col_index(row: ImpactRow, name: str) -> Option<u64> {
+    for i in 0u64..row.cols.len() {
+        if row.cols[i] == name {
+            return .Some(i)
+        }
+    }
+    for i in 0u64..row.cols.len() {
+        if catalog_name_eq(row.cols[i], name) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn row_matches_scope_planned(
+    tx: sql.Tx,
+    meta: CatalogTable,
+    row: ImpactRow,
+    vals: Vec<DbValue>,
+    scope: TableScope,
+) -> Result<bool, DbFailure> needs { sql.Db } {
+    let types: Vec<str> = Vec.with_capacity<str>(row.cols.len())
+    let collations: Vec<str> = Vec.with_capacity<str>(row.cols.len())
+    for i in 0u64..row.cols.len() {
+        match catalog_column_index(meta, row.cols[i].clone()) {
+            .Some(ci) => {
+                types.push(meta.columns[ci].sql_type.clone())
+                collations.push(meta.columns[ci].collation.clone())
+            },
+            .None => return .Err(DbFailure {}),
+        }
+    }
+    sql_tx_row_matches_scope(
+        tx,
+        row.table.clone(),
+        row.pk_cols.clone(),
+        row.pk_vals.clone(),
+        row.cols.clone(),
+        types,
+        collations,
+        row.vals.clone(),
+        vals,
+        scope,
+    )
 }
 
 priv fn impact_row_by_col(row: ImpactRow, name: str) -> Option<DbValue> {
@@ -978,7 +1165,8 @@ priv fn impact_updated_add(
             list
         },
         .None => {
-            list.push(ImpactUpdateRow { row: row.clone(), columns: columns.clone(), null_columns: null_columns.clone() })
+            let planned: Vec<DbValue> = row.vals.clone()
+            list.push(ImpactUpdateRow { row: row.clone(), columns: columns.clone(), null_columns: null_columns.clone(), planned_vals: planned })
             list
         },
     }
@@ -1154,6 +1342,7 @@ priv fn compute_impact(
     cat: Catalog,
     root_table: str,
     root_pk_col: str,
+    root_scope: TableScope,
     move root_pk_val: DbValue,
 ) -> ImpactOutcome needs { Policy, sql.Db } {
     let lock_tables: Vec<str> = impact_lock_tables(cat, root_table.clone())
@@ -1163,7 +1352,7 @@ priv fn compute_impact(
     }
     let root_cols: Vec<str> = catalog_column_names(root_meta.clone())
     let root_filters: Vec<(str, DbValue)> = [(root_pk_col.clone(), root_pk_val)]
-    let root_rows: Vec<DbRow> = match sql_tx_select_where(tx, root_table.clone(), root_cols, root_filters, [], 2u64) {
+    let root_rows: Vec<DbRow> = match sql_tx_select_where(tx, root_table.clone(), root_scope, root_cols, root_filters, [], 2u64) {
         .Ok(r) => r,
         .Err(_) => return .DbFailed,
     }
@@ -1237,7 +1426,17 @@ priv fn compute_impact(
                 child_pk,
                 DELETE_IMPACT_LIMIT + 1u64,
             ) {
-                .Rows(r) => r,
+                .Rows(r, hidden) => {
+                    if hidden {
+                        policy_denied = true
+                        match fk.on_delete {
+                            .Cascade => hidden_delete = true,
+                            .SetNull | .SetDefault => hidden_update = true,
+                            .NoAction | .Restrict => hidden_blocking = true,
+                        }
+                    }
+                    r
+                },
                 .Denied => {
                     policy_denied = true
                     match fk.on_delete {
@@ -1253,6 +1452,19 @@ priv fn compute_impact(
             if rows.len() > 0u64 && child_meta.pk.len() == 0u64 {
                 unresolved = true
                 break
+            }
+            if rows.len() > 0u64 && (fk.on_delete is .SetNull || fk.on_delete is .SetDefault)
+                && catalog_table_has_generated(child_meta.clone()) {
+                // Planned post-update values cannot recompute generated columns without evaluating
+                // their expressions; refuse only when the child update scope could be affected.
+                let child_update_scope: TableScope = match policy_scope_action(who, Action.Update, fk.child_table.clone()) {
+                    .Scoped(scope) => scope,
+                    .Failed => return .PolicyFailed,
+                };
+                if child_update_scope.condition is .Some {
+                    unresolved = true
+                    break
+                }
             }
             for ri in 0u64..rows.len() {
                 if unresolved || limit_exceeded {
@@ -1363,6 +1575,8 @@ priv fn compute_impact(
                                         source_nullable,
                                         full_match: fk.full_match,
                                         child_row: child_row.clone(),
+                                        child_cols: fk.child_cols.clone(),
+                                        set_cols: fk.set_cols.clone(),
                                     })
                                 }
                             }
@@ -1371,7 +1585,32 @@ priv fn compute_impact(
                                 blocking = b2
                                 if skipped { blocking_truncated = true }
                             } else {
+                                let upd_table: str = child_row.table.clone()
+                                let upd_key: str = child_row.key_fp.clone()
                                 updated = impact_updated_add(move updated, child_row, update_cols, null_cols)
+                                if fk.on_delete is .SetNull {
+                                    match impact_updated_index(updated, upd_table, upd_key) {
+                                        .Some(ui) => {
+                                            for ci in 0u64..fk.set_cols.len() {
+                                                match impact_row_col_index(updated[ui].row, fk.set_cols[ci].clone()) {
+                                                    .Some(idx) => if idx < updated[ui].planned_vals.len() {
+                                                        let planned: Vec<DbValue> = updated[ui].planned_vals.clone()
+                                                        planned[idx] = DbValue.Null
+                                                        updated[ui].planned_vals = planned
+                                                    } else {
+                                                        unresolved = true
+                                                        break
+                                                    },
+                                                    .None => {
+                                                        unresolved = true
+                                                        break
+                                                    },
+                                                }
+                                            }
+                                        },
+                                        .None => unresolved = true,
+                                    }
+                                }
                             }
                         }
                     },
@@ -1449,6 +1688,28 @@ priv fn compute_impact(
                 }
                 values.push(value)
             }
+            let planned_ok: bool = true
+            match impact_updated_index(updated, check.child_row.table.clone(), check.child_row.key_fp.clone()) {
+                .Some(ui) => {
+                    for ci in 0u64..check.child_cols.len() {
+                        if check.set_cols.contains(check.child_cols[ci].clone()) {
+                            match impact_row_col_index(check.child_row, check.child_cols[ci].clone()) {
+                                .Some(idx) => if idx < updated[ui].planned_vals.len() {
+                                    updated[ui].planned_vals[idx] = values[ci].clone()
+                                } else {
+                                    planned_ok = false
+                                },
+                                .None => planned_ok = false,
+                            }
+                        }
+                    }
+                },
+                .None => {},
+            }
+            if !planned_ok {
+                unresolved = true
+                break
+            }
             if !mut_valid || not_null_violation {
                 let (b2, skipped) = impact_blocking_add_capped(move blocking, check.child_row, true)
                 blocking = b2
@@ -1483,7 +1744,11 @@ priv fn compute_impact(
             for ci in 0u64..check.parent_cols.len() {
                 filters.push((check.parent_cols[ci].clone(), values[ci].clone()))
             }
-            let parent_rows: Vec<DbRow> = match sql_tx_select_where(tx, check.parent_table.clone(), parent_cols, filters, [], 2u64) {
+            let parent_scope: TableScope = match policy_scope(who, check.parent_table.clone()) {
+                .Scoped(s) => s,
+                .Failed => return .PolicyFailed,
+            }
+            let parent_rows: Vec<DbRow> = match sql_tx_select_where(tx, check.parent_table.clone(), parent_scope, parent_cols, filters, [], 2u64) {
                 .Ok(r) => r,
                 .Err(_) => return .DbFailed,
             }
@@ -1508,12 +1773,62 @@ priv fn compute_impact(
             }
         }
     }
+    if !unresolved && !limit_exceeded && updated.len() > 0u64 {
+        let kept_updates: Vec<ImpactUpdateRow> = []
+        for ui in 0u64..updated.len() {
+            if unresolved {
+                break
+            }
+            let update: ImpactUpdateRow = updated[ui].clone()
+            let child_meta: CatalogTable = match catalog_table_clone(cat, update.row.table.clone()) {
+                .Some(t) => t,
+                .None => {
+                    unresolved = true
+                    break
+                },
+            }
+            let update_scope: TableScope = match policy_scope_action(who, Action.Update, update.row.table.clone()) {
+                .Scoped(s) => s,
+                .Failed => return .PolicyFailed,
+            }
+            let scope_ok: bool = match row_matches_scope_planned(tx, child_meta, update.row, update.planned_vals.clone(), update_scope) {
+                .Ok(b) => b,
+                .Err(_) => return .DbFailed,
+            }
+            if scope_ok {
+                kept_updates.push(update)
+            } else {
+                policy_denied = true
+                let (b2, skipped) = impact_blocking_add_capped(move blocking, update.row, true)
+                blocking = b2
+                if skipped { blocking_truncated = true }
+            }
+        }
+        if !unresolved {
+            updated = kept_updates
+        }
+    }
     if !unresolved && !limit_exceeded {
         for ui in 0u64..updated.len() {
             if unresolved {
                 break
             }
             let update_row: ImpactUpdateRow = updated[ui].clone()
+            let generated_cols: Vec<str> = []
+            for ti in 0u64..cat.tables.len() {
+                let same_table: bool = if sql_is_postgres() {
+                    cat.tables[ti].name == update_row.row.table
+                } else {
+                    catalog_name_eq(cat.tables[ti].name, update_row.row.table)
+                }
+                if same_table {
+                    for ci in 0u64..cat.tables[ti].columns.len() {
+                        if cat.tables[ti].columns[ci].generated {
+                            generated_cols.push(cat.tables[ti].columns[ci].name.clone())
+                        }
+                    }
+                }
+            }
             for fi in 0u64..cat.fks.len() {
                 let fk: ForeignKey = cat.fks[fi].clone()
                 if fk.parent_table != update_row.row.table {
@@ -1523,6 +1838,16 @@ priv fn compute_impact(
                 for pi in 0u64..fk.parent_cols.len() {
                     if update_row.columns.contains(fk.parent_cols[pi].clone()) {
                         intersects = true
+                    }
+                    for gi in 0u64..generated_cols.len() {
+                        let same_col: bool = if sql_is_postgres() {
+                            fk.parent_cols[pi] == generated_cols[gi]
+                        } else {
+                            catalog_name_eq(fk.parent_cols[pi], generated_cols[gi])
+                        }
+                        if same_col {
+                            intersects = true
+                        }
                     }
                 }
                 if !intersects {
@@ -1561,7 +1886,14 @@ priv fn compute_impact(
                     [],
                     1u64,
                 ) {
-                    .Rows(r) => r,
+                    .Rows(r, hidden) => {
+                        if hidden {
+                            policy_denied = true
+                            hidden_update = true
+                            break
+                        }
+                        r
+                    },
                     .Denied => {
                         policy_denied = true
                         hidden_update = true
