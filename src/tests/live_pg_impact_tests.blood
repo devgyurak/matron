@@ -204,7 +204,7 @@ priv fn lp_wait_for_delete() -> () needs { std.tasks.Tasks } fails { std.tasks.C
     std.tasks.sleep(std.time.nanos(250_000_000u64))?
 }
 
-priv fn lp_reset_schema(url: str, schema: str) -> () needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
+priv fn lp_reset_schema(url: str, schema: str) -> () needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto } fails { pg.Error } {
     let admin_cfg: pg.Config = pg.Config.from_url(url.clone())?
     let admin = pg.connect(admin_cfg)?
     defer pg.Conn.close(move admin)
@@ -218,7 +218,7 @@ test "given PostgreSQL relations, when delete preview and execution run, then ca
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_reset_schema(url.clone(), "matron_lp_rel")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -231,6 +231,8 @@ test "given PostgreSQL relations, when delete preview and execution run, then ca
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LiveRelSite,
         WriteIdentity,
@@ -333,7 +335,7 @@ test "given a PostgreSQL delete in progress, when another connection inserts a c
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_reset_schema(url.clone(), "matron_lp_conc")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -349,6 +351,8 @@ test "given a PostgreSQL delete in progress, when another connection inserts a c
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LiveRelSite,
         WriteIdentity,
@@ -402,7 +406,7 @@ test "given a foreign key from another PostgreSQL schema, when delete previews, 
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_reset_schema(url.clone(), "matron_lp_cross")?
         lp_reset_schema(url.clone(), "matron_lp_other")?
     }
@@ -416,6 +420,8 @@ test "given a foreign key from another PostgreSQL schema, when delete previews, 
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LiveRelSite,
         WriteIdentity,
@@ -446,7 +452,7 @@ test "given PostgreSQL column-list SET NULL, when delete runs, then only that co
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_reset_schema(url.clone(), "matron_lp_sc")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -459,6 +465,8 @@ test "given PostgreSQL column-list SET NULL, when delete runs, then only that co
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LiveRelSite,
         WriteIdentity,
@@ -494,7 +502,7 @@ test "given a PostgreSQL float foreign key, when a form is saved, then typed ver
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_reset_schema(url.clone(), "matron_lp_f64")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -507,6 +515,8 @@ test "given a PostgreSQL float foreign key, when a form is saved, then typed ver
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LiveRelSite,
         WriteIdentity,
@@ -537,7 +547,7 @@ test "given PostgreSQL column-list SET DEFAULT on a composite key, when delete r
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_reset_schema(url.clone(), "matron_lp_sd")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -550,6 +560,8 @@ test "given PostgreSQL column-list SET DEFAULT on a composite key, when delete r
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LiveRelSite,
         WriteIdentity,
@@ -582,7 +594,7 @@ test "given a PostgreSQL f32 foreign key, when a form is saved, then the key is 
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_reset_schema(url.clone(), "matron_lp_f32")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -595,6 +607,8 @@ test "given a PostgreSQL f32 foreign key, when a form is saved, then the key is 
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LiveRelSite,
         WriteIdentity,
@@ -625,7 +639,7 @@ test "given two PostgreSQL tables differing only by case, when one is deleted, t
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_reset_schema(url.clone(), "matron_lp_case")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -638,6 +652,8 @@ test "given two PostgreSQL tables differing only by case, when one is deleted, t
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LiveRelSite,
         WriteIdentity,
@@ -672,7 +688,7 @@ test "given a PostgreSQL delete through a partition, when a child references the
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_reset_schema(url.clone(), "matron_lp_part")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -685,6 +701,8 @@ test "given a PostgreSQL delete through a partition, when a child references the
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LiveRelSite,
         WriteIdentity,

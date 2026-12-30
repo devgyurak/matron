@@ -1,7 +1,7 @@
 /// PostgreSQL role table migration and cascade tests.
 namespace matron
 
-priv fn lp_roles_reset_schema(url: str, schema: str) -> () needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
+priv fn lp_roles_reset_schema(url: str, schema: str) -> () needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto } fails { pg.Error } {
     let admin_cfg: pg.Config = pg.Config.from_url(url)?
     let admin = pg.connect(admin_cfg)?
     defer pg.Conn.close(move admin)
@@ -15,7 +15,7 @@ test "given PostgreSQL old role table, when role migrations run, then grants sur
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_roles_reset_schema(url.clone(), "matron_lp_roles")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -27,6 +27,8 @@ test "given PostgreSQL old role table, when role migrations run, then grants sur
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
     } {
         let _ = sql.migrate(migrations(1i64))?
@@ -52,7 +54,7 @@ test "given PostgreSQL search_path with an empty first schema, when table lookup
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_roles_reset_schema(url.clone(), "matron_lp_lookup_first")?
         lp_roles_reset_schema(url.clone(), "matron_lp_lookup_second")?
         let admin_cfg: pg.Config = pg.Config.from_url(url.clone())?
@@ -69,6 +71,8 @@ test "given PostgreSQL search_path with an empty first schema, when table lookup
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
     } {
         // When
@@ -87,7 +91,7 @@ test "given PostgreSQL role foreign key with only delete cascade, when checked, 
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_roles_reset_schema(url.clone(), "matron_lp_roles_fk")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -99,6 +103,8 @@ test "given PostgreSQL role foreign key with only delete cascade, when checked, 
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
     } {
         sql.exec_script("CREATE TABLE matron_admin_accounts (username TEXT PRIMARY KEY, label TEXT NOT NULL, password_salt TEXT NOT NULL, password_hash TEXT NOT NULL)")?

@@ -3,7 +3,7 @@ namespace matron
 
 test "given an app migration before Matron, when Matron and a later app migration run, then all apply" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let app_first = [
             sql.Migration {
                 version: 1i64,
@@ -33,7 +33,7 @@ test "given an app migration before Matron, when Matron and a later app migratio
 
 test "given Matron first, when a later app migration runs, then the app can pick the next version" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations(1i64))?
         // When
         let app_later = [

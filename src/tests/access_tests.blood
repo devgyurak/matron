@@ -41,7 +41,7 @@ test "given a policy that only allows reading, when an update is authorized, the
 
 test "given access for reading, when a create uses it, then it is refused and nothing is written" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_access_items()?
         let read = full_access(.Read, "access_items")?
         // When
@@ -55,7 +55,7 @@ test "given access for reading, when a create uses it, then it is refused and no
 
 test "given access for reading, when an update uses it, then it is refused and the row stays" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_access_items()?
         let read = full_access(.Read, "access_items")?
         let key: str = "0123456789abcdef0123456789abcdef"
@@ -72,7 +72,7 @@ test "given access for reading, when an update uses it, then it is refused and t
 
 test "given access for creating, when rows are listed or counted, then it is refused" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_access_items()?
         let create = full_access(.Create, "access_items")?
         // When
@@ -86,7 +86,7 @@ test "given access for creating, when rows are listed or counted, then it is ref
 
 test "given access for updating, when a foreign-key target is looked up, then it is refused" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_access_items()?
         let update = full_access(.Update, "access_items")?
         // When
@@ -100,7 +100,7 @@ test "given access for updating, when a foreign-key target is looked up, then it
 
 test "given access for updating, when a delete uses it, then it is refused and the row stays" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_access_items()?
         let update = full_access(.Update, "access_items")?
         let key: str = "0123456789abcdef0123456789abcdef"
@@ -117,7 +117,7 @@ test "given access for updating, when a delete uses it, then it is refused and t
 
 test "given access for reading, when a delete with related rows uses it, then it is refused and the row stays" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_access_items()?
         let read = full_access(.Read, "access_items")?
         // When
@@ -133,7 +133,7 @@ test "given access for reading, when a delete with related rows uses it, then it
 
 test "given access for reading, when a custom action uses it, then it is refused" {
     // Given
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Actions.Default } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Actions.Default } {
         setup_access_items()?
         let read = full_access(.Read, "access_items")?
         let who = Principal { id: "alice", label: "Alice", roles: [] }
