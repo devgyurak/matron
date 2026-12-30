@@ -1,0 +1,753 @@
+/// Role-based policy, role storage and role administration function tests.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "role_items")
+priv struct RoleItem {
+    priv id: i64,
+    priv name: str,
+    priv branch: str,
+    priv tenant: str,
+    priv rank: Option<i64>,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "role_others")
+priv struct RoleOther {
+    priv id: i64,
+    priv branch: str,
+}
+
+priv layer RoleSite: Site {
+    fn models() -> Vec<Model> {
+        let r = RoleItem.c()
+        [
+            matron.model<RoleItem>(.{
+                list: [matron.col(r.id), matron.col(r.name), matron.col(r.branch)],
+                form: [matron.input(r.id), matron.input(r.name), matron.input(r.branch), matron.input(r.tenant)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer RoleReadSite: Site {
+    fn models() -> Vec<Model> {
+        let r = RoleItem.c()
+        [
+            matron.model<RoleItem>(.{
+                list: [matron.col(r.id), matron.col(r.name), matron.col(r.branch)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer RoleNoRoleIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u-none", label: "No Role" })
+    }
+}
+
+priv layer RoleUnknownIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u-ghost", label: "Ghost", roles: ["ghost"] })
+    }
+}
+
+priv layer RoleReaderIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u-reader", label: "Reader", roles: ["reader"] })
+    }
+}
+
+priv layer RoleReaderCreatorIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u-both", label: "Both", roles: ["reader", "creator"] })
+    }
+}
+
+priv layer RoleEastCreatorIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u-e", label: "East Creator", roles: ["east", "creator"] })
+    }
+}
+
+priv layer RoleEastIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "acme", label: "East Acme", roles: ["east"] })
+    }
+}
+
+priv layer RoleEastWestIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u-both", label: "East West", roles: ["east", "west"] })
+    }
+}
+
+priv layer RoleCondIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u-cond", label: "Condition User", roles: ["cond"] })
+    }
+}
+
+priv fn role_cond_rules(move condition: RoleCondition) -> Vec<RoleRule> {
+    let r = RoleItem.c()
+    [matron.role_rule_scoped("cond", r.id, [Action.Read], move condition)]
+}
+
+priv fn role_rules() -> Vec<RoleRule> {
+    let r = RoleItem.c()
+    [
+        matron.role_rule("reader", r.id, [Action.Read]),
+        matron.role_rule("creator", r.id, [Action.Create]),
+        matron.role_rule_scoped("east", r.id, [Action.Read, Action.Update], matron.role_eq(r.branch, "east")),
+        matron.role_rule_scoped("west", r.id, [Action.Read], matron.role_eq(r.branch, "west")),
+    ]
+}
+
+priv layer RoleTenantPolicy: Policy needs { Policy } {
+    fn scope(who: Principal, table: str) -> Option<sql.Query> fails { AuthError } {
+        let base = Policy.scope(who.clone(), table.clone())?;
+        if table == "role_items" {
+            let extra = sql.eq(RoleItem.c().tenant, who.id.clone())
+            match base {
+                .None => .Some(extra),
+                .Some(q) => .Some(sql.and_all([q, extra])),
+            }
+        } else {
+            base
+        }
+    }
+    ..
+}
+
+priv layer RoleForwardPolicy: Policy needs { Policy } {
+    ..
+}
+
+priv fn role_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE role_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, branch TEXT NOT NULL, tenant TEXT NOT NULL, rank BIGINT)")?
+    sql.exec_script("INSERT INTO role_items (id, name, branch, tenant, rank) VALUES (1, 'East Acme', 'east', 'acme', 10), (2, 'East Other', 'east', 'other', 20), (3, 'West Acme', 'west', 'acme', NULL)")?
+    let _ = sql.migrate(migrations(1i64))?
+    let _ = sql.migrate(role_migrations(5i64))?
+    let _ = sql.migrate([role_fk_migration(6i64)])?
+}
+
+test "given a principal without roles, when it is built, then its roles default to empty" {
+    // Given
+    // When
+    let p = Principal { id: "u", label: "User" }
+    // Then
+    assert p.roles.len() == 0u64
+}
+
+test "given a principal with no roles, when the list is requested, then it is 403" {
+    // Given
+    let rules = role_rules()
+    // When
+    provide { RoleSite, RoleNoRoleIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        // Then
+        let res = write_get("/role_items")
+        assert res.status == 403u16
+    }
+}
+
+test "given an unknown role, when the list is requested, then it is 403" {
+    // Given
+    let rules = role_rules()
+    // When
+    provide { RoleSite, RoleUnknownIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        // Then
+        let res = write_get("/role_items")
+        assert res.status == 403u16
+    }
+}
+
+test "given a read role, when the list is requested, then rows show and the new button is hidden" {
+    // Given
+    let rules = role_rules()
+    // When
+    provide { RoleSite, RoleReaderIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let list = write_get("/role_items")
+        let body = write_body(list)
+        // Then
+        assert list.status == 200u16
+        assert body.contains("East Acme")
+        assert !body.contains(">New<")
+    }
+}
+
+test "given a read role, when a create form is requested, then it is 403" {
+    // Given
+    let rules = role_rules()
+    // When
+    provide { RoleSite, RoleReaderIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let res = write_get("/~matron/role_items/new")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given two roles, when their permissions are combined, then read and create are both allowed" {
+    // Given
+    let rules = role_rules()
+    // When
+    provide { RoleSite, RoleReaderCreatorIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let list = write_get("/role_items")
+        let form = write_get("/~matron/role_items/new")
+        // Then
+        assert list.status == 200u16
+        assert write_body(list).contains(">New<")
+        assert form.status == 200u16
+    }
+}
+
+test "given a role with a row scope, when the list is requested, then only its rows appear" {
+    // Given
+    let rules = role_rules()
+    // When
+    provide { RoleSite, RoleEastIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let list = write_get("/role_items")
+        let body = write_body(list)
+        // Then
+        assert list.status == 200u16
+        assert body.contains("East Acme")
+        assert body.contains("East Other")
+        assert !body.contains("West Acme")
+    }
+}
+
+test "given two scoped roles, when the list is requested, then their row scopes are combined" {
+    // Given
+    let rules = role_rules()
+    // When
+    provide { RoleSite, RoleEastWestIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let list = write_get("/role_items")
+        let body = write_body(list)
+        // Then
+        assert list.status == 200u16
+        assert body.contains("East Acme")
+        assert body.contains("West Acme")
+    }
+}
+
+test "given an unscoped create role and a scoped read role, when the list and edit are requested, then other rows stay hidden" {
+    // Given
+    let rules = role_rules()
+    // When
+    provide { RoleSite, RoleEastCreatorIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let list = write_get("/role_items")
+        let body = write_body(list)
+        let edit = write_get("/~matron/role_items/edit?id=3")
+        // Then
+        assert list.status == 200u16
+        assert body.contains("East Acme")
+        assert !body.contains("West Acme")
+        assert edit.status == 404u16
+    }
+}
+
+test "given a wrapper around ByRole, when scopes are combined, then both conditions filter the list" {
+    // Given
+    let rules = role_rules()
+    // When
+    provide { RoleSite, RoleEastIdentity, Policy.ByRole(rules), RoleTenantPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let list = write_get("/role_items")
+        let body = write_body(list)
+        // Then
+        assert list.status == 200u16
+        assert body.contains("East Acme")
+        assert !body.contains("East Other")
+        assert !body.contains("West Acme")
+    }
+}
+
+test "given empty role rules, when app routes compile, then startup refuses the rule" {
+    // Given
+    let r = RoleItem.c()
+    let rules: Vec<RoleRule> = [matron.role_rule("reader", r.id, [])]
+    // When
+    provide { RoleReadSite, RoleReaderIdentity, Policy.ByRole(rules), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("role rule"),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given an empty role name or empty scope, when app routes compile, then startup refuses" {
+    // Given
+    let r = RoleItem.c()
+    let bad_name: Vec<RoleRule> = [matron.role_rule("", r.id, [Action.Read])]
+    let bad_scope: Vec<RoleRule> = [matron.role_rule_scoped("reader", r.id, [Action.Read], matron.role_all([]))]
+    // When
+    provide { RoleReadSite, RoleReaderIdentity, Policy.ByRole(bad_name), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let refused_name: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("role rule"),
+            _ => ?,
+        }
+        assert refused_name
+    }
+    provide { RoleReadSite, RoleReaderIdentity, Policy.ByRole(bad_scope), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let refused_scope: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("role rule"),
+            _ => ?,
+        }
+        // Then
+        assert refused_scope
+    }
+}
+
+test "given Session and ByRole without the role table, when routes compile, then startup refuses naming it" {
+    // Given
+    let rules = role_rules()
+    // When
+    provide { RoleSite, Identity.Session, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains(ADMIN_ROLES_TABLE) || reason.contains("role_migrations"),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given role migrations, when compared with migrations, then the table and fk upgrade are separate" {
+    // Given
+    let base = migrations(1i64)
+    let roles = role_migrations(5i64)
+    let fk = role_fk_migration(7i64)
+    // When
+    // Then
+    assert base.len() == 4u64
+    assert roles.len() == 1u64
+    assert roles[0].name == "matron_admin_roles"
+    assert roles[0].version == 5i64
+    assert fk.name == "matron_admin_roles_fk"
+    assert fk.version == 7i64
+}
+
+test "given an old role table without the account foreign key, when role migrations run, then grants survive and the account cascade applies" {
+    // Given
+    provide { RoleSite, RoleReaderIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        let _ = sql.migrate(role_migrations(5i64))?
+        create_admin_account("alice", "secret-pass")?
+        assign_admin_role("alice", "reader")?
+        let app_mig = sql.Migration { version: 6i64, name: "app_own", up: "CREATE TABLE app_own (id BIGINT PRIMARY KEY)" }
+        let _ = sql.migrate([app_mig])?
+        // When
+        let _ = sql.migrate([role_fk_migration(7i64)])?
+        assert matron.internal.db.roles_account_fk_present()
+        let preserved: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice' AND role = 'reader'", [])?
+        let _ = sql.exec("DELETE FROM matron_admin_accounts WHERE username = 'alice'", [])?
+        let after: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice'", [])?
+        // Then
+        assert preserved == 1i64
+        assert after == 0i64
+    }
+}
+
+test "given an existing account, when a role is assigned then revoked, then the change is stored and removed" {
+    // Given
+    provide { RoleSite, RoleReaderIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        role_setup()?
+        create_admin_account("alice", "secret-pass")?
+        // When
+        assign_admin_role("alice", "reader")?
+        let after_assign: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice' AND role = 'reader'", [])?
+        revoke_admin_role("alice", "reader")?
+        let after_revoke: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice' AND role = 'reader'", [])?
+        // Then
+        assert after_assign == 1i64
+        assert after_revoke == 0i64
+    }
+}
+
+test "given Session and ByRole with an old role table without the foreign key, when routes compile, then startup refuses" {
+    // Given
+    let rules = role_rules()
+    // When
+    provide { RoleSite, Identity.Session, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        let _ = sql.migrate(role_migrations(5i64))?
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("role_fk_migration"),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given a missing account, when a role is assigned, then it fails with AccountError" {
+    // Given
+    provide { RoleSite, RoleReaderIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        role_setup()?
+        // When
+        let failed: bool = try {
+            assign_admin_role("nobody", "reader")?
+            false
+        } catch {
+            AccountError { .. } => true,
+        }
+        // Then
+        assert failed
+    }
+}
+
+test "given a deleted account, when a replacement with the same name is created, then the old roles are gone" {
+    // Given
+    provide { RoleSite, RoleReaderIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        role_setup()?
+        create_admin_account("alice", "secret-pass")?
+        assign_admin_role("alice", "reader")?
+        // When
+        let _ = sql.exec("DELETE FROM matron_admin_accounts WHERE username = 'alice'", [])?
+        let roles_after_delete: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice'", [])?
+        create_admin_account("alice", "new-pass")?
+        let roles_after_replace: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice'", [])?
+        // Then
+        assert roles_after_delete == 0i64
+        assert roles_after_replace == 0i64
+    }
+}
+
+test "given a session with a role, when the role is revoked, then the next request is blocked and assigning it again restores access" {
+    // Given
+    let rules = role_rules()
+    provide { RoleSite, Identity.Session, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        role_setup()?
+        create_admin_account("alice", "secret-pass")?
+        assign_admin_role("alice", "reader")?
+        let login = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login, "matron_session")
+        let before = session_get_cookie("/role_items", cookie)
+        // When
+        revoke_admin_role("alice", "reader")?
+        let after = session_get_cookie("/role_items", cookie)
+        assign_admin_role("alice", "reader")?
+        let again = session_get_cookie("/role_items", cookie)
+        // Then
+        assert login.status == 303u16
+        assert before.status == 200u16
+        assert after.status == 403u16
+        assert again.status == 200u16
+    }
+}
+
+priv fn role_split_rules() -> Vec<RoleRule> {
+    let r = RoleItem.c()
+    [
+        matron.role_rule_scoped("ro", r.id, [Action.Read], matron.role_eq(r.branch, "east")),
+        matron.role_rule_scoped("rw", r.id, [Action.Update], matron.role_eq(r.branch, "west")),
+    ]
+}
+
+priv layer RoleSplitIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u-split", label: "Split", roles: ["ro", "rw"] })
+    }
+}
+
+test "given read and update roles with different row scopes, when edit is requested, then a read-hidden row is 404" {
+    // Given
+    let rules = role_split_rules()
+    // When
+    provide { RoleSite, RoleSplitIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let list = write_get("/role_items")
+        let edit = write_get("/~matron/role_items/edit?id=3")
+        let edit_east = write_get("/~matron/role_items/edit?id=1")
+        // Then
+        assert list.status == 200u16
+        assert write_body(list).contains("East Acme")
+        assert !write_body(list).contains("West Acme")
+        assert edit.status == 404u16
+        assert edit_east.status == 404u16
+    }
+}
+
+test "given a role foreign key that cascades only on delete, when checked, then it is not accepted without update cascade" {
+    // Given
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE matron_admin_accounts (username TEXT PRIMARY KEY, label TEXT NOT NULL, password_salt TEXT NOT NULL, password_hash TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE matron_admin_roles (username TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (username, role), FOREIGN KEY (username) REFERENCES matron_admin_accounts(username) ON DELETE CASCADE ON UPDATE NO ACTION)")?
+        // When
+        let wrong: bool = matron.internal.db.roles_account_fk_present()
+        sql.exec_script("DROP TABLE matron_admin_roles")?
+        sql.exec_script("CREATE TABLE matron_admin_roles (username TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (username, role), FOREIGN KEY (username) REFERENCES matron_admin_accounts(username) ON DELETE CASCADE ON UPDATE CASCADE)")?
+        let right: bool = matron.internal.db.roles_account_fk_present()
+        // Then
+        assert !wrong
+        assert right
+    }
+}
+
+test "given a policy wrapper ending with dots, when roles and rule validation are queried, then forwarding keeps role requirements and startup checks" {
+    // Given
+    let rules: Vec<RoleRule> = [matron.role_rule("reader", RoleItem.c().id, [])]
+    // When
+    provide { RoleReadSite, RoleReaderIdentity, Policy.ByRole(rules), RoleForwardPolicy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let roles_required: bool = Policy.roles_required()
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("role rule"),
+            _ => ?,
+        }
+        // Then
+        assert roles_required
+        assert refused
+    }
+}
+
+test "given a role scope built from another table's column, when routes compile, then startup refuses naming both tables" {
+    // Given
+    let r = RoleItem.c()
+    let o = RoleOther.c()
+    let rules: Vec<RoleRule> = [
+        matron.role_rule_scoped("east", r.id, [Action.Read], matron.role_eq(o.branch, "east")),
+    ]
+    // When
+    provide { RoleReadSite, RoleEastIdentity, Policy.ByRole(rules), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("scope column from table") && reason.contains("role_others"),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given a mixed-case SQLite role table name, when table existence is checked, then it is found" {
+    // Given
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE MATRON_ADMIN_ROLES (username TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (username, role))")?
+        // When
+        let found: Result<bool, matron.internal.base.DbFailure> = matron.internal.db.table_exists_checked(ADMIN_ROLES_TABLE)
+        // Then
+        match found {
+            .Ok(b) => assert b,
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "given a role_ne condition, when the list renders, then only rows with another value appear" {
+    // Given
+    let r = RoleItem.c()
+    let rules = role_cond_rules(matron.role_ne(r.branch, "east"))
+    // When
+    provide { RoleSite, RoleCondIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let res = write_get("/role_items")
+        let body = write_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("West Acme")
+        assert !body.contains("East Acme")
+        assert !body.contains("East Other")
+    }
+}
+
+test "given a role_lt condition, when the list renders, then only lower non-null rows appear" {
+    // Given
+    let r = RoleItem.c()
+    let rules = role_cond_rules(matron.role_lt(r.rank, 20i64))
+    // When
+    provide { RoleSite, RoleCondIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let res = write_get("/role_items")
+        let body = write_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("East Acme")
+        assert !body.contains("East Other")
+        assert !body.contains("West Acme")
+    }
+}
+
+test "given a role_le condition, when the list renders, then only lower-or-equal non-null rows appear" {
+    // Given
+    let r = RoleItem.c()
+    let rules = role_cond_rules(matron.role_le(r.rank, 10i64))
+    // When
+    provide { RoleSite, RoleCondIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let res = write_get("/role_items")
+        let body = write_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("East Acme")
+        assert !body.contains("East Other")
+        assert !body.contains("West Acme")
+    }
+}
+
+test "given a role_gt condition, when the list renders, then only higher non-null rows appear" {
+    // Given
+    let r = RoleItem.c()
+    let rules = role_cond_rules(matron.role_gt(r.rank, 10i64))
+    // When
+    provide { RoleSite, RoleCondIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let res = write_get("/role_items")
+        let body = write_body(res)
+        // Then
+        assert res.status == 200u16
+        assert !body.contains("East Acme")
+        assert body.contains("East Other")
+        assert !body.contains("West Acme")
+    }
+}
+
+test "given a role_ge condition, when the list renders, then only higher-or-equal non-null rows appear" {
+    // Given
+    let r = RoleItem.c()
+    let rules = role_cond_rules(matron.role_ge(r.rank, 20i64))
+    // When
+    provide { RoleSite, RoleCondIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let res = write_get("/role_items")
+        let body = write_body(res)
+        // Then
+        assert res.status == 200u16
+        assert !body.contains("East Acme")
+        assert body.contains("East Other")
+        assert !body.contains("West Acme")
+    }
+}
+
+test "given a role_is_null condition, when the list renders, then only NULL rows appear" {
+    // Given
+    let r = RoleItem.c()
+    let rules = role_cond_rules(matron.role_is_null(r.rank))
+    // When
+    provide { RoleSite, RoleCondIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let res = write_get("/role_items")
+        let body = write_body(res)
+        // Then
+        assert res.status == 200u16
+        assert !body.contains("East Acme")
+        assert !body.contains("East Other")
+        assert body.contains("West Acme")
+    }
+}
+
+test "given a role_is_not_null condition, when the list renders, then only non-NULL rows appear" {
+    // Given
+    let r = RoleItem.c()
+    let rules = role_cond_rules(matron.role_is_not_null(r.rank))
+    // When
+    provide { RoleSite, RoleCondIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let res = write_get("/role_items")
+        let body = write_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("East Acme")
+        assert body.contains("East Other")
+        assert !body.contains("West Acme")
+    }
+}
+
+test "given a role_all condition, when the list renders, then only rows matching every part appear" {
+    // Given
+    let r = RoleItem.c()
+    let parts: Vec<RoleCondition> = [matron.role_eq(r.branch, "east"), matron.role_ge(r.rank, 20i64)]
+    let rules = role_cond_rules(matron.role_all(parts))
+    // When
+    provide { RoleSite, RoleCondIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let res = write_get("/role_items")
+        let body = write_body(res)
+        // Then
+        assert res.status == 200u16
+        assert !body.contains("East Acme")
+        assert body.contains("East Other")
+        assert !body.contains("West Acme")
+    }
+}
+
+test "given a role_any condition, when the list renders, then rows matching either part appear" {
+    // Given
+    let r = RoleItem.c()
+    let parts: Vec<RoleCondition> = [matron.role_eq(r.branch, "west"), matron.role_ge(r.rank, 20i64)]
+    let rules = role_cond_rules(matron.role_any(parts))
+    // When
+    provide { RoleSite, RoleCondIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        role_setup()?
+        let res = write_get("/role_items")
+        let body = write_body(res)
+        // Then
+        assert res.status == 200u16
+        assert !body.contains("East Acme")
+        assert body.contains("East Other")
+        assert body.contains("West Acme")
+    }
+}
+
+test "given a replacement account after an FK-off delete, when it is created, then leftover roles are cleared" {
+    // Given
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        role_setup()?
+        create_admin_account("alice", "secret-pass")?
+        assign_admin_role("alice", "admin")?
+        sql.exec_script("PRAGMA foreign_keys = OFF")?
+        let _ = sql.exec("DELETE FROM matron_admin_accounts WHERE username = ?", [sql.Val.Text("alice")])?
+        let leftover: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice'", [])?
+        // When
+        create_admin_account("alice", "new-pass")?
+        let after: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_roles WHERE username = 'alice'", [])?
+        // Then
+        assert leftover == 1i64
+        assert after == 0i64
+    }
+}
+
+test "given a composite SQLite role foreign key, when checked, then it is not accepted as the single username cascade" {
+    // Given
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE matron_admin_accounts (username TEXT PRIMARY KEY, label TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE matron_admin_roles (username TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (username, role), FOREIGN KEY (username, role) REFERENCES matron_admin_accounts(username, label) ON DELETE CASCADE ON UPDATE CASCADE)")?
+        // When
+        let present: bool = matron.internal.db.roles_account_fk_present()
+        // Then
+        assert !present
+    }
+}

@@ -1,3 +1,0 @@
-/// An admin that attaches to any Blood app. The app injects who is asking (`Identity`) and what
-/// they may do (`Policy`); Matron knows no user table.
-namespace matron

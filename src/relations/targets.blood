@@ -1,0 +1,91 @@
+/// Reads the rows a foreign-key field may point at.
+namespace matron.internal.relations
+
+/// Result of reading candidate target rows for a foreign-key choice.
+priv enum TargetRowsOutcome {
+    Rows(Vec<matron.internal.base.DbRow>),
+    Denied,
+    PolicyFailed,
+    DbFailed,
+}
+
+/// Result of looking up one target row.
+pub enum TargetLookupOutcome {
+    Found(matron.internal.base.DbRow),
+    NotFound,
+    Denied,
+    PolicyFailed,
+    DbFailed,
+}
+
+/// Read target rows for a foreign-key choice after checking Read on the target table.
+pub fn target_rows(
+    who: matron.Principal,
+    spec: matron.internal.base.ForeignKeySpec,
+    term: Option<str>,
+    limit: u64,
+) -> TargetRowsOutcome needs { matron.Policy, sql.Db } {
+    let access: matron.internal.access.Access = match matron.internal.access.authorize(who, matron.Action.Read, spec.target_table) {
+        .Allowed(a) => a,
+        .Denied => return .Denied,
+        .Failed => return .PolicyFailed,
+    }
+    match matron.internal.rows.fk_target_rows(access, spec.key_col, spec.label_col, term, limit) {
+        .Ok(rows) => .Rows(rows),
+        .Err(_) => .DbFailed,
+    }
+}
+
+/// Look up one target row by its typed key value after checking Read on the target table.
+pub fn target_lookup_value(
+    who: matron.Principal,
+    spec: matron.internal.base.ForeignKeySpec,
+    move key_val: matron.internal.base.DbValue,
+) -> TargetLookupOutcome needs { matron.Policy, sql.Db } {
+    let access: matron.internal.access.Access = match matron.internal.access.authorize(who, matron.Action.Read, spec.target_table) {
+        .Allowed(a) => a,
+        .Denied => return .Denied,
+        .Failed => return .PolicyFailed,
+    }
+    match matron.internal.rows.fk_target_lookup_value(access, spec.key_col, spec.label_col, move key_val) {
+        .Ok(.Some(row)) => .Found(row),
+        .Ok(.None) => .NotFound,
+        .Err(_) => .DbFailed,
+    }
+}
+
+/// Look up one target row by submitted key text after checking Read on the target table.
+pub fn target_lookup_text(
+    who: matron.Principal,
+    spec: matron.internal.base.ForeignKeySpec,
+    raw_key: str,
+) -> TargetLookupOutcome needs { matron.Policy, sql.Db } {
+    let access: matron.internal.access.Access = match matron.internal.access.authorize(who, matron.Action.Read, spec.target_table) {
+        .Allowed(a) => a,
+        .Denied => return .Denied,
+        .Failed => return .PolicyFailed,
+    }
+    let key_val: matron.internal.base.DbValue = match matron.internal.base.parse_typed(spec.key_type, true, raw_key.clone()) {
+        .Ok(v) => v,
+        .Err(_) => return .NotFound,
+    }
+    match matron.internal.rows.fk_target_lookup_value(access, spec.key_col.clone(), spec.label_col.clone(), key_val.clone()) {
+        .Ok(.Some(row)) => .Found(row),
+        .Ok(.None) => {
+            if spec.key_type is .F32 {
+                let widened: matron.internal.base.DbValue = match key_val {
+                    .Real(f) => .Real(f.to_f32().to_f64()),
+                    other => other,
+                }
+                match matron.internal.rows.fk_target_lookup_value(access, spec.key_col, spec.label_col, widened) {
+                    .Ok(.Some(row)) => .Found(row),
+                    .Ok(.None) => .NotFound,
+                    .Err(_) => .DbFailed,
+                }
+            } else {
+                .NotFound
+            }
+        },
+        .Err(_) => .DbFailed,
+    }
+}

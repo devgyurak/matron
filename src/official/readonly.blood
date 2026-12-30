@@ -1,0 +1,134 @@
+/// SELECT-only queries of custom pages.
+namespace matron.internal.db
+
+/// Whether rendered SQL begins with SELECT after whitespace and SQL comments. Custom pages only
+/// receive SELECT-capable methods on `ReadOnlyTx`, so accidental writes cannot commit through the
+/// supplied handle on SQLite (whose driver maps ReadOnly to BEGIN DEFERRED).
+priv fn is_select_statement(statement: str) -> bool {
+    let bs: [u8] = statement
+    let n: u64 = bs.len()
+    let i: u64 = 0u64
+    let skip: bool = true
+    while i < n && skip {
+        let b: u8 = bs[i]
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            i += 1u64
+        } else if b == '-' && i + 1u64 < n && bs[i + 1u64] == '-' {
+            i += 2u64
+            while i < n && bs[i] != '\n' {
+                i += 1u64
+            }
+        } else if b == '/' && i + 1u64 < n && bs[i + 1u64] == '*' {
+            i += 2u64
+            let closed: bool = false
+            while i + 1u64 < n && !closed {
+                if bs[i] == '*' && bs[i + 1u64] == '/' {
+                    i += 2u64
+                    closed = true
+                } else {
+                    i += 1u64
+                }
+            }
+            if !closed {
+                return false
+            }
+        } else {
+            skip = false
+        }
+    }
+    if i + 6u64 > n {
+        return false
+    }
+    let s0: str = match (try std.bytes.to_str(bs[i..i + 6u64])) {
+        .Ok(text) => text,
+        .Err(_) => return false,
+    }
+    if !std.text.eq_ignore_ascii_case(s0, "SELECT") {
+        return false
+    }
+    if i + 6u64 == n {
+        return true
+    }
+    let next: u8 = bs[i + 6u64]
+    next == ' ' || next == '\t' || next == '\r' || next == '\n' || next == '('
+}
+
+priv fn readonly_rows(tx_id: u64, q: sql.Query) -> Result<sql.Rows, sql.Error> needs { sql.Db } {
+    let (statement, params) = match (try q.build(sql.Db.dialect())) {
+        .Ok(pair) => pair,
+        .Err(e) => return .Err(e),
+    }
+    if !is_select_statement(statement.clone()) {
+        return .Err(sql.Error.Usage)
+    }
+    match (try sql.Db.run(sql.TxScope.In(tx_id), sql.BatchKind.Query, statement, params.view_of(), 0u64)) {
+        .Ok(.Rows { rows }) => .Ok(rows),
+        .Ok(.Exec { .. }) => .Err(sql.Error.Internal),
+        .Err(e) => .Err(e),
+    }
+}
+
+/// Run a SELECT query inside the read-only transaction `tx_id` and decode all rows.
+pub fn readonly_query_as<T: sql.Row>(tx_id: u64, q: sql.Query) -> Vec<T> needs { sql.Db } fails { sql.Error } {
+    let rows = readonly_rows(tx_id, q)?
+    let map: Vec<u32> = (try sql.resolve_columns(T.columns().view_of(), rows.columns.view_of()))?
+    let map_view: [u32] = map.view_of()
+    let out: Vec<T> = Vec.with_capacity<T>(rows.items.len())
+    for i in 0u64..rows.items.len() {
+        out.push((try T.from_indexed(rows.items[i].clone(), map_view))?)
+    }
+    out
+}
+
+/// Run a SELECT query inside the read-only transaction `tx_id` and decode one row.
+pub fn readonly_query_one<T: sql.Row>(tx_id: u64, q: sql.Query) -> T needs { sql.Db } fails { sql.Error } {
+    let rows = readonly_rows(tx_id, q)?
+    if rows.items.len() == 0u64 {
+        fail sql.Error.NotFound
+    }
+    if rows.items.len() > 1u64 {
+        fail sql.Error.Decode
+    }
+    let map: Vec<u32> = (try sql.resolve_columns(T.columns().view_of(), rows.columns.view_of()))?
+    (try T.from_indexed(rows.items[0u64].clone(), map.view_of()))?
+}
+
+/// Run a SELECT query inside the read-only transaction `tx_id` and decode zero or one row.
+pub fn readonly_query_opt<T: sql.Row>(tx_id: u64, q: sql.Query) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    let rows = readonly_rows(tx_id, q)?
+    if rows.items.len() == 0u64 {
+        return Option<T>.None
+    }
+    if rows.items.len() > 1u64 {
+        fail sql.Error.Decode
+    }
+    let map: Vec<u32> = (try sql.resolve_columns(T.columns().view_of(), rows.columns.view_of()))?
+    Option<T>.Some { value: (try T.from_indexed(rows.items[0u64].clone(), map.view_of()))? }
+}
+
+/// Run a SELECT query inside the read-only transaction `tx_id` and decode one scalar.
+pub fn readonly_scalar<T: sql.FromVal>(tx_id: u64, q: sql.Query) -> T needs { sql.Db } fails { sql.Error } {
+    let rows = readonly_rows(tx_id, q)?
+    if rows.items.len() == 0u64 {
+        fail sql.Error.NotFound
+    }
+    if rows.items.len() > 1u64 || rows.items[0u64].vals.len() != 1u64 {
+        fail sql.Error.Decode
+    }
+    (try sql.FromVal.from_val<T>(rows.items[0u64].vals[0u64].clone()))?
+}
+
+/// Run a SELECT query inside the read-only transaction `tx_id` and decode zero or one scalar.
+pub fn readonly_scalar_opt<T: sql.FromVal>(tx_id: u64, q: sql.Query) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    let rows = readonly_rows(tx_id, q)?
+    if rows.items.len() == 0u64 {
+        return Option<T>.None
+    }
+    if rows.items.len() > 1u64 || rows.items[0u64].vals.len() != 1u64 {
+        fail sql.Error.Decode
+    }
+    match rows.items[0u64].vals[0u64].clone() {
+        sql.Val.Null => Option<T>.None,
+        value => Option<T>.Some { value: (try sql.FromVal.from_val<T>(value))? },
+    }
+}

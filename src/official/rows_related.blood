@@ -1,0 +1,438 @@
+/// Queries on rows of app tables that a delete would reach.
+namespace matron.internal.rows
+
+/// Select child rows matching a foreign-key join to one parent row in a transaction. Using a join
+/// keeps the database's own collation and affinity semantics for the parent key. The result holds
+/// child columns only, limited by `child`. The parent row was read before with `parent`, the access to
+/// delete or update it, whose condition is left out here: filtering again would hide real children.
+/// The second value tells whether children outside the condition of `child` exist.
+pub fn tx_select_fk_children(
+    tx: sql.Tx,
+    child: matron.internal.access.Access,
+    child_cols: [str],
+    parent: matron.internal.access.Access,
+    parent_cols: [str],
+    child_key_cols: [str],
+    parent_key_cols: [str],
+    parent_key_vals: Vec<matron.internal.base.DbValue>,
+    order_cols: [str],
+    limit: u64,
+) -> Result<(Vec<matron.internal.base.DbRow>, bool), matron.internal.base.DbFailure> needs { sql.Db } {
+    if !(parent.action is .Delete || parent.action is .Update) {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    if child_cols.len() == 0u64 || child_key_cols.len() == 0u64 || child_key_cols.len() != parent_cols.len()
+        || parent_key_cols.len() == 0u64 || parent_key_cols.len() != parent_key_vals.len() {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    let b = sql.begin(20u64 + child_cols.len() * 2u64 + parent_cols.len() * 8u64 + parent_key_cols.len() * 5u64, 512u64)
+    b.lit("SELECT ")
+    for i in 0u64..child_cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.lit("matron_c.")
+        b.push_ident(child_cols[i])
+    }
+    b.lit(" FROM (SELECT * FROM ")
+    b.push_ident(child.table)
+    push_scope_where(mut b, child)
+    b.lit(") AS matron_c JOIN (SELECT * FROM ")
+    b.push_ident(parent.table)
+    b.lit(") AS matron_p ON ")
+    for i in 0u64..child_key_cols.len() {
+        if i > 0u64 {
+            b.lit(" AND ")
+        }
+        b.lit("matron_p.")
+        b.push_ident(parent_cols[i])
+        b.lit(" = matron_c.")
+        b.push_ident(child_key_cols[i])
+    }
+    b.lit(" WHERE ")
+    for i in 0u64..parent_key_cols.len() {
+        if i > 0u64 {
+            b.lit(" AND ")
+        }
+        b.lit("matron_p.")
+        b.push_ident(parent_key_cols[i])
+        b.lit(" = ")
+        b.push_val(matron.internal.db.param_of(parent_key_vals[i].clone()))
+    }
+    if order_cols.len() > 0u64 {
+        b.lit(" ORDER BY ")
+        for i in 0u64..order_cols.len() {
+            if i > 0u64 {
+                b.lit(", ")
+            }
+            b.lit("matron_c.")
+            b.push_ident(order_cols[i])
+            b.lit(" ASC")
+        }
+    }
+    b.lit(" LIMIT ")
+    b.push_val(sql.Val.Int(limit.to_i64()))
+    let rows: Vec<matron.internal.base.DbRow> = match matron.internal.db.tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => rows,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let restricted: bool = match child.condition {
+        .Some(_) => true,
+        .None => false,
+    }
+    if !restricted {
+        return .Ok((rows, false))
+    }
+    let h = sql.begin(20u64 + child_key_cols.len() * 4u64 + parent_key_cols.len() * 5u64, 384u64)
+    h.lit("SELECT 1 FROM (SELECT * FROM ")
+    h.push_ident(child.table)
+    match child.condition {
+        .Some(q) => {
+            h.lit(" WHERE NOT COALESCE((")
+            h.push_query(q)
+            h.lit("), (1 = 0))")
+        },
+        .None => {},
+    }
+    h.lit(") AS matron_c JOIN (SELECT * FROM ")
+    h.push_ident(parent.table)
+    h.lit(") AS matron_p ON ")
+    for i in 0u64..child_key_cols.len() {
+        if i > 0u64 {
+            h.lit(" AND ")
+        }
+        h.lit("matron_p.")
+        h.push_ident(parent_cols[i])
+        h.lit(" = matron_c.")
+        h.push_ident(child_key_cols[i])
+    }
+    h.lit(" WHERE ")
+    for i in 0u64..parent_key_cols.len() {
+        if i > 0u64 {
+            h.lit(" AND ")
+        }
+        h.lit("matron_p.")
+        h.push_ident(parent_key_cols[i])
+        h.lit(" = ")
+        h.push_val(matron.internal.db.param_of(parent_key_vals[i].clone()))
+    }
+    h.lit(" LIMIT 1")
+    match matron.internal.db.tx_run_rows(tx, h.finish()) {
+        .Ok(hidden_rows) => .Ok((rows, hidden_rows.len() > 0u64)),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+priv fn safe_type_text(s: str) -> str {
+    if s.len() == 0u64 || s.len() > 128u64 {
+        return "TEXT"
+    }
+    let bs: [u8] = s
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        let digit = b >= '0' && b <= '9'
+        let extra = b == ' ' || b == '(' || b == ')' || b == ',' || b == '_' || b == '[' || b == ']'
+        if !(alpha || digit || extra) {
+            return "TEXT"
+        }
+    }
+    s.clone()
+}
+
+priv fn sqlite_affinity_kind(decl_type: str) -> u64 {
+    let upper: str = std.text.ascii_upper_str(decl_type)
+    // SQLite affinity rules: 1 INTEGER, 2 TEXT, 3 REAL, 4 BLOB/none, 5 NUMERIC.
+    if upper.contains("INT") {
+        1u64
+    } else if upper.contains("CHAR") || upper.contains("CLOB") || upper.contains("TEXT") {
+        2u64
+    } else if upper.len() == 0u64 || upper.contains("BLOB") {
+        4u64
+    } else if upper.contains("REAL") || upper.contains("FLOA") || upper.contains("DOUB") {
+        3u64
+    } else {
+        5u64
+    }
+}
+
+priv fn sqlite_affinity_value(decl_type: str, move v: matron.internal.base.DbValue) -> matron.internal.base.DbValue {
+    let affinity: u64 = sqlite_affinity_kind(decl_type)
+    if affinity == 4u64 {
+        return v
+    }
+    match move v {
+        .Null => .Null,
+        .Bytes(b) => .Bytes(b),
+        .Bool(b) => {
+            let n: i64 = if b { 1i64 } else { 0i64 }
+            if affinity == 2u64 {
+                .Text("$n")
+            } else if affinity == 3u64 {
+                .Real(n.to_f64())
+            } else {
+                .Int(n)
+            }
+        },
+        .Int(n) => if affinity == 2u64 {
+            .Text("$n")
+        } else if affinity == 3u64 {
+            .Real(n.to_f64())
+        } else {
+            .Int(n)
+        },
+        .Real(f) => if affinity == 2u64 {
+            .Text("$f")
+        } else if affinity == 1u64 || affinity == 5u64 {
+            // NUMERIC and INTEGER affinity store a real that is exactly an integer as INTEGER.
+            if f.is_finite() && f >= -9_223_372_036_854_775_808.0 && f < 9_223_372_036_854_775_808.0 {
+                let n: i64 = f.to_i64()
+                if n.to_f64() == f {
+                    return .Int(n)
+                }
+            }
+            .Real(f)
+        } else {
+            .Real(f)
+        },
+        .Text(s) => {
+            if affinity == 2u64 {
+                return .Text(s)
+            }
+            let trimmed: str = s.trim().clone()
+            if trimmed.len() == 0u64 {
+                return .Text(s)
+            }
+            let parsed_int: Option<i64> = try {
+                .Some(std.num.parse_i64(trimmed.clone())?)
+            } catch {
+                std.Malformed { .. } | std.Overflow { .. } => .None,
+            }
+            if parsed_int is .Some(n) {
+                if affinity == 3u64 {
+                    return .Real(n.to_f64())
+                }
+                return .Int(n)
+            }
+            let parsed_real: Option<f64> = try {
+                .Some(std.num.parse_f64(trimmed.clone())?)
+            } catch {
+                std.Malformed { .. } => .None,
+            }
+            if parsed_real is .Some(f) {
+                if (affinity == 1u64 || affinity == 5u64) && f.is_finite()
+                    && f >= -9_223_372_036_854_775_808.0 && f < 9_223_372_036_854_775_808.0 {
+                    let n: i64 = f.to_i64()
+                    if n.to_f64() == f {
+                        return .Int(n)
+                    }
+                }
+                return .Real(f)
+            }
+            .Text(s)
+        },
+    }
+}
+
+/// Evaluate a row scope against a planned post-update row. Unchanged columns are selected from
+/// the real table row so their collation and comparison semantics are preserved; changed columns
+/// are cast parameters. Used by delete preview for `SET NULL` / `SET DEFAULT`.
+pub fn tx_row_matches_scope(
+    tx: sql.Tx,
+    access: matron.internal.access.Access,
+    pk_cols: Vec<str>,
+    pk_vals: Vec<matron.internal.base.DbValue>,
+    cols: Vec<str>,
+    types: Vec<str>,
+    collations: Vec<str>,
+    original_vals: Vec<matron.internal.base.DbValue>,
+    planned_vals: Vec<matron.internal.base.DbValue>,
+) -> Result<bool, matron.internal.base.DbFailure> needs { sql.Db } {
+    if cols.len() != planned_vals.len() || cols.len() != types.len()
+        || cols.len() != collations.len() || cols.len() != original_vals.len()
+        || pk_cols.len() != pk_vals.len() || pk_cols.len() == 0u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    let q: sql.Query = match access.condition {
+        .Some(q) => q,
+        .None => return .Ok(true),
+    }
+    let b = sql.begin(32u64 + cols.len() * 4u64 + pk_cols.len() * 4u64, 2048u64 + cols.len() * 128u64)
+    b.lit("SELECT 1 FROM (SELECT ")
+    for i in 0u64..cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        if matron.internal.base.db_values_equal(original_vals[i].clone(), planned_vals[i].clone()) {
+            b.push_ident(cols[i])
+            b.lit(" AS ")
+            b.push_ident(cols[i])
+        } else {
+            if matron.internal.db.is_postgres() {
+                b.lit("CAST(")
+                b.push_val(matron.internal.db.param_of(planned_vals[i].clone()))
+                b.lit(" AS ")
+                b.lit(safe_type_text(types[i].clone()))
+                b.lit(")")
+            } else {
+                let kind: u64 = sqlite_affinity_kind(types[i].clone())
+                let planned: matron.internal.base.DbValue = planned_vals[i].clone()
+                if kind == 2u64 && !(planned is .Bytes { .. }) {
+                    // TEXT affinity needs SQLite's own storage conversion (notably REAL formatting);
+                    // BLOB values stay unchanged under every affinity.
+                    b.lit("CAST(")
+                    b.push_val(matron.internal.db.param_of(planned))
+                    b.lit(" AS TEXT)")
+                } else {
+                    let affinity_val: matron.internal.base.DbValue = sqlite_affinity_value(types[i].clone(), planned)
+                    b.push_val(matron.internal.db.param_of(affinity_val))
+                }
+            }
+            let coll: str = collations[i].clone()
+            if coll.len() > 0u64 {
+                b.lit(" COLLATE ")
+                b.lit(matron.internal.db.quoted_ident(coll))
+            }
+            b.lit(" AS ")
+            b.push_ident(cols[i])
+        }
+    }
+    b.lit(" FROM ")
+    b.push_ident(access.table)
+    b.lit(" WHERE ")
+    for i in 0u64..pk_cols.len() {
+        if i > 0u64 {
+            b.lit(" AND ")
+        }
+        b.push_ident(pk_cols[i])
+        b.lit(" = ")
+        b.push_val(matron.internal.db.param_of(pk_vals[i].clone()))
+    }
+    b.lit(") AS ")
+    b.push_ident(access.table)
+    b.lit(" WHERE (")
+    b.push_query(q)
+    b.lit(") LIMIT 1")
+    let rows = match matron.internal.db.tx_run_rows(tx, b.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    .Ok(rows.len() > 0u64)
+}
+
+/// Select rows from one table with equality filters inside a transaction.
+pub fn tx_select_where(
+    tx: sql.Tx,
+    access: matron.internal.access.Access,
+    cols: [str],
+    filters: Vec<(str, matron.internal.base.DbValue)>,
+    order_cols: [str],
+    limit: u64,
+) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
+    if cols.len() == 0u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    let b = sql.begin(10u64 + cols.len() * 2u64 + filters.len() * 4u64 + order_cols.len() * 2u64, 320u64)
+    b.lit("SELECT ")
+    for i in 0u64..cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.push_ident(cols[i])
+    }
+    b.lit(" FROM ")
+    b.push_ident(access.table)
+    if filters.len() > 0u64 {
+        b.lit(" WHERE ")
+        for i in 0u64..filters.len() {
+            if i > 0u64 {
+                b.lit(" AND ")
+            }
+            b.push_ident(filters[i].0)
+            b.lit(" = ")
+            b.push_val(matron.internal.db.param_of(filters[i].1.clone()))
+        }
+        push_scope_and(mut b, access)
+    } else {
+        push_scope_where(mut b, access)
+    }
+    if order_cols.len() > 0u64 {
+        b.lit(" ORDER BY ")
+        for i in 0u64..order_cols.len() {
+            if i > 0u64 {
+                b.lit(", ")
+            }
+            b.push_ident(order_cols[i])
+            b.lit(" ASC")
+        }
+    }
+    b.lit(" LIMIT ")
+    b.push_val(sql.Val.Int(limit.to_i64()))
+    match matron.internal.db.tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => .Ok(rows),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+/// Delete rows matching equality filters inside a transaction.
+pub fn tx_delete_where(
+    tx: sql.Tx,
+    access: matron.internal.access.Access,
+    filters: Vec<(str, matron.internal.base.DbValue)>,
+) -> Result<i64, matron.internal.base.DbFailure> needs { sql.Db } {
+    if !(access.action is .Delete) {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    if filters.len() == 0u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    let b = sql.begin(10u64 + filters.len() * 4u64, 256u64)
+    b.lit("DELETE FROM ")
+    b.push_ident(access.table)
+    b.lit(" WHERE ")
+    for i in 0u64..filters.len() {
+        if i > 0u64 {
+            b.lit(" AND ")
+        }
+        b.push_ident(filters[i].0)
+        b.lit(" = ")
+        b.push_val(matron.internal.db.param_of(filters[i].1.clone()))
+    }
+    push_scope_and(mut b, access)
+    match (try sql.Tx.exec(tx, b.finish())) {
+        .Ok(n) => .Ok(n),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+/// Whether a row still exists, also outside the condition of `access`. Only for checking the effect
+/// of a delete that was allowed: the answer says nothing about the content of the row.
+pub fn tx_row_exists(
+    tx: sql.Tx,
+    access: matron.internal.access.Access,
+    filters: Vec<(str, matron.internal.base.DbValue)>,
+) -> Result<bool, matron.internal.base.DbFailure> needs { sql.Db } {
+    if !(access.action is .Delete) {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    if filters.len() == 0u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    let b = sql.begin(8u64 + filters.len() * 4u64, 256u64)
+    b.lit("SELECT 1 FROM ")
+    b.push_ident(access.table)
+    b.lit(" WHERE ")
+    for i in 0u64..filters.len() {
+        if i > 0u64 {
+            b.lit(" AND ")
+        }
+        b.push_ident(filters[i].0)
+        b.lit(" = ")
+        b.push_val(matron.internal.db.param_of(filters[i].1.clone()))
+    }
+    b.lit(" LIMIT 1")
+    match matron.internal.db.tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => .Ok(rows.len() > 0u64),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}

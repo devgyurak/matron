@@ -1,0 +1,184 @@
+/// How a typed column value becomes a form input.
+namespace matron.internal.model
+
+pub trait FormInput {
+    fn input_type() -> matron.internal.base.InputType;
+}
+
+impl FormInput for bool { fn input_type() -> matron.internal.base.InputType { .Bool } }
+impl FormInput for i8 { fn input_type() -> matron.internal.base.InputType { .I8 } }
+impl FormInput for i16 { fn input_type() -> matron.internal.base.InputType { .I16 } }
+impl FormInput for i32 { fn input_type() -> matron.internal.base.InputType { .I32 } }
+impl FormInput for i64 { fn input_type() -> matron.internal.base.InputType { .I64 } }
+impl FormInput for u8 { fn input_type() -> matron.internal.base.InputType { .U8 } }
+impl FormInput for u16 { fn input_type() -> matron.internal.base.InputType { .U16 } }
+impl FormInput for u32 { fn input_type() -> matron.internal.base.InputType { .U32 } }
+impl FormInput for u64 { fn input_type() -> matron.internal.base.InputType { .U64 } }
+impl FormInput for f32 { fn input_type() -> matron.internal.base.InputType { .F32 } }
+impl FormInput for f64 { fn input_type() -> matron.internal.base.InputType { .F64 } }
+impl FormInput for str { fn input_type() -> matron.internal.base.InputType { .Str } }
+impl FormInput for Option<bool> { fn input_type() -> matron.internal.base.InputType { .OptBool } }
+impl FormInput for Option<i8> { fn input_type() -> matron.internal.base.InputType { .OptI8 } }
+impl FormInput for Option<i16> { fn input_type() -> matron.internal.base.InputType { .OptI16 } }
+impl FormInput for Option<i32> { fn input_type() -> matron.internal.base.InputType { .OptI32 } }
+impl FormInput for Option<i64> { fn input_type() -> matron.internal.base.InputType { .OptI64 } }
+impl FormInput for Option<u8> { fn input_type() -> matron.internal.base.InputType { .OptU8 } }
+impl FormInput for Option<u16> { fn input_type() -> matron.internal.base.InputType { .OptU16 } }
+impl FormInput for Option<u32> { fn input_type() -> matron.internal.base.InputType { .OptU32 } }
+impl FormInput for Option<u64> { fn input_type() -> matron.internal.base.InputType { .OptU64 } }
+impl FormInput for Option<f32> { fn input_type() -> matron.internal.base.InputType { .OptF32 } }
+impl FormInput for Option<f64> { fn input_type() -> matron.internal.base.InputType { .OptF64 } }
+impl FormInput for Option<str> { fn input_type() -> matron.internal.base.InputType { .OptStr } }
+
+@derive(Copy)
+pub enum WidgetRenderer {
+    Bool(fn(str, bool) -> html.Html),
+    I8(fn(str, i8) -> html.Html),
+    I16(fn(str, i16) -> html.Html),
+    I32(fn(str, i32) -> html.Html),
+    I64(fn(str, i64) -> html.Html),
+    U8(fn(str, u8) -> html.Html),
+    U16(fn(str, u16) -> html.Html),
+    U32(fn(str, u32) -> html.Html),
+    U64(fn(str, u64) -> html.Html),
+    F32(fn(str, f32) -> html.Html),
+    F64(fn(str, f64) -> html.Html),
+    Str(fn(str, str) -> html.Html),
+    OptBool(fn(str, Option<bool>) -> html.Html),
+    OptI8(fn(str, Option<i8>) -> html.Html),
+    OptI16(fn(str, Option<i16>) -> html.Html),
+    OptI32(fn(str, Option<i32>) -> html.Html),
+    OptI64(fn(str, Option<i64>) -> html.Html),
+    OptU8(fn(str, Option<u8>) -> html.Html),
+    OptU16(fn(str, Option<u16>) -> html.Html),
+    OptU32(fn(str, Option<u32>) -> html.Html),
+    OptU64(fn(str, Option<u64>) -> html.Html),
+    OptF32(fn(str, Option<f32>) -> html.Html),
+    OptF64(fn(str, Option<f64>) -> html.Html),
+    OptStr(fn(str, Option<str>) -> html.Html),
+}
+
+pub trait WidgetValue {
+    fn make_widget(f: fn(str, Self) -> html.Html) -> WidgetRenderer;
+    fn input_type() -> matron.internal.base.InputType;
+}
+
+impl WidgetValue for bool {
+    fn make_widget(f: fn(str, bool) -> html.Html) -> WidgetRenderer { WidgetRenderer.Bool(f) }
+    fn input_type() -> matron.internal.base.InputType { .Bool }
+}
+
+impl WidgetValue for i8 {
+    fn make_widget(f: fn(str, i8) -> html.Html) -> WidgetRenderer { WidgetRenderer.I8(f) }
+    fn input_type() -> matron.internal.base.InputType { .I8 }
+}
+
+impl WidgetValue for i16 {
+    fn make_widget(f: fn(str, i16) -> html.Html) -> WidgetRenderer { WidgetRenderer.I16(f) }
+    fn input_type() -> matron.internal.base.InputType { .I16 }
+}
+
+impl WidgetValue for i32 {
+    fn make_widget(f: fn(str, i32) -> html.Html) -> WidgetRenderer { WidgetRenderer.I32(f) }
+    fn input_type() -> matron.internal.base.InputType { .I32 }
+}
+
+impl WidgetValue for i64 {
+    fn make_widget(f: fn(str, i64) -> html.Html) -> WidgetRenderer { WidgetRenderer.I64(f) }
+    fn input_type() -> matron.internal.base.InputType { .I64 }
+}
+
+impl WidgetValue for u8 {
+    fn make_widget(f: fn(str, u8) -> html.Html) -> WidgetRenderer { WidgetRenderer.U8(f) }
+    fn input_type() -> matron.internal.base.InputType { .U8 }
+}
+
+impl WidgetValue for u16 {
+    fn make_widget(f: fn(str, u16) -> html.Html) -> WidgetRenderer { WidgetRenderer.U16(f) }
+    fn input_type() -> matron.internal.base.InputType { .U16 }
+}
+
+impl WidgetValue for u32 {
+    fn make_widget(f: fn(str, u32) -> html.Html) -> WidgetRenderer { WidgetRenderer.U32(f) }
+    fn input_type() -> matron.internal.base.InputType { .U32 }
+}
+
+impl WidgetValue for u64 {
+    fn make_widget(f: fn(str, u64) -> html.Html) -> WidgetRenderer { WidgetRenderer.U64(f) }
+    fn input_type() -> matron.internal.base.InputType { .U64 }
+}
+
+impl WidgetValue for f32 {
+    fn make_widget(f: fn(str, f32) -> html.Html) -> WidgetRenderer { WidgetRenderer.F32(f) }
+    fn input_type() -> matron.internal.base.InputType { .F32 }
+}
+
+impl WidgetValue for f64 {
+    fn make_widget(f: fn(str, f64) -> html.Html) -> WidgetRenderer { WidgetRenderer.F64(f) }
+    fn input_type() -> matron.internal.base.InputType { .F64 }
+}
+
+impl WidgetValue for str {
+    fn make_widget(f: fn(str, str) -> html.Html) -> WidgetRenderer { WidgetRenderer.Str(f) }
+    fn input_type() -> matron.internal.base.InputType { .Str }
+}
+
+impl WidgetValue for Option<bool> {
+    fn make_widget(f: fn(str, Option<bool>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptBool(f) }
+    fn input_type() -> matron.internal.base.InputType { .OptBool }
+}
+
+impl WidgetValue for Option<i8> {
+    fn make_widget(f: fn(str, Option<i8>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptI8(f) }
+    fn input_type() -> matron.internal.base.InputType { .OptI8 }
+}
+
+impl WidgetValue for Option<i16> {
+    fn make_widget(f: fn(str, Option<i16>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptI16(f) }
+    fn input_type() -> matron.internal.base.InputType { .OptI16 }
+}
+
+impl WidgetValue for Option<i32> {
+    fn make_widget(f: fn(str, Option<i32>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptI32(f) }
+    fn input_type() -> matron.internal.base.InputType { .OptI32 }
+}
+
+impl WidgetValue for Option<i64> {
+    fn make_widget(f: fn(str, Option<i64>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptI64(f) }
+    fn input_type() -> matron.internal.base.InputType { .OptI64 }
+}
+
+impl WidgetValue for Option<u8> {
+    fn make_widget(f: fn(str, Option<u8>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptU8(f) }
+    fn input_type() -> matron.internal.base.InputType { .OptU8 }
+}
+
+impl WidgetValue for Option<u16> {
+    fn make_widget(f: fn(str, Option<u16>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptU16(f) }
+    fn input_type() -> matron.internal.base.InputType { .OptU16 }
+}
+
+impl WidgetValue for Option<u32> {
+    fn make_widget(f: fn(str, Option<u32>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptU32(f) }
+    fn input_type() -> matron.internal.base.InputType { .OptU32 }
+}
+
+impl WidgetValue for Option<u64> {
+    fn make_widget(f: fn(str, Option<u64>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptU64(f) }
+    fn input_type() -> matron.internal.base.InputType { .OptU64 }
+}
+
+impl WidgetValue for Option<f32> {
+    fn make_widget(f: fn(str, Option<f32>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptF32(f) }
+    fn input_type() -> matron.internal.base.InputType { .OptF32 }
+}
+
+impl WidgetValue for Option<f64> {
+    fn make_widget(f: fn(str, Option<f64>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptF64(f) }
+    fn input_type() -> matron.internal.base.InputType { .OptF64 }
+}
+
+impl WidgetValue for Option<str> {
+    fn make_widget(f: fn(str, Option<str>) -> html.Html) -> WidgetRenderer { WidgetRenderer.OptStr(f) }
+    fn input_type() -> matron.internal.base.InputType { .OptStr }
+}

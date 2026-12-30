@@ -17,6 +17,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import layers
 from common import ROOT, SECRET, clean_env, doc_map, files, run
 
 # Which files each group depends on. The Stop hook reruns a group only when one of them changed.
@@ -30,12 +31,7 @@ LIVE_TAG = "live_pg"
 
 TEST = re.compile(r'((?:^[ \t]*@[^\n]*\n)*)^[ \t]*test\s+"((?:[^"\\]|\\.)*)"\s*(?:\([^)]*\)\s*)?\{', re.M)
 HANGUL = re.compile(r"[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7ff]")
-STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 OFFICIAL_CALL = re.compile(r"(?<![@\w.])((?:sql|http)\.(?:\w+\.)*\w+)\s*(?:<[^;(){}]*>)?\s*\(")
-
-
-def strip_comments(line):
-    return re.sub(r'("(?:[^"\\]|\\.)*")|//.*', lambda m: m.group(1) or "", line)
 
 
 def lint_source(name, text):
@@ -45,14 +41,13 @@ def lint_source(name, text):
     problems = []
     is_test = name.endswith("_tests.blood")
     for n, raw in enumerate(text.splitlines(), 1):
-        line = strip_comments(raw)
+        line = layers.strip_comments(raw)
         if "raw_trusted" in raw and not raw.lstrip().startswith("//") and not is_test:
             problems.append(f"{name}:{n}: raw_trusted skips HTML escaping; build the value with html\"...\" (.agents/rules/security.md)")
         if re.match(r"\s*@skip\b", line):
             problems.append(f"{name}:{n}: @skip hides a test; fix or delete it (.agents/rules/testing.md)")
     if not name.startswith(("src/official/", "examples/")) and not is_test:
-        code = "\n".join(map(strip_comments, text.splitlines()))
-        code = STRING.sub(lambda m: " " + " ".join(re.findall(r"\$\{([^}]*)\}", m.group(0))), code)  # Interpolations are code.
+        code = layers.code_only(text)
         for m in OFFICIAL_CALL.finditer(code):
             n = code.count("\n", 0, m.start()) + 1
             problems.append(f"{name}:{n}: call {m.group(1)} from src/official/ only (.agents/rules/blood.md)")
@@ -102,6 +97,7 @@ def static(root=ROOT):
     problems += [f"{n} may hold secrets; add it to .gitignore" for n in names if SECRET.search(n)]
     for name in (n for n in names if n.endswith(".blood")):
         problems += lint_source(name, Path(root, name).read_text(encoding="utf-8"))
+    problems += layers.check(root, names)
     for entry in doc_map(root):
         if not Path(root, entry["doc"]).is_file():
             problems.append(f"docs/doc-map.toml: {entry['doc']} does not exist")

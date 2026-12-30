@@ -47,14 +47,14 @@ State is in `.git/agentic/`. Deleting that folder is safe.
 
 | Group | Fails when |
 | --- | --- |
-| `static` | A generated subagent differs from its source, a link in a document is broken, text is not in English, a file may hold secrets and is not ignored, or Blood source outside `refusals/` breaks a rule: `raw_trusted`, `sql` or `http` calls outside `src/official/`, test names and parts, `@skip`. This is a text search and can miss unusual code |
+| `static` | A generated subagent differs from its source, a link in a document is broken, text is not in English, a file may hold secrets and is not ignored, or Blood source outside `refusals/` breaks a rule: `raw_trusted`, `sql` or `http` calls outside `src/official/`, a reference to a higher [layer](architecture.md#layers), test names and parts, `@skip`. This is a text search and can miss unusual code |
 | `blood` | `blood check`, `lint` or `test` fails, fewer tests ran than the files hold, or a file in `refusals/` compiles or is refused for another or an additional reason |
 | `selftest` | The tests of hooks, guard, checks or the opencode plugin fail |
 
 ### Tests that need PostgreSQL
 
 They carry `@tag("live_pg")` and the gate leaves them out. The live tests in the
-`src/live_pg*_tests.blood` files run against
+`src/tests/live_pg*_tests.blood` files run against
 `MATRON_TEST_PG_URL` (default `postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable`).
 The `postgres` job in `.github/workflows/ci.yml` starts a PostgreSQL 17 service, runs
 `scripts/blood test --tag live_pg`, and runs `scripts/smoke_example.sh` against the example app;

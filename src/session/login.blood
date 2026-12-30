@@ -1,0 +1,77 @@
+/// Login attempts, login nonces and the cookies of a session.
+namespace matron.internal.session
+
+pub const SESSION_TTL_NS: i64 = 43_200_000_000_000i64
+pub const SESSION_COOKIE_NAME: str = "matron_session"
+pub const LOGIN_CSRF_COOKIE_NAME: str = "matron_login_csrf"
+pub const MAX_LOGIN_TRACKED: u64 = 4096u64
+
+@derive(Copy)
+pub struct LoginAttempt {
+    pub count: u64,
+    pub start_ns: u64,
+}
+
+pub fn reserve_login_attempt(
+    attempts: std.sync.Mutex<Map<str, LoginAttempt>>,
+    key: str,
+    now_mono: u64,
+    max_tracked: u64,
+) -> bool {
+    attempts.with(|mut m: Map<str, LoginAttempt>| -> bool {
+        let expired: Vec<str> = []
+        let keys = m.keys_view()
+        for i in 0u64..keys.len() {
+            let k: str = keys[i].clone()
+            match m.get_view(k.clone()) {
+                .Some(entry) => {
+                    if now_mono >= entry.start_ns && now_mono - entry.start_ns >= matron.LOGIN_WINDOW_NS {
+                        expired.push(k)
+                    }
+                },
+                .None => {},
+            }
+        }
+        for i in 0u64..expired.len() {
+            let _ = m.remove(expired[i].clone())
+        }
+        match m.get_view(key.clone()) {
+            .Some(entry) => {
+                if entry.count >= matron.LOGIN_MAX_ATTEMPTS {
+                    return false
+                }
+                m.insert(key.clone(), LoginAttempt { count: entry.count + 1u64, start_ns: entry.start_ns })
+                true
+            },
+            .None => {
+                if m.len() >= max_tracked {
+                    return false
+                }
+                m.insert(key.clone(), LoginAttempt { count: 1u64, start_ns: now_mono })
+                true
+            },
+        }
+    })
+}
+
+pub const LOGIN_CSRF_TTL_SECS: u64 = 7_200u64
+
+pub fn login_subject(nonce: str) -> str {
+    "login:${nonce}"
+}
+
+pub fn login_nonce_valid(nonce: str) -> bool {
+    if nonce.len() != 64u64 {
+        return false
+    }
+    let bs: [u8] = nonce
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        let digit = b >= '0' && b <= '9'
+        let lower = b >= 'a' && b <= 'f'
+        if !(digit || lower) {
+            return false
+        }
+    }
+    true
+}

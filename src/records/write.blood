@@ -1,0 +1,309 @@
+/// Validates a submitted form and writes the record.
+namespace matron.internal.records
+
+/// Result of validating one foreign-key form value.
+priv enum FkValueOutcome {
+    Value(matron.internal.base.DbValue),
+    Invalid,
+    Forbidden,
+    PolicyFailed,
+    DbFailed,
+}
+
+/// Validate a submitted foreign-key value. Missing optional values become NULL; any non-null key
+/// must exist in the target table and the target table must be readable unless the stored value
+/// is preserved unchanged while Read is denied.
+priv fn validate_fk_value(
+    who: matron.Principal,
+    field: matron.FormField,
+    spec: matron.internal.base.ForeignKeySpec,
+    present: bool,
+    raw: str,
+    has_prev: bool,
+    move prev: matron.internal.base.DbValue,
+) -> FkValueOutcome needs { matron.Policy, sql.Db } {
+    if !present {
+        return .Invalid
+    }
+    if raw.len() == 0u64 {
+        if spec.optional { return .Value(.Null) }
+        return .Invalid
+    }
+    let unchanged: bool = has_prev && form_raw_unchanged(field, prev.clone(), raw.clone(), false)
+    if unchanged {
+        match prev {
+            .Null => return .Invalid,
+            other => match matron.internal.relations.target_lookup_value(who, spec, other.clone()) {
+                .Found(_) => return .Value(other),
+                .NotFound => return .Value(other),
+                .Denied => return .Value(other),
+                .PolicyFailed => return .PolicyFailed,
+                .DbFailed => return .DbFailed,
+            },
+        }
+    }
+    match matron.internal.relations.target_lookup_text(who, spec, matron.internal.relations.fk_key_decode(raw.clone())) {
+        .Found(row) => match row.vals[0].clone() {
+            .Null => .Invalid,
+            key => .Value(key),
+        },
+        .NotFound => .Invalid,
+        .Denied => .Forbidden,
+        .PolicyFailed => .PolicyFailed,
+        .DbFailed => .DbFailed,
+    }
+}
+
+priv struct ValidatedForm {
+    priv fields: Vec<matron.FormField>,
+    priv names: Vec<str>,
+    priv values: Vec<matron.internal.base.DbValue>,
+}
+
+priv enum FormValidationOutcome {
+    Valid(ValidatedForm),
+    Invalid(Vec<(str, str)>),
+    Forbidden,
+    PolicyFailed,
+    DbFailed,
+}
+
+pub fn form_fields_for(m: matron.Model, for_update: bool) -> Vec<matron.FormField> {
+    let fields: Vec<matron.FormField> = Vec.with_capacity<matron.FormField>(m.form.len())
+    for i in 0u64..m.form.len() {
+        let f = m.form[i].clone()
+        let skip: bool = if for_update {
+            match m.meta.pk {
+                .Some(pk) => f.name == pk,
+                .None => false,
+            }
+        } else {
+            false
+        }
+        if !skip {
+            fields.push(f)
+        }
+    }
+    fields
+}
+
+pub fn form_allowed_keys(fields: Vec<matron.FormField>, for_update: bool) -> Vec<str> {
+    let keys: Vec<str> = Vec.with_capacity<str>(fields.len() + 2u64)
+    keys.push(matron.internal.base.CSRF_FIELD.clone())
+    if for_update {
+        keys.push("version")
+    }
+    for i in 0u64..fields.len() {
+        keys.push(fields[i].name.clone())
+        if field_has_empty_marker(fields[i].clone()) {
+            keys.push(empty_text_marker_name(fields[i].name))
+        }
+        match fields[i].choice.clone() {
+            .ForeignKey(_) => {
+                keys.push(matron.internal.relations.fk_query_name(fields[i].name))
+                keys.push(matron.internal.relations.fk_search_name(fields[i].name))
+            },
+            _ => {},
+        }
+    }
+    keys
+}
+
+pub fn form_keys_valid(pairs: Vec<(str, str)>, allowed: Vec<str>) -> bool {
+    for i in 0u64..pairs.len() {
+        let key: str = pairs[i].0.clone()
+        let found: bool = false
+        for k in 0u64..allowed.len() {
+            if allowed[k] == key {
+                found = true
+            }
+        }
+        if !found {
+            return false
+        }
+        for j in 0u64..i {
+            if pairs[j].0 == pairs[i].0 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+pub fn form_is_search(fields: Vec<matron.FormField>, pairs: Vec<(str, str)>) -> bool {
+    for i in 0u64..fields.len() {
+        let is_fk: bool = match fields[i].choice.clone() {
+            .ForeignKey(_) => true,
+            _ => false,
+        }
+        if is_fk && raw_field(pairs, matron.internal.relations.fk_search_name(fields[i].name)).0 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn raw_field(pairs: Vec<(str, str)>, name: str) -> (bool, str) {
+    for i in 0u64..pairs.len() {
+        if pairs[i].0 == name {
+            return (true, pairs[i].1.clone())
+        }
+    }
+    (false, "")
+}
+
+pub fn validate_form(
+    m: matron.Model,
+    who: matron.Principal,
+    pairs: Vec<(str, str)>,
+    for_update: bool,
+    prev: Vec<matron.internal.base.DbValue>,
+) -> FormValidationOutcome needs { matron.Policy, sql.Db } {
+    let fields = form_fields_for(m, for_update)
+    let names: Vec<str> = Vec.with_capacity<str>(fields.len())
+    let values: Vec<matron.internal.base.DbValue> = Vec.with_capacity<matron.internal.base.DbValue>(fields.len())
+    let errors: Vec<(str, str)> = []
+    for i in 0u64..fields.len() {
+        let f = fields[i]
+        let has_prev: bool = i < prev.len()
+        let (present, raw) = raw_field(pairs, f.name)
+        if has_prev && !form_field_value_supported(f.clone(), prev[i].clone()) {
+            if present {
+                names.push(f.name.clone())
+                errors.push((f.name.clone(), "Invalid value"))
+            }
+            continue
+        }
+        let marker: bool = if field_has_empty_marker(f.clone()) {
+            raw_field(pairs, empty_text_marker_name(f.name)).0
+        } else {
+            false
+        }
+        names.push(f.name.clone())
+        let requires_present: bool = match f.choice.clone() {
+            .Enum(_) | .ForeignKey(_) => true,
+            .None => match f.input {
+                .Bool | .OptBool => false,
+                _ => true,
+            },
+        }
+        if requires_present && !present {
+            errors.push((f.name.clone(), "Invalid value"))
+            continue
+        }
+        if f.input is .OptBool && !present && has_prev {
+            match prev[i].clone() {
+                .Null => values.push(.Null),
+                .Bool(b) => if b { values.push(.Bool(false)) } else { values.push(.Bool(false)) },
+                .Int(n) => if n != 0i64 { values.push(.Bool(false)) } else { values.push(.Int(0i64)) },
+                _ => values.push(.Null),
+            }
+            continue
+        }
+        let fk_spec: Option<matron.internal.base.ForeignKeySpec> = match f.choice.clone() {
+            .ForeignKey(spec) => .Some(spec),
+            _ => .None,
+        }
+        if fk_spec is .Some(spec) {
+            let prev_val: matron.internal.base.DbValue = if has_prev { prev[i].clone() } else { .Null }
+            match validate_fk_value(who, f.clone(), spec, present, raw.clone(), has_prev, prev_val) {
+                .Value(v) => values.push(v),
+                .Invalid => errors.push((f.name.clone(), "Invalid value")),
+                .Forbidden => return .Forbidden,
+                .PolicyFailed => return .PolicyFailed,
+                .DbFailed => return .DbFailed,
+            }
+            continue
+        }
+        let unchanged: bool = if has_prev {
+            form_raw_unchanged(f, prev[i].clone(), raw, marker)
+        } else {
+            false
+        }
+        if unchanged {
+            values.push(prev[i].clone())
+        } else {
+            match f.choice.clone() {
+                .Enum(spec) => match parse_enum_choice(spec, present, raw.clone()) {
+                    .Ok(v) => values.push(v),
+                    .Err(_) => errors.push((f.name.clone(), "Invalid value")),
+                },
+                .None => {
+                    let too_precise: bool = (f.input is .F64 || f.input is .OptF64)
+                        && matron.internal.base.decimal_significant_digits(raw) > 15u64
+                    if too_precise {
+                        errors.push((f.name.clone(), "At most 15 significant digits"))
+                        continue
+                    }
+                    match parse_field(f, present, raw, marker) {
+                        .Ok(v) => values.push(v),
+                        .Err(_) => errors.push((f.name.clone(), "Invalid value")),
+                    }
+                },
+                .ForeignKey(_) => {},
+            }
+        }
+    }
+    if errors.len() > 0u64 {
+        return .Invalid(errors)
+    }
+    .Valid(ValidatedForm { fields, names, values })
+}
+
+priv fn change_draft(who: matron.Principal, move action: str, table: str, now_ns: i64) -> matron.internal.base.ChangeLogDraft {
+    matron.internal.base.ChangeLogDraft {
+        at: now_ns,
+        actor_id: who.id.clone(),
+        actor_label: who.label.clone(),
+        action,
+        table_name: table.clone(),
+    }
+}
+
+pub fn write_create_record(
+    m: matron.Model,
+    who: matron.Principal,
+    access: matron.internal.access.Access,
+    form: ValidatedForm,
+    now_ns: i64,
+    csrf_key: str,
+) -> Result<matron.internal.base.WriteResult, matron.internal.base.WriteFailure> needs { sql.Db } {
+    let _ = csrf_key
+    let .Some(pk_name) = m.meta.pk else { return .Err(matron.internal.base.WriteFailure.Database) }
+    let log_columns: str = matron.internal.base.join_names(form.names)
+    let draft: matron.internal.base.ChangeLogDraft = change_draft(who, "create", m.meta.table, now_ns)
+    matron.internal.rows.write_create(
+        access,
+        form.names.view_of(),
+        form.values,
+        pk_name,
+        draft,
+        log_columns,
+    )
+}
+
+pub fn write_update_record(
+    m: matron.Model,
+    who: matron.Principal,
+    access: matron.internal.access.Access,
+    pk_val: matron.internal.base.DbValue,
+    version_token: str,
+    form: ValidatedForm,
+    now_ns: i64,
+    csrf_key: str,
+) -> Result<matron.internal.base.WriteResult, matron.internal.base.WriteFailure> needs { sql.Db } {
+    let .Some(pk_name) = m.meta.pk else { return .Err(matron.internal.base.WriteFailure.Database) }
+    let all_cols = matron.internal.model.columns_csv(m)
+    let draft: matron.internal.base.ChangeLogDraft = change_draft(who, "update", m.meta.table, now_ns)
+    matron.internal.rows.write_update(
+        access,
+        all_cols.view_of(),
+        pk_name,
+        pk_val,
+        form.names.view_of(),
+        form.values,
+        csrf_key,
+        version_token,
+        draft,
+    )
+}

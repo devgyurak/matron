@@ -1,0 +1,117 @@
+/// Cells and links of the list and detail screens.
+namespace matron.internal.screens
+
+pub fn render_cell(move r: matron.internal.model.Renderer, v: matron.internal.base.DbValue) -> html.Html {
+    let matron.internal.model.Renderer { kind } = move r
+    match move kind {
+        .Bool(f) => match matron.internal.base.FromDb.from_db<bool>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .I8(f) => match matron.internal.base.FromDb.from_db<i8>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .I16(f) => match matron.internal.base.FromDb.from_db<i16>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .I32(f) => match matron.internal.base.FromDb.from_db<i32>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .I64(f) => match matron.internal.base.FromDb.from_db<i64>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .U8(f) => match matron.internal.base.FromDb.from_db<u8>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .U16(f) => match matron.internal.base.FromDb.from_db<u16>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .U32(f) => match matron.internal.base.FromDb.from_db<u32>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .U64(f) => match matron.internal.base.FromDb.from_db<u64>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .F32(f) => match matron.internal.base.FromDb.from_db<f32>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .F64(f) => match matron.internal.base.FromDb.from_db<f64>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .Str(f) => match v { .Text(s) => f(s).clone(), _ => matron.internal.model.invalid_cell() },
+        .OptBool(f) => match matron.internal.base.FromDb.from_db<Option<bool>>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .OptI8(f) => match matron.internal.base.FromDb.from_db<Option<i8>>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .OptI16(f) => match matron.internal.base.FromDb.from_db<Option<i16>>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .OptI32(f) => match matron.internal.base.FromDb.from_db<Option<i32>>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .OptI64(f) => match matron.internal.base.FromDb.from_db<Option<i64>>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .OptU8(f) => match matron.internal.base.FromDb.from_db<Option<u8>>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .OptU16(f) => match matron.internal.base.FromDb.from_db<Option<u16>>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .OptU32(f) => match matron.internal.base.FromDb.from_db<Option<u32>>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .OptU64(f) => match matron.internal.base.FromDb.from_db<Option<u64>>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .OptF32(f) => match matron.internal.base.FromDb.from_db<Option<f32>>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .OptF64(f) => match matron.internal.base.FromDb.from_db<Option<f64>>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+        .OptStr(f) => match matron.internal.base.FromDb.from_db<Option<str>>(v) { .Some(x) => f(x).clone(), .None => matron.internal.model.invalid_cell() },
+    }
+}
+
+/// Default rendering of one cell value.
+priv fn render_default(v: matron.internal.base.DbValue) -> html.Html {
+    match v {
+        .Null => html"<span class=\"matron-null\">NULL</span>",
+        .Bool(b) => html"$b",
+        .Int(i) => html"$i",
+        .Real(f) => html"$f",
+        .Text(s) => html"$s",
+        .Bytes(b) => html"<span class=\"matron-blob\">${b.len()} bytes</span>",
+    }
+}
+
+priv fn render_column_value(col: matron.Column, v: matron.internal.base.DbValue) -> html.Html {
+    match col.renderer {
+        .Some(r) => render_cell(r, v),
+        .None => render_default(v),
+    }
+}
+
+priv fn pk_link_wrap(m: matron.Model, row: matron.internal.base.DbRow, move inner: html.Html) -> html.Html {
+    let .Some(pk_name) = m.meta.pk else { return inner }
+    let .Some(pk_idx) = matron.internal.model.column_index(m, pk_name) else { return inner }
+    let pk_val = row.vals[pk_idx].clone()
+    let .Some(id) = matron.internal.base.db_value_text(pk_val) else { return inner }
+    let href: str = detail_url(m.meta.table, id)
+    html"<a href=\"$href\">$inner</a>"
+}
+
+priv fn is_pk_column(m: matron.Model, name: str) -> bool {
+    match m.meta.pk {
+        .Some(pk) => pk == name,
+        .None => false,
+    }
+}
+
+priv fn list_cell(m: matron.Model, ci: u64, row: matron.internal.base.DbRow) -> html.Html {
+    let c = m.list[ci]
+    let .Some(mi) = matron.internal.model.column_index(m, c.name) else { return html"" }
+    let v = row.vals[mi].clone()
+    let inner = render_column_value(c, v)
+    if is_pk_column(m, c.name) && c.renderer is .None {
+        return pk_link_wrap(m, row, inner)
+    }
+    inner
+}
+
+priv fn list_header(m: matron.Model, ci: u64) -> html.Html {
+    let c = m.list[ci]
+    let label = matron.internal.model.list_label(m, ci)
+    let cls: str = align_class(c.align)
+    if cls.len() > 0u64 {
+        html"<th class=\"$cls\">$label</th>"
+    } else {
+        html"<th>$label</th>"
+    }
+}
+
+priv fn list_align_class(m: matron.Model, ci: u64) -> str {
+    align_class(m.list[ci].align)
+}
+
+priv fn has_pk_link_cell(m: matron.Model) -> bool {
+    let .Some(pk_name) = m.meta.pk else { return false }
+    for i in 0u64..m.list.len() {
+        let c = m.list[i]
+        if c.name == pk_name {
+            return c.renderer is .None
+        }
+    }
+    false
+}
+
+priv fn needs_open_column(m: matron.Model) -> bool {
+    m.meta.pk is .Some && !has_pk_link_cell(m)
+}
+
+priv fn open_link(m: matron.Model, row: matron.internal.base.DbRow) -> html.Html {
+    let .Some(pk_name) = m.meta.pk else { return html"" }
+    let .Some(pk_idx) = matron.internal.model.column_index(m, pk_name) else { return html"" }
+    let pk_val = row.vals[pk_idx].clone()
+    let .Some(id) = matron.internal.base.db_value_text(pk_val) else { return html"" }
+    let href: str = detail_url(m.meta.table, id)
+    html"<a href=\"$href\">Open</a>"
+}

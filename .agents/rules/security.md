@@ -6,6 +6,7 @@ paths:
 # Security
 
 - Order of every request: `Identity`, then `Policy`, then `sql.Db`. This includes extra areas, assets that reveal data, and error pages.
+- Ask `Policy` about a table through `matron.internal.access` only. A query on an app table goes into `matron.internal.rows`, takes an `Access`, uses its table name and condition, and refuses an `Access` for an action it does not serve. A read of one row may serve several.
 - No identity: redirect to login. Not allowed: 403. A strategy that fails: 503. Never read a failure as "allowed" or as "nobody".
 - Do not provide `Identity` or `Policy` inside Matron, not even for tests or examples in `src/`. A refusal in `refusals/` proves that leaving one out does not compile.
 - Values reach HTML through `html"..."` and SQL through parameters. Table and column names come from `sql.Table`, never from the request; look up what the request names in the registered models.

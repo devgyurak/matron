@@ -1,0 +1,125 @@
+/// Detail screen.
+namespace matron.internal.screens
+
+pub fn screen_detail(
+    m: matron.Model,
+    req: http.Request,
+    who: matron.Principal,
+    permit: matron.internal.access.Permit,
+    update: Option<matron.internal.access.Permit>,
+    delete: Option<matron.internal.access.Permit>,
+    act: Option<matron.internal.access.Permit>,
+    actions: Vec<matron.ModelAction>,
+) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
+    let .Some(pk_name) = m.meta.pk else {
+        return gate_error_page(404u16, "Not found", "This table has no primary key.")
+    }
+    let raw_id: str = if matron.internal.web.route_id(req) == 3u32 {
+        match matron.internal.web.query_value(req, "id") {
+            .Some(id) => move id,
+            .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+        }
+    } else {
+        match matron.internal.web.decoded_param(req, 1u64) {
+            .Some(id) => move id,
+            .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+        }
+    }
+    let .Some(pk_idx) = matron.internal.model.column_index(m, pk_name) else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let sql_type: str = m.meta.columns[pk_idx].sql_type.clone()
+    let .Some(pk_value) = matron.internal.records.parse_pk_value(sql_type, raw_id) else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let .Some(access) = matron.internal.access.open(permit) else {
+        return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
+    }
+    let cols = matron.internal.model.columns_csv(m)
+    let pk_check: matron.internal.base.DbValue = pk_value.clone()
+    let row: Option<matron.internal.base.DbRow> = match matron.internal.rows.detail_row(access, cols.view_of(), pk_name, pk_value) {
+        .Ok(r) => r,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
+    }
+    let .Some(found) = row else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let theme: matron.Theme = matron.Site.theme()
+    let banner: html.Html = matron.Views.top_banner()
+    let beside: html.Html = matron.Views.beside_detail(m.meta.table)
+    let items: Vec<html.Html> = []
+    for ci in 0u64..m.list.len() {
+        let col = m.list[ci]
+        let label: str = matron.internal.model.list_label(m, ci)
+        let .Some(meta_idx) = matron.internal.model.column_index(m, col.name) else { continue }
+        let v = found.vals[meta_idx].clone()
+        let cell = render_column_value(col, v)
+        items.push(html"<dt>$label</dt><dd>$cell</dd>")
+    }
+    let title: str = m.meta.table.clone()
+    let back_href: str = "/${m.meta.table}"
+    let change: Option<matron.internal.access.Permit> = if update is .Some { update } else if actions.len() > 0u64 { act } else { .None }
+    let in_update_scope: bool = if change is .Some(p) {
+        match matron.internal.records.detail_pk_in_action_scope(p, pk_name.clone(), pk_check.clone()) {
+            .Allowed => true,
+            .Denied => false,
+            .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            .DbFailed => return gate_error_page(500u16, "Database error", "The row could not be read."),
+        }
+    } else {
+        false
+    }
+    let in_delete_scope: bool = if delete is .Some(p) {
+        match matron.internal.records.detail_pk_in_action_scope(p, pk_name.clone(), pk_check.clone()) {
+            .Allowed => true,
+            .Denied => false,
+            .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            .DbFailed => return gate_error_page(500u16, "Database error", "The row could not be read."),
+        }
+    } else {
+        false
+    }
+    let edit_button: html.Html = if update is .Some && in_update_scope {
+        let href = edit_url(m.meta.table, raw_id)
+        html"<a class=\"matron-button\" href=\"$href\">Edit</a>"
+    } else {
+        html""
+    }
+    let delete_button: html.Html = if in_delete_scope {
+        let href = delete_url(m.meta.table, raw_id)
+        html"<a class=\"matron-button matron-danger\" href=\"$href\">Delete</a>"
+    } else {
+        html""
+    }
+    let action_links: Vec<html.Html> = []
+    let action_table: str = m.meta.table.clone()
+    let action_row_id: str = raw_id.clone()
+    for ai in 0u64..actions.len() {
+        if in_update_scope {
+            let act = actions[ai]
+            let href: str = action_url(action_table, act.name, action_row_id)
+            action_links.push(html"<a class=\"matron-button\" href=\"$href\">${act.label}</a>")
+        }
+    }
+    let action_buttons: html.Html = html"$action_links"
+    let content = html"""
+<div class="matron-banner">$banner</div>
+<main class="matron-main">
+<h1>$title</h1>
+<p><a href="$back_href">Back to list</a> $edit_button $delete_button $action_buttons</p>
+<div class="matron-detail">
+<article><dl>$items</dl></article>
+<aside>$beside</aside>
+</div>
+</main>
+"""
+    let nav: html.Html = match nav_with_pages(who.clone()) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    matron.internal.web.html_response(200u16, page_shell(theme, title, content, nav))
+}

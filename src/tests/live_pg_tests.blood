@@ -1,0 +1,195 @@
+/// PostgreSQL integration tests. The local gate skips them; CI runs them against a service.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "live_pg_products")
+priv struct LivePgProduct {
+    priv id: i64,
+    priv name: str,
+    priv note: Option<str>,
+    priv price: f64,
+}
+
+priv layer LivePgSite: Site {
+    fn models() -> Vec<Model> {
+        let p = LivePgProduct.c()
+        [
+            matron.model<LivePgProduct>(.{
+                list: [
+                    matron.col(p.id),
+                    matron.cell(p.name, { name => html"<b>$name</b>" }).label("Name"),
+                    matron.col(p.note),
+                    matron.col(p.price),
+                ],
+                search: [matron.col(p.name), matron.col(p.note)],
+                page_size: 2u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LivePgIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "live", label: "Live Tester" })
+    }
+}
+
+priv fn live_pg_body(res: http.TestRes) -> str {
+    res.body_text() ?? ""
+}
+
+@tag("live_pg")
+test "given PostgreSQL, when list search page and detail run, then rows come back" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LivePgSite,
+        LivePgIdentity,
+        Policy.ReadOnly,
+        App,
+    } {
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_products; CREATE TABLE live_pg_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL, note TEXT, price DOUBLE PRECISION NOT NULL)")?
+        sql.exec_script("INSERT INTO live_pg_products (id, name, note, price) VALUES (1, '100% cotton', NULL, 1.0), (2, '100X cotton', 'n', 2.0), (3, '사과 주스', 'n', 3.0), (4, '오렌지 주스', 'n', 4.0), (5, 'Page Two', 'n', 5.0)")?
+        let page2 = http.call_req(http.TestReq.get("/live_pg_products?page=2"))
+        let percent = http.call_req(http.TestReq.get("/live_pg_products?q=%25"))
+        let korean = http.call_req(http.TestReq.get("/live_pg_products?q=%EC%82%AC%EA%B3%BC"))
+        let detail = http.call_req(http.TestReq.get("/live_pg_products/1"))
+        let mixed = http.call_req(http.TestReq.get("/live_pg_products?q=page"))
+        let b_page2 = live_pg_body(page2)
+        let b_percent = live_pg_body(percent)
+        let b_korean = live_pg_body(korean)
+        let b_detail = live_pg_body(detail)
+        let b_mixed = live_pg_body(mixed)
+        // Then
+        assert page2.status == 200u16
+        assert b_page2.contains("사과 주스")
+        assert b_page2.contains("오렌지 주스")
+        assert !b_page2.contains("100% cotton")
+        assert !b_page2.contains("Page Two")
+        assert percent.status == 200u16
+        assert b_percent.contains("100% cotton")
+        assert !b_percent.contains("100X cotton")
+        assert korean.status == 200u16
+        assert b_korean.contains("사과 주스")
+        assert !b_korean.contains("오렌지 주스")
+        assert detail.status == 200u16
+        assert b_detail.contains("100% cotton")
+        assert mixed.status == 200u16
+        assert b_mixed.contains("Page Two")
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_products")?
+    }
+}
+
+priv const LIVE_PG_VERSION_KEY: str = "0123456789abcdef0123456789abcdef"
+
+priv fn live_pg_log_draft(move action: str) -> matron.internal.base.ChangeLogDraft {
+    matron.internal.base.ChangeLogDraft {
+        at: 1000i64,
+        actor_id: "live",
+        actor_label: "Live Tester",
+        action,
+        table_name: "live_pg_log_items",
+    }
+}
+
+priv fn live_pg_log_item_row() -> matron.internal.base.DbRow needs { sql.Db } fails { AuthError } {
+    match matron.internal.rows.detail_row(full_access(.Read, "live_pg_log_items")?, ["id", "name", "note"], "id", .Int(1i64)) {
+        .Ok(.Some(row)) => row,
+        _ => matron.internal.base.DbRow { vals: [] },
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL, when the change log write fails, then create update and delete roll back" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+    } {
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_log_items; DROP TABLE IF EXISTS matron_change_log; DROP TABLE IF EXISTS matron_row_versions; CREATE TABLE live_pg_log_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, note TEXT); CREATE TABLE matron_change_log (at BIGINT NOT NULL CHECK (at < 0), actor_id TEXT NOT NULL, actor_label TEXT NOT NULL, action TEXT NOT NULL, table_name TEXT NOT NULL, row_key TEXT NOT NULL, columns TEXT NOT NULL); CREATE TABLE matron_row_versions (table_name TEXT NOT NULL, row_key TEXT NOT NULL, revision BIGINT NOT NULL, PRIMARY KEY (table_name, row_key))")?
+        let created = matron.internal.rows.write_create(
+            full_access(.Create, "live_pg_log_items")?,
+            ["id", "name"],
+            [.Int(1i64), .Text("Rolled")],
+            "id",
+            live_pg_log_draft("create"),
+            "id,name",
+        )
+        let count_after_create: i64 = sql.scalar("SELECT COUNT(*) FROM live_pg_log_items", [])?
+        sql.exec("INSERT INTO live_pg_log_items (id, name, note) VALUES (1, 'Before', 'n')", [])?
+        let row = live_pg_log_item_row()?
+        let version = matron.internal.base.row_version_token(LIVE_PG_VERSION_KEY, "live_pg_log_items", "1", 0i64, ["id", "name", "note"], row)
+        let updated = matron.internal.rows.write_update(
+            full_access(.Update, "live_pg_log_items")?,
+            ["id", "name", "note"],
+            "id",
+            .Int(1i64),
+            ["name"],
+            [.Text("After")],
+            LIVE_PG_VERSION_KEY,
+            version,
+            live_pg_log_draft("update"),
+        )
+        let name_after_update: str = sql.scalar("SELECT name FROM live_pg_log_items WHERE id = 1", [])?
+        let delete_row = live_pg_log_item_row()?
+        let delete_version = matron.internal.base.row_version_token(LIVE_PG_VERSION_KEY, "live_pg_log_items", "1", 0i64, ["id", "name", "note"], delete_row)
+        let deleted = matron.internal.rows.write_delete(full_access(.Delete, "live_pg_log_items")?, ["id", "name", "note"], "id", .Int(1i64), LIVE_PG_VERSION_KEY, delete_version, live_pg_log_draft("delete"))
+        let count_after_delete: i64 = sql.scalar("SELECT COUNT(*) FROM live_pg_log_items", [])?
+        // Then
+        assert created is .Err(.Database)
+        assert count_after_create == 0i64
+        assert updated is .Err(.Database)
+        assert name_after_update == "Before"
+        assert deleted is .Err(.Database)
+        assert count_after_delete == 1i64
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_log_items; DROP TABLE IF EXISTS matron_change_log; DROP TABLE IF EXISTS matron_row_versions")?
+        // A form that omits the primary key still gets a stored key from RETURNING.
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_auto; CREATE TABLE live_pg_auto (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE matron_change_log (at BIGINT NOT NULL, actor_id TEXT NOT NULL, actor_label TEXT NOT NULL, action TEXT NOT NULL, table_name TEXT NOT NULL, row_key TEXT NOT NULL, columns TEXT NOT NULL); CREATE TABLE matron_row_versions (table_name TEXT NOT NULL, row_key TEXT NOT NULL, revision BIGINT NOT NULL, PRIMARY KEY (table_name, row_key))")?
+        let auto_draft = matron.internal.base.ChangeLogDraft {
+            at: 4000i64,
+            actor_id: "live",
+            actor_label: "Live Tester",
+            action: "create",
+            table_name: "live_pg_auto",
+        }
+        let auto_created = matron.internal.rows.write_create(
+            full_access(.Create, "live_pg_auto")?,
+            ["name"],
+            [.Text("Auto")],
+            "id",
+            auto_draft,
+            "name",
+        )
+        let auto_name: str = sql.scalar("SELECT name FROM live_pg_auto WHERE id = 1", [])?
+        let auto_logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log WHERE table_name = 'live_pg_auto' AND row_key = '1'", [])?
+        let auto_revisions: i64 = sql.scalar("SELECT COUNT(*) FROM matron_row_versions WHERE table_name = 'live_pg_auto' AND row_key = '1' AND revision = 1", [])?
+        let .Ok(auto_result) = auto_created else { assert false; return }
+        assert auto_result.row_key == "1"
+        assert auto_name == "Auto"
+        assert auto_logs == 1i64
+        assert auto_revisions == 1i64
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_auto; DROP TABLE IF EXISTS matron_change_log; DROP TABLE IF EXISTS matron_row_versions")?
+    }
+}

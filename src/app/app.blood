@@ -1,0 +1,85 @@
+/// The `matron.App` bundle: routes and who may reach them.
+namespace matron
+
+priv layer AppLayer: http.App needs { Site, Identity, Policy, Actions, Pages, sql.Db, Views, std.sys.Clock, std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let session_screens: bool = Identity.session_enabled()
+        if start_error(session_screens) is .Some(message) {
+            fail http.RouteConflict.InvalidPattern { index: 0u64, path: "", reason: move message }
+        }
+        matron.internal.web.add_get(mut b, "/", 0u32)?
+        matron.internal.web.add_get(mut b, "/{table}", 1u32)?
+        matron.internal.web.add_get_encoded(mut b, "/{table}/{id}", 2u32)?
+        matron.internal.web.add_get(mut b, "/{table}/row", 3u32)?
+        matron.internal.web.add_get(mut b, "/~matron/{table}/new", 10u32)?
+        matron.internal.web.add_post(mut b, "/~matron/{table}/new", 11u32)?
+        matron.internal.web.add_get(mut b, "/~matron/{table}/edit", 12u32)?
+        matron.internal.web.add_post(mut b, "/~matron/{table}/edit", 13u32)?
+        matron.internal.web.add_get(mut b, "/~matron/{table}/delete", 14u32)?
+        matron.internal.web.add_post(mut b, "/~matron/{table}/delete", 15u32)?
+        matron.internal.web.add_get(mut b, "/~matron/action/{table}/{action}", 30u32)?
+        matron.internal.web.add_post(mut b, "/~matron/action/{table}/{action}", 31u32)?
+        matron.internal.web.add_get(mut b, "/~matron/page/{page}/show", 40u32)?
+        if session_screens {
+            matron.internal.web.add_get(mut b, LOGIN_PATH, 20u32)?
+            matron.internal.web.add_post(mut b, LOGIN_PATH, 21u32)?
+            matron.internal.web.add_post(mut b, LOGOUT_PATH, 22u32)?
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let rid: u32 = matron.internal.web.route_id(req)
+        if rid == 20u32 {
+            return matron.internal.screens.screen_login_get(req)
+        }
+        if rid == 21u32 {
+            return matron.internal.screens.screen_login_post(req)
+        }
+        let identified: Option<Principal> = try {
+            Identity.identify(req)?
+        } catch {
+            AuthError { .. } => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Identity could not decide."),
+        }
+        let who: Principal = match identified {
+            .Some(w) => move w,
+            .None => {
+                let login: str = matron.internal.screens.gate_login_url()
+                if login_same_page(login, matron.internal.web.path_text(req), matron.internal.web.host(req)) {
+                    return matron.internal.screens.gate_error_page(401u16, "Sign in required", "The login page is not part of Matron.")
+                }
+                if matron.internal.web.method_name(req) == "POST" && matron.internal.screens.gate_login_external(login) {
+                    return matron.internal.screens.gate_external_login_page(401u16, login)
+                }
+                return matron.internal.web.redirect_response(login)
+            },
+        }
+        if rid == 0u32 {
+            return gate_index(who)
+        }
+        if rid == 1u32 || rid == 2u32 || rid == 3u32 {
+            return gate_model(who, rid, req)
+        }
+        if rid == 10u32 || rid == 11u32 || rid == 12u32 || rid == 13u32 || rid == 14u32 || rid == 15u32 {
+            return gate_write(who, rid, req)
+        }
+        if rid == 30u32 || rid == 31u32 {
+            return gate_action(who, rid, req)
+        }
+        if rid == 40u32 {
+            return screen_page(who, req)
+        }
+        if rid == 22u32 {
+            return matron.internal.screens.screen_logout_post(who, req)
+        }
+        let table: str = matron.internal.web.decoded_param(req, 0u64) ?? ""
+        if gate_permit(who, Action.Read, table) is .Err(res) {
+            return res
+        }
+        let res: http.Response = matron.internal.web.unmatched(mut req) ?? matron.internal.screens.gate_error_page(404u16, "Not found", "No route.")
+        matron.internal.web.secure_existing(res)
+    }
+}
+
+/// Provide this bundle to mount the admin screens. Add a wrapping `matron.Views` layer
+/// beside it to customize extra areas.
+pub bundle App = { AppLayer, Views.Default, Actions.Default, Pages.Default }

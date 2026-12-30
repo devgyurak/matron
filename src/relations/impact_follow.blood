@@ -1,0 +1,267 @@
+/// Follows the foreign keys from every deleted row to the rows that point at it.
+namespace matron.internal.relations
+
+/// Visit the children of every deleted row. Cascaded children join the list while it is walked.
+priv fn impact_follow_keys(
+    mut plan: ImpactPlan,
+    tx: sql.Tx,
+    who: matron.Principal,
+    cat: matron.internal.db.Catalog,
+) needs { matron.Policy, sql.Db } fails { ImpactStop } {
+    let idx: u64 = 0u64
+    while idx < plan.deleted.len() {
+        let parent: ImpactRow = plan.deleted[idx].clone()
+        for fi in 0u64..cat.fks.len() {
+            if plan_settled(plan) {
+                return
+            }
+            if cat.fks[fi].parent_table == parent.table {
+                follow_key(mut plan, tx, who, cat, parent, cat.fks[fi].clone())?
+            }
+        }
+        idx += 1u64
+    }
+}
+
+/// Record that rows behind this key exist which the principal may not see or change.
+priv fn plan_hide(mut plan: ImpactPlan, on_delete: matron.internal.db.FkAction) {
+    plan.policy_denied = true
+    match on_delete {
+        .Cascade => plan.hidden_delete = true,
+        .SetNull | .SetDefault => plan.hidden_update = true,
+        .NoAction | .Restrict => plan.hidden_blocking = true,
+    }
+}
+
+/// The access that read a deleted row.
+priv fn deleted_access(plan: ImpactPlan, row: ImpactRow) -> Option<matron.internal.access.Access> {
+    if row.is_root {
+        return .Some(plan.root.clone())
+    }
+    access_find(plan.delete_accesses, row.table)
+}
+
+/// Read the rows that point at `parent` through one foreign key and plan each of them.
+priv fn follow_key(
+    mut plan: ImpactPlan,
+    tx: sql.Tx,
+    who: matron.Principal,
+    cat: matron.internal.db.Catalog,
+    parent: ImpactRow,
+    fk: matron.internal.db.ForeignKey,
+) needs { matron.Policy, sql.Db } fails { ImpactStop } {
+    if fk_filters_for_parent(fk, parent) is .None {
+        return
+    }
+    let .Some(child) = matron.internal.db.catalog_table_clone(cat, fk.child_table) else {
+        plan.unresolved = true
+        return
+    }
+    if child.columns.len() == 0u64 {
+        plan.unresolved = true
+        return
+    }
+    let .Some(parent_access) = deleted_access(plan, parent) else { fail ImpactStop.PolicyFailed }
+    let action: matron.Action = match fk.on_delete {
+        .Cascade => .Delete,
+        .SetNull | .SetDefault => .Update,
+        .NoAction | .Restrict => .Read,
+    }
+    let rows: Vec<matron.internal.base.DbRow> = match fk_children(
+        who,
+        tx,
+        action,
+        fk.child_table,
+        matron.internal.db.catalog_column_names(child),
+        parent_access,
+        fk.parent_cols,
+        fk.child_cols,
+        parent.pk_cols,
+        parent.pk_vals,
+        child.pk,
+        matron.DELETE_IMPACT_LIMIT + 1u64,
+    ) {
+        .Rows(found, hidden, access) => {
+            if hidden {
+                plan_hide(mut plan, fk.on_delete)
+            }
+            if found.len() > 0u64 && child.pk.len() == 0u64 {
+                plan.unresolved = true
+                return
+            }
+            if action is .Delete && access_find(plan.delete_accesses, access.table) is .None {
+                plan.delete_accesses.push(access.clone())
+            }
+            if action is .Update {
+                // Planned post-update values cannot recompute generated columns without evaluating
+                // their expressions; refuse only when the child update scope could be affected.
+                if found.len() > 0u64 && matron.internal.db.catalog_table_has_generated(child) && access.condition is .Some {
+                    plan.unresolved = true
+                    return
+                }
+                if access_find(plan.update_accesses, access.table) is .None {
+                    plan.update_accesses.push(access)
+                }
+            }
+            found
+        },
+        .Denied => {
+            plan_hide(mut plan, fk.on_delete)
+            return
+        },
+        .PolicyFailed => fail ImpactStop.PolicyFailed,
+        .DbFailed => fail ImpactStop.DbFailed,
+    }
+    for ri in 0u64..rows.len() {
+        if plan_settled(plan) {
+            return
+        }
+        match make_impact_row(child, rows[ri].vals.clone(), false) {
+            .Some(row) => plan_child(mut plan, fk, child, row),
+            .None => plan.unresolved = true,
+        }
+    }
+}
+
+/// Plan what the delete does to one row that points at a deleted row.
+priv fn plan_child(mut plan: ImpactPlan, fk: matron.internal.db.ForeignKey, child: matron.internal.db.CatalogTable, row: ImpactRow) {
+    let already_deleted: bool = impact_deleted_index(plan.deleted, row.table, row.key_fp) is .Some
+    match fk.on_delete {
+        .Restrict => plan_block(mut plan, row, true),
+        .NoAction => if !already_deleted {
+            plan_block(mut plan, row, false)
+        },
+        .Cascade => if !already_deleted {
+            plan_drop_update(mut plan, row)
+            if plan_has_room(mut plan) {
+                plan.deleted.push(row.clone())
+            }
+        },
+        .SetNull | .SetDefault => if !already_deleted {
+            plan_update(mut plan, fk, child, row)
+        },
+    }
+}
+
+/// A row that will be deleted is no longer updated.
+priv fn plan_drop_update(mut plan: ImpactPlan, row: ImpactRow) {
+    let kept: Vec<ImpactUpdateRow> = []
+    for i in 0u64..plan.updated.len() {
+        if !(plan.updated[i].row.table == row.table && plan.updated[i].row.key_fp == row.key_fp) {
+            kept.push(plan.updated[i].clone())
+        }
+    }
+    plan.updated = kept
+}
+
+/// Whether the table accepts the values that `SET NULL` or `SET DEFAULT` writes.
+priv fn set_columns_valid(fk: matron.internal.db.ForeignKey, child: matron.internal.db.CatalogTable) -> bool {
+    if fk.set_cols.len() == 0u64 {
+        return false
+    }
+    if fk.on_delete is .SetNull && fk.full_match && fk.set_cols.len() < fk.child_cols.len() {
+        return false
+    }
+    for i in 0u64..fk.set_cols.len() {
+        let col: str = fk.set_cols[i].clone()
+        if child.pk.contains(col.clone()) {
+            return false
+        }
+        let nullable: bool = matron.internal.db.table_col_is_nullable(child, col)
+        if fk.on_delete is .SetNull && !nullable {
+            return false
+        }
+        if fk.on_delete is .SetDefault {
+            match matron.internal.db.table_col_default_expr(child, col) {
+                .Some(expr) => if !nullable && expr is .None {
+                    return false
+                },
+                .None => return false,
+            }
+        }
+    }
+    true
+}
+
+/// Plan `SET NULL` or `SET DEFAULT` on one row. Values the table refuses block the delete.
+priv fn plan_update(mut plan: ImpactPlan, fk: matron.internal.db.ForeignKey, child: matron.internal.db.CatalogTable, row: ImpactRow) {
+    if !set_columns_valid(fk, child) {
+        plan_block(mut plan, row, true)
+        return
+    }
+    if impact_updated_index(plan.updated, row.table, row.key_fp) is .None && !plan_has_room(mut plan) {
+        return
+    }
+    if fk.on_delete is .SetDefault {
+        let .Some(check) = default_check(fk, child, row) else {
+            plan_block(mut plan, row, true)
+            return
+        }
+        plan.default_checks.push(check)
+        plan_add_update(mut plan, row, fk.set_cols, [])
+        return
+    }
+    plan_add_update(mut plan, row, fk.set_cols, fk.set_cols)
+    let .Some(ui) = impact_updated_index(plan.updated, row.table, row.key_fp) else {
+        plan.unresolved = true
+        return
+    }
+    for ci in 0u64..fk.set_cols.len() {
+        match impact_row_col_index(row, fk.set_cols[ci]) {
+            .Some(at) if at < plan.updated[ui].planned_vals.len() => plan.updated[ui].planned_vals[at] = .Null,
+            _ => {
+                plan.unresolved = true
+                return
+            },
+        }
+    }
+}
+
+/// Add changed columns to a row, which may already change through another foreign key.
+priv fn plan_add_update(mut plan: ImpactPlan, row: ImpactRow, columns: Vec<str>, null_columns: Vec<str>) {
+    match impact_updated_index(plan.updated, row.table, row.key_fp) {
+        .Some(at) => {
+            for i in 0u64..columns.len() {
+                matron.internal.base.push_unique_str(mut plan.updated[at].columns, columns[i].clone())
+            }
+            for i in 0u64..null_columns.len() {
+                matron.internal.base.push_unique_str(mut plan.updated[at].null_columns, null_columns[i].clone())
+            }
+        },
+        .None => plan.updated.push(ImpactUpdateRow {
+            row: row.clone(),
+            columns: columns.clone(),
+            null_columns: null_columns.clone(),
+            planned_vals: row.vals.clone(),
+        }),
+    }
+}
+
+/// The key a row will hold after `SET DEFAULT`: defaults for the set columns, current values for
+/// the others. `None` when the catalog does not describe a column.
+priv fn default_check(fk: matron.internal.db.ForeignKey, child: matron.internal.db.CatalogTable, row: ImpactRow) -> Option<DefaultCheck> {
+    let sources: Vec<DefaultSource> = []
+    let source_nullable: Vec<bool> = []
+    for ci in 0u64..fk.child_cols.len() {
+        let col: str = fk.child_cols[ci].clone()
+        if fk.set_cols.contains(col.clone()) {
+            let .Some(expr) = matron.internal.db.table_col_default_expr(child, col) else { return .None }
+            sources.push(DefaultSource.Default(expr))
+            source_nullable.push(matron.internal.db.table_col_is_nullable(child, col))
+        } else {
+            let .Some(value) = impact_row_by_col(row, col) else { return .None }
+            sources.push(DefaultSource.Current(value))
+            source_nullable.push(true)
+        }
+    }
+    .Some(DefaultCheck {
+        parent_table: fk.parent_table.clone(),
+        parent_cols: fk.parent_cols.clone(),
+        sources,
+        source_nullable,
+        full_match: fk.full_match,
+        child_row: row.clone(),
+        child_cols: fk.child_cols.clone(),
+        set_cols: fk.set_cols.clone(),
+    })
+}

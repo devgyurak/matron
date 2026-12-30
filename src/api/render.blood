@@ -1,0 +1,141 @@
+/// Typed custom cell renderers. Only the column types listed here implement `Cell`.
+namespace matron.internal.model
+
+/// A stored cell function, erased into one variant per supported column type.
+@derive(Copy)
+pub struct Renderer {
+    pub kind: RenderKind,
+}
+
+@derive(Copy)
+pub enum RenderKind {
+    Bool(fn(bool) -> html.Html),
+    I8(fn(i8) -> html.Html),
+    I16(fn(i16) -> html.Html),
+    I32(fn(i32) -> html.Html),
+    I64(fn(i64) -> html.Html),
+    U8(fn(u8) -> html.Html),
+    U16(fn(u16) -> html.Html),
+    U32(fn(u32) -> html.Html),
+    U64(fn(u64) -> html.Html),
+    F32(fn(f32) -> html.Html),
+    F64(fn(f64) -> html.Html),
+    Str(fn(str) -> html.Html),
+    OptBool(fn(Option<bool>) -> html.Html),
+    OptI8(fn(Option<i8>) -> html.Html),
+    OptI16(fn(Option<i16>) -> html.Html),
+    OptI32(fn(Option<i32>) -> html.Html),
+    OptI64(fn(Option<i64>) -> html.Html),
+    OptU8(fn(Option<u8>) -> html.Html),
+    OptU16(fn(Option<u16>) -> html.Html),
+    OptU32(fn(Option<u32>) -> html.Html),
+    OptU64(fn(Option<u64>) -> html.Html),
+    OptF32(fn(Option<f32>) -> html.Html),
+    OptF64(fn(Option<f64>) -> html.Html),
+    OptStr(fn(Option<str>) -> html.Html),
+}
+
+/// A column type that accepts a custom cell function.
+pub trait Cell {
+    fn make_renderer(f: fn(Self) -> html.Html) -> Renderer;
+}
+
+pub fn invalid_cell() -> html.Html {
+    html"<span class=\"matron-invalid\">invalid</span>"
+}
+
+impl Cell for bool {
+    fn make_renderer(f: fn(bool) -> html.Html) -> Renderer { Renderer { kind: RenderKind.Bool(f) } }
+}
+
+impl Cell for i8 {
+    fn make_renderer(f: fn(i8) -> html.Html) -> Renderer { Renderer { kind: RenderKind.I8(f) } }
+}
+
+impl Cell for i16 {
+    fn make_renderer(f: fn(i16) -> html.Html) -> Renderer { Renderer { kind: RenderKind.I16(f) } }
+}
+
+impl Cell for i32 {
+    fn make_renderer(f: fn(i32) -> html.Html) -> Renderer { Renderer { kind: RenderKind.I32(f) } }
+}
+
+impl Cell for i64 {
+    fn make_renderer(f: fn(i64) -> html.Html) -> Renderer { Renderer { kind: RenderKind.I64(f) } }
+}
+
+impl Cell for u8 {
+    fn make_renderer(f: fn(u8) -> html.Html) -> Renderer { Renderer { kind: RenderKind.U8(f) } }
+}
+
+impl Cell for u16 {
+    fn make_renderer(f: fn(u16) -> html.Html) -> Renderer { Renderer { kind: RenderKind.U16(f) } }
+}
+
+impl Cell for u32 {
+    fn make_renderer(f: fn(u32) -> html.Html) -> Renderer { Renderer { kind: RenderKind.U32(f) } }
+}
+
+impl Cell for u64 {
+    fn make_renderer(f: fn(u64) -> html.Html) -> Renderer { Renderer { kind: RenderKind.U64(f) } }
+}
+
+impl Cell for f32 {
+    fn make_renderer(f: fn(f32) -> html.Html) -> Renderer { Renderer { kind: RenderKind.F32(f) } }
+}
+
+impl Cell for f64 {
+    fn make_renderer(f: fn(f64) -> html.Html) -> Renderer { Renderer { kind: RenderKind.F64(f) } }
+}
+
+impl Cell for str {
+    fn make_renderer(f: fn(str) -> html.Html) -> Renderer { Renderer { kind: RenderKind.Str(f) } }
+}
+
+impl Cell for Option<bool> {
+    fn make_renderer(f: fn(Option<bool>) -> html.Html) -> Renderer { Renderer { kind: RenderKind.OptBool(f) } }
+}
+
+impl Cell for Option<i8> {
+    fn make_renderer(f: fn(Option<i8>) -> html.Html) -> Renderer { Renderer { kind: RenderKind.OptI8(f) } }
+}
+
+impl Cell for Option<i16> {
+    fn make_renderer(f: fn(Option<i16>) -> html.Html) -> Renderer { Renderer { kind: RenderKind.OptI16(f) } }
+}
+
+impl Cell for Option<i32> {
+    fn make_renderer(f: fn(Option<i32>) -> html.Html) -> Renderer { Renderer { kind: RenderKind.OptI32(f) } }
+}
+
+impl Cell for Option<i64> {
+    fn make_renderer(f: fn(Option<i64>) -> html.Html) -> Renderer { Renderer { kind: RenderKind.OptI64(f) } }
+}
+
+impl Cell for Option<u8> {
+    fn make_renderer(f: fn(Option<u8>) -> html.Html) -> Renderer { Renderer { kind: RenderKind.OptU8(f) } }
+}
+
+impl Cell for Option<u16> {
+    fn make_renderer(f: fn(Option<u16>) -> html.Html) -> Renderer { Renderer { kind: RenderKind.OptU16(f) } }
+}
+
+impl Cell for Option<u32> {
+    fn make_renderer(f: fn(Option<u32>) -> html.Html) -> Renderer { Renderer { kind: RenderKind.OptU32(f) } }
+}
+
+impl Cell for Option<u64> {
+    fn make_renderer(f: fn(Option<u64>) -> html.Html) -> Renderer { Renderer { kind: RenderKind.OptU64(f) } }
+}
+
+impl Cell for Option<f32> {
+    fn make_renderer(f: fn(Option<f32>) -> html.Html) -> Renderer { Renderer { kind: RenderKind.OptF32(f) } }
+}
+
+impl Cell for Option<f64> {
+    fn make_renderer(f: fn(Option<f64>) -> html.Html) -> Renderer { Renderer { kind: RenderKind.OptF64(f) } }
+}
+
+impl Cell for Option<str> {
+    fn make_renderer(f: fn(Option<str>) -> html.Html) -> Renderer { Renderer { kind: RenderKind.OptStr(f) } }
+}

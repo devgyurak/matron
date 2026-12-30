@@ -1,0 +1,168 @@
+/// Asks Policy for every action a delete could need, before any lock or row.
+namespace matron.internal.relations
+
+priv struct PreflightGate {
+    priv table: str,
+    priv need_delete: bool,
+    priv need_update: bool,
+    priv need_read: bool,
+}
+
+/// `status` is 0 allowed, 1 denied, 2 policy failed.
+priv struct PreflightResult {
+    priv status: u64,
+    priv hidden_delete: bool,
+    priv hidden_update: bool,
+    priv hidden_blocking: bool,
+}
+
+/// The table of the row and every table that `ON DELETE CASCADE` reaches from it.
+priv fn cascade_tables(cat: matron.internal.db.Catalog, root_table: str) -> Vec<str> {
+    let delete_tables: Vec<str> = [root_table.clone()]
+    let changed: bool = true
+    while changed {
+        changed = false
+        for fi in 0u64..cat.fks.len() {
+            let fk: matron.internal.db.ForeignKey = cat.fks[fi].clone()
+            if fk.on_delete is .Cascade && delete_tables.contains(fk.parent_table.clone()) && !delete_tables.contains(fk.child_table.clone()) {
+                delete_tables.push(fk.child_table.clone())
+                changed = true
+            }
+        }
+    }
+    delete_tables
+}
+
+/// Ask Policy for every action a delete can touch. Only CASCADE edges extend the deletion closure;
+/// SetNull/SetDefault children are updated once and NO ACTION/RESTRICT children are checked read.
+/// Status is 0 allowed, 1 denied, 2 policy failed (failure takes precedence).
+priv fn impact_preflight_policy(
+    who: matron.Principal,
+    cat: matron.internal.db.Catalog,
+    root_table: str,
+) -> PreflightResult needs { matron.Policy } {
+    let delete_tables: Vec<str> = cascade_tables(cat, root_table)
+    let gates: Vec<PreflightGate> = []
+    for ti in 0u64..delete_tables.len() {
+        gates = preflight_ensure(move gates, delete_tables[ti].clone())
+    }
+    let update_tables: Vec<str> = []
+    for fi in 0u64..cat.fks.len() {
+        let fk: matron.internal.db.ForeignKey = cat.fks[fi].clone()
+        if !delete_tables.contains(fk.parent_table.clone()) {
+            continue
+        }
+        gates = preflight_ensure(move gates, fk.child_table.clone())
+        match preflight_find(gates, fk.child_table.clone()) {
+            .Some(gi) => match fk.on_delete {
+                .Cascade => gates[gi].need_delete = true,
+                .SetNull | .SetDefault => {
+                    gates[gi].need_update = true
+                    matron.internal.base.push_unique_str(mut update_tables, fk.child_table.clone())
+                },
+                .NoAction | .Restrict => gates[gi].need_read = true,
+            },
+            .None => {},
+        }
+    }
+    for fi in 0u64..cat.fks.len() {
+        let fk: matron.internal.db.ForeignKey = cat.fks[fi].clone()
+        if !update_tables.contains(fk.parent_table.clone()) || delete_tables.contains(fk.child_table.clone()) {
+            continue
+        }
+        gates = preflight_ensure(move gates, fk.child_table.clone())
+        match preflight_find(gates, fk.child_table.clone()) {
+            .Some(gi) => gates[gi].need_update = true,
+            .None => {},
+        }
+    }
+    let result = PreflightResult { status: 0u64, hidden_delete: false, hidden_update: false, hidden_blocking: false }
+    for gi in 0u64..gates.len() {
+        let g: PreflightGate = gates[gi].clone()
+        if g.need_delete && preflight_ask(mut result, who, matron.Action.Delete, g.table) {
+            result.hidden_delete = true
+        }
+        if g.need_update && preflight_ask(mut result, who, matron.Action.Update, g.table) {
+            result.hidden_update = true
+        }
+        if g.need_read && preflight_ask(mut result, who, matron.Action.Read, g.table) {
+            result.hidden_blocking = true
+        }
+    }
+    result
+}
+
+/// Ask for one action and its rows, raise the status, and return whether the action is denied.
+priv fn preflight_ask(
+    mut result: PreflightResult,
+    who: matron.Principal,
+    action: matron.Action,
+    table: str,
+) -> bool needs { matron.Policy } {
+    let denied: bool = false
+    match matron.internal.access.decide(who, action, table) {
+        .Allowed(_) => {},
+        .Denied => {
+            denied = true
+            if result.status < 2u64 {
+                result.status = 1u64
+            }
+        },
+        .Failed => result.status = 2u64,
+    }
+    if !matron.internal.access.rows_decidable(who, action, table) {
+        result.status = 2u64
+    }
+    denied
+}
+
+/// Mark an impact with what the preflight found denied.
+priv fn preflight_mark(mut impact: DeleteImpact, preflight: PreflightResult) {
+    if preflight.status != 1u64 {
+        return
+    }
+    impact.policy_denied = true
+    if preflight.hidden_delete { impact.hidden_delete = true }
+    if preflight.hidden_update { impact.hidden_update = true }
+    if preflight.hidden_blocking { impact.hidden_blocking = true }
+}
+
+priv fn preflight_find(list: Vec<PreflightGate>, table: str) -> Option<u64> {
+    for i in 0u64..list.len() {
+        if list[i].table == table {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn preflight_ensure(move gates: Vec<PreflightGate>, table: str) -> Vec<PreflightGate> {
+    if preflight_find(gates, table) is .Some { .. } {
+        return gates
+    }
+    gates.push(PreflightGate { table: table.clone(), need_delete: false, need_update: false, need_read: false })
+    gates
+}
+
+/// Tables lock for a delete: the root, cascade-reachable tables, and direct updated children.
+priv fn impact_lock_modify_tables(cat: matron.internal.db.Catalog, root_table: str) -> Vec<str> {
+    let delete_tables: Vec<str> = cascade_tables(cat, root_table)
+    let names: Vec<str> = delete_tables.clone()
+    let update_tables: Vec<str> = []
+    for fi in 0u64..cat.fks.len() {
+        let fk: matron.internal.db.ForeignKey = cat.fks[fi].clone()
+        let updates: bool = fk.on_delete is .SetNull || fk.on_delete is .SetDefault
+        if updates && delete_tables.contains(fk.parent_table.clone()) && !names.contains(fk.child_table.clone()) {
+            names.push(fk.child_table.clone())
+            matron.internal.base.push_unique_str(mut update_tables, fk.child_table.clone())
+        }
+    }
+    for fi in 0u64..cat.fks.len() {
+        let fk: matron.internal.db.ForeignKey = cat.fks[fi].clone()
+        if update_tables.contains(fk.parent_table.clone()) && !names.contains(fk.child_table.clone()) {
+            names.push(fk.child_table.clone())
+        }
+    }
+    names.sort()
+    names
+}

@@ -1,0 +1,147 @@
+/// Tests of the access that every query on an app table needs.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "access_items")
+priv struct AccessItem {
+    priv id: i64,
+    priv name: str,
+}
+
+/// The access that `Policy.Full` gives, for tests that call a query without a request.
+priv fn full_access(action: Action, table: str) -> matron.internal.access.Access fails { AuthError } {
+    let who = Principal { id: "alice", label: "Alice", roles: [] }
+    provide { Policy.Full } {
+        match matron.internal.access.authorize(who, action, table) {
+            .Allowed(access) => access,
+            _ => fail AuthError { message: "Policy.Full must allow the test" },
+        }
+    }
+}
+
+priv fn setup_access_items() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE access_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL); INSERT INTO access_items (id, name) VALUES (1, 'Before')")?
+    let _ = sql.migrate(migrations(1i64))?
+}
+
+priv fn access_draft(move action: str) -> matron.internal.base.ChangeLogDraft {
+    matron.internal.base.ChangeLogDraft { at: 1i64, actor_id: "alice", actor_label: "Alice", action, table_name: "access_items" }
+}
+
+test "given a policy that only allows reading, when an update is authorized, then it is denied" {
+    // Given
+    let who = Principal { id: "alice", label: "Alice", roles: [] }
+    provide { Policy.ReadOnly } {
+        // When
+        let answer = matron.internal.access.authorize(who, Action.Update, "access_items")
+        // Then
+        assert answer is .Denied
+    }
+}
+
+test "given access for reading, when a create uses it, then it is refused and nothing is written" {
+    // Given
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        setup_access_items()?
+        let read = full_access(.Read, "access_items")?
+        // When
+        let result = matron.internal.rows.write_create(read, ["id", "name"], [.Int(2i64), .Text("New")], "id", access_draft("create"), "id,name")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM access_items", [])?
+        // Then
+        assert result is .Err(matron.internal.base.WriteFailure.Forbidden)
+        assert count == 1i64
+    }
+}
+
+test "given access for reading, when an update uses it, then it is refused and the row stays" {
+    // Given
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        setup_access_items()?
+        let read = full_access(.Read, "access_items")?
+        let key: str = "0123456789abcdef0123456789abcdef"
+        let row = matron.internal.base.DbRow { vals: [.Int(1i64), .Text("Before")] }
+        let version = matron.internal.base.row_version_token(key, "access_items", "1", 0i64, ["id", "name"], row)
+        // When
+        let result = matron.internal.rows.write_update(read, ["id", "name"], "id", .Int(1i64), ["name"], [.Text("After")], key, version, access_draft("update"))
+        let name: str = sql.scalar("SELECT name FROM access_items WHERE id = 1", [])?
+        // Then
+        assert result is .Err(matron.internal.base.WriteFailure.Forbidden)
+        assert name == "Before"
+    }
+}
+
+test "given access for creating, when rows are listed or counted, then it is refused" {
+    // Given
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        setup_access_items()?
+        let create = full_access(.Create, "access_items")?
+        // When
+        let rows = matron.internal.rows.list_rows(create, ["name"], [], .None, ["id"], 10u64, 0u64)
+        let count = matron.internal.rows.count_rows(create, [], .None)
+        // Then
+        assert rows is .Err(_)
+        assert count is .Err(_)
+    }
+}
+
+test "given access for updating, when a foreign-key target is looked up, then it is refused" {
+    // Given
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        setup_access_items()?
+        let update = full_access(.Update, "access_items")?
+        // When
+        let rows = matron.internal.rows.fk_target_rows(update, "id", "name", .None, 10u64)
+        let row = matron.internal.rows.fk_target_lookup_value(update, "id", "name", .Int(1i64))
+        // Then
+        assert rows is .Err(_)
+        assert row is .Err(_)
+    }
+}
+
+test "given access for updating, when a delete uses it, then it is refused and the row stays" {
+    // Given
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        setup_access_items()?
+        let update = full_access(.Update, "access_items")?
+        let key: str = "0123456789abcdef0123456789abcdef"
+        let row = matron.internal.base.DbRow { vals: [.Int(1i64), .Text("Before")] }
+        let version = matron.internal.base.row_version_token(key, "access_items", "1", 0i64, ["id", "name"], row)
+        // When
+        let result = matron.internal.rows.write_delete(update, ["id", "name"], "id", .Int(1i64), key, version, access_draft("delete"))
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM access_items", [])?
+        // Then
+        assert result is .Err(matron.internal.base.WriteFailure.Forbidden)
+        assert count == 1i64
+    }
+}
+
+test "given access for reading, when a delete with related rows uses it, then it is refused and the row stays" {
+    // Given
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        setup_access_items()?
+        let read = full_access(.Read, "access_items")?
+        // When
+        let deleted: bool = matron.internal.db.tx_write(|mut tx: sql.Tx| -> bool {
+            matron.internal.rows.tx_delete_where(tx, read, [("id", .Int(1i64))]) is .Ok(_)
+        })?
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM access_items", [])?
+        // Then
+        assert !deleted
+        assert count == 1i64
+    }
+}
+
+test "given access for reading, when a custom action uses it, then it is refused" {
+    // Given
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Actions.Default } {
+        setup_access_items()?
+        let read = full_access(.Read, "access_items")?
+        let who = Principal { id: "alice", label: "Alice", roles: [] }
+        let c = AccessItem.c()
+        let model = matron.model<AccessItem>(.{ list: [matron.col(c.id)], actions: [matron.action(c.id, "archive", "Archive")] })
+        // When
+        let outcome = matron.internal.rows.action_transaction(who, model, "archive", .Int(1i64), "", read, "0123456789abcdef0123456789abcdef", 1i64)
+        // Then
+        assert outcome is .Forbidden
+    }
+}

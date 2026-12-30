@@ -1,0 +1,420 @@
+/// Reads tables, columns and foreign keys from the database catalog.
+namespace matron.internal.db
+
+/// List user table names from the active catalog.
+priv fn tx_catalog_tables(tx: sql.Tx) -> Result<Vec<str>, matron.internal.base.DbFailure> needs { sql.Db } {
+    if is_postgres() {
+        let b = sql.begin(4u64, 128u64)
+        b.lit("SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname = current_schema() ORDER BY c.relname")
+        let rows = match tx_run_rows(tx, b.finish()) {
+            .Ok(rows) => rows,
+            .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+        }
+        let out: Vec<str> = Vec.with_capacity<str>(rows.len())
+        for i in 0u64..rows.len() {
+            if rows[i].vals.len() != 1u64 {
+                return .Err(matron.internal.base.DbFailure {})
+            }
+            match rows[i].vals[0].clone() {
+                .Text(s) => out.push(s),
+                _ => return .Err(matron.internal.base.DbFailure {}),
+            }
+        }
+        return .Ok(out)
+    }
+    let b = sql.begin(4u64, 160u64)
+    b.lit("SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) != 'sqlite_' AND (sql IS NULL OR substr(upper(ltrim(sql)), 1, 20) != 'CREATE VIRTUAL TABLE') ORDER BY name")
+    let rows = match tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => rows,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let out: Vec<str> = Vec.with_capacity<str>(rows.len())
+    for i in 0u64..rows.len() {
+        if rows[i].vals.len() != 1u64 {
+            return .Err(matron.internal.base.DbFailure {})
+        }
+        match rows[i].vals[0].clone() {
+            .Text(s) => out.push(s),
+            _ => return .Err(matron.internal.base.DbFailure {}),
+        }
+    }
+    .Ok(out)
+}
+
+@derive(Copy, Eq, Show)
+pub enum FkAction {
+    NoAction,
+    Restrict,
+    Cascade,
+    SetNull,
+    SetDefault,
+}
+
+priv struct CatalogColumn {
+    priv name: str,
+    priv sql_type: str,
+    priv nullable: bool,
+    priv default_expr: Option<str>,
+    priv generated: bool,
+    priv collation: str,
+}
+
+pub struct CatalogTable {
+    priv name: str,
+    priv columns: Vec<CatalogColumn>,
+    priv pk: Vec<str>,
+}
+
+pub struct ForeignKey {
+    priv child_table: str,
+    priv parent_table: str,
+    priv child_cols: Vec<str>,
+    priv parent_cols: Vec<str>,
+    priv set_cols: Vec<str>,
+    priv on_delete: FkAction,
+    priv on_update: FkAction,
+    priv full_match: bool,
+}
+
+pub struct UnresolvedFk {
+    priv child_table: str,
+    priv parent_table: str,
+    priv parent_in_catalog: bool,
+    priv on_update: Option<FkAction>,
+}
+
+pub struct Catalog {
+    priv tables: Vec<CatalogTable>,
+    priv fks: Vec<ForeignKey>,
+    priv unresolved_fks: Vec<UnresolvedFk>,
+}
+
+/// What one database reports, before names are matched to tables.
+priv struct RawCatalog {
+    priv tables: Vec<CatalogTable>,
+    priv fks: Vec<ForeignKey>,
+    priv unresolved_fks: Vec<UnresolvedFk>,
+}
+
+pub fn row_text(row: matron.internal.base.DbRow, idx: u64) -> Option<str> {
+    if idx >= row.vals.len() {
+        return .None
+    }
+    match row.vals[idx].clone() {
+        .Text(s) => .Some(s),
+        _ => .None,
+    }
+}
+
+pub fn catalog_name_eq(a: str, b: str) -> bool {
+    a == b || std.text.eq_ignore_ascii_case(a, b)
+}
+
+priv fn catalog_tables_find_mode(tables: Vec<CatalogTable>, name: str, case_insensitive: bool) -> Option<u64> {
+    for i in 0u64..tables.len() {
+        if tables[i].name == name {
+            return .Some(i)
+        }
+    }
+    if case_insensitive {
+        for i in 0u64..tables.len() {
+            if catalog_name_eq(tables[i].name, name) {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+priv fn catalog_tables_find(tables: Vec<CatalogTable>, name: str) -> Option<u64> {
+    catalog_tables_find_mode(tables, name, true)
+}
+
+priv fn catalog_table_index(cat: Catalog, name: str) -> Option<u64> {
+    catalog_tables_find(cat.tables, name)
+}
+
+priv fn catalog_column_index_mode(table: CatalogTable, name: str, case_insensitive: bool) -> Option<u64> {
+    for i in 0u64..table.columns.len() {
+        if table.columns[i].name == name {
+            return .Some(i)
+        }
+    }
+    if case_insensitive {
+        for i in 0u64..table.columns.len() {
+            if catalog_name_eq(table.columns[i].name, name) {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+pub fn catalog_column_index(table: CatalogTable, name: str) -> Option<u64> {
+    catalog_column_index_mode(table, name, true)
+}
+
+pub fn catalog_column_names(table: CatalogTable) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(table.columns.len())
+    for i in 0u64..table.columns.len() {
+        out.push(table.columns[i].name.clone())
+    }
+    out
+}
+
+pub fn catalog_table_has_generated(table: CatalogTable) -> bool {
+    for i in 0u64..table.columns.len() {
+        if table.columns[i].generated {
+            return true
+        }
+    }
+    false
+}
+
+priv fn catalog_add_column(
+    move tables: Vec<CatalogTable>,
+    table_name: str,
+    col_name: str,
+    sql_type: str,
+    nullable: bool,
+    default_expr: Option<str>,
+    generated: bool,
+    collation: str,
+    case_insensitive: bool,
+) -> Vec<CatalogTable> {
+    let tables_out = tables
+    for i in 0u64..tables_out.len() {
+        if tables_out[i].name == table_name {
+            tables_out[i].columns.push(CatalogColumn { name: col_name.clone(), sql_type: sql_type.clone(), nullable, default_expr: default_expr.clone(), generated, collation: collation.clone() })
+            return tables_out
+        }
+    }
+    if case_insensitive {
+        for i in 0u64..tables_out.len() {
+            if catalog_name_eq(tables_out[i].name, table_name) {
+                tables_out[i].columns.push(CatalogColumn { name: col_name.clone(), sql_type: sql_type.clone(), nullable, default_expr: default_expr.clone(), generated, collation: collation.clone() })
+                return tables_out
+            }
+        }
+    }
+    tables_out
+}
+
+priv fn catalog_add_pk(
+    move tables: Vec<CatalogTable>,
+    table_name: str,
+    col_name: str,
+    case_insensitive: bool,
+) -> Vec<CatalogTable> {
+    let tables_out = tables
+    for i in 0u64..tables_out.len() {
+        if tables_out[i].name == table_name {
+            tables_out[i].pk.push(col_name.clone())
+            return tables_out
+        }
+    }
+    if case_insensitive {
+        for i in 0u64..tables_out.len() {
+            if catalog_name_eq(tables_out[i].name, table_name) {
+                tables_out[i].pk.push(col_name.clone())
+                return tables_out
+            }
+        }
+    }
+    tables_out
+}
+
+priv fn catalog_normalize_fks(
+    tables: Vec<CatalogTable>,
+    raw_fks: Vec<ForeignKey>,
+    case_insensitive: bool,
+) -> (Vec<ForeignKey>, Vec<UnresolvedFk>) {
+    let out: Vec<ForeignKey> = []
+    let bad: Vec<UnresolvedFk> = []
+    for fi in 0u64..raw_fks.len() {
+        let raw = raw_fks[fi].clone()
+        let child_idx: u64 = match catalog_tables_find_mode(tables, raw.child_table.clone(), case_insensitive) {
+            .Some(i) => i,
+            .None => {
+                bad.push(UnresolvedFk {
+                    child_table: raw.child_table.clone(),
+                    parent_table: raw.parent_table.clone(),
+                    parent_in_catalog: catalog_tables_find_mode(tables, raw.parent_table.clone(), case_insensitive) is .Some { .. },
+                    on_update: .Some(raw.on_update),
+                })
+                continue
+            },
+        }
+        let parent_idx: u64 = match catalog_tables_find_mode(tables, raw.parent_table.clone(), case_insensitive) {
+            .Some(i) => i,
+            .None => {
+                bad.push(UnresolvedFk {
+                    child_table: tables[child_idx].name.clone(),
+                    parent_table: raw.parent_table.clone(),
+                    parent_in_catalog: false,
+                    on_update: .Some(raw.on_update),
+                })
+                continue
+            },
+        }
+        let child_table: CatalogTable = tables[child_idx].clone()
+        let parent_table: CatalogTable = tables[parent_idx].clone()
+        if raw.child_cols.len() == 0u64 || raw.child_cols.len() != raw.parent_cols.len() {
+            bad.push(UnresolvedFk { child_table: child_table.name.clone(), parent_table: parent_table.name.clone(), parent_in_catalog: true, on_update: .Some(raw.on_update) })
+            continue
+        }
+        let child_cols: Vec<str> = []
+        let parent_cols: Vec<str> = []
+        let mut_invalid: bool = false
+        for k in 0u64..raw.child_cols.len() {
+            match catalog_column_index_mode(child_table, raw.child_cols[k].clone(), case_insensitive) {
+                .Some(ci) => child_cols.push(child_table.columns[ci].name.clone()),
+                .None => mut_invalid = true,
+            }
+            match catalog_column_index_mode(parent_table, raw.parent_cols[k].clone(), case_insensitive) {
+                .Some(pi) => parent_cols.push(parent_table.columns[pi].name.clone()),
+                .None => mut_invalid = true,
+            }
+            for j in 0u64..k {
+                if k < child_cols.len() && j < child_cols.len() && child_cols[j] == child_cols[k] {
+                    mut_invalid = true
+                }
+                if k < parent_cols.len() && j < parent_cols.len() && parent_cols[j] == parent_cols[k] {
+                    mut_invalid = true
+                }
+            }
+        }
+        let set_cols: Vec<str> = []
+        if raw.on_delete is .SetNull || raw.on_delete is .SetDefault {
+            let source: Vec<str> = if raw.set_cols.len() == 0u64 { child_cols.clone() } else { raw.set_cols.clone() }
+            for k in 0u64..source.len() {
+                match catalog_column_index_mode(child_table, source[k].clone(), case_insensitive) {
+                    .Some(ci) => {
+                        let name = child_table.columns[ci].name.clone()
+                        if !set_cols.contains(name.clone()) {
+                            set_cols.push(name)
+                        }
+                    },
+                    .None => mut_invalid = true,
+                }
+            }
+            if set_cols.len() == 0u64 {
+                mut_invalid = true
+            }
+        } else {
+            for k in 0u64..child_cols.len() {
+                set_cols.push(child_cols[k].clone())
+            }
+        }
+        if mut_invalid {
+            bad.push(UnresolvedFk { child_table: child_table.name.clone(), parent_table: parent_table.name.clone(), parent_in_catalog: true, on_update: .Some(raw.on_update) })
+            continue
+        }
+        out.push(ForeignKey {
+            child_table: child_table.name.clone(),
+            parent_table: parent_table.name.clone(),
+            child_cols,
+            parent_cols,
+            set_cols,
+            on_delete: raw.on_delete,
+            on_update: raw.on_update,
+            full_match: raw.full_match,
+        })
+    }
+    (out, bad)
+}
+
+priv fn registered_table_name(names: Vec<str>, table: str, case_insensitive: bool) -> str {
+    for i in 0u64..names.len() {
+        if names[i] == table {
+            return names[i].clone()
+        }
+    }
+    if case_insensitive {
+        for i in 0u64..names.len() {
+            if catalog_name_eq(names[i], table) {
+                return names[i].clone()
+            }
+        }
+    }
+    table.clone()
+}
+
+priv fn catalog_apply_registered_names(cat: Catalog, names: Vec<str>, case_insensitive: bool) -> Catalog {
+    let out_tables: Vec<CatalogTable> = []
+    for i in 0u64..cat.tables.len() {
+        out_tables.push(CatalogTable {
+            name: registered_table_name(names, cat.tables[i].name.clone(), case_insensitive),
+            columns: cat.tables[i].columns.clone(),
+            pk: cat.tables[i].pk.clone(),
+        })
+    }
+    let out_fks: Vec<ForeignKey> = []
+    for i in 0u64..cat.fks.len() {
+        out_fks.push(ForeignKey {
+            child_table: registered_table_name(names, cat.fks[i].child_table.clone(), case_insensitive),
+            parent_table: registered_table_name(names, cat.fks[i].parent_table.clone(), case_insensitive),
+            child_cols: cat.fks[i].child_cols.clone(),
+            parent_cols: cat.fks[i].parent_cols.clone(),
+            set_cols: cat.fks[i].set_cols.clone(),
+            on_delete: cat.fks[i].on_delete,
+            on_update: cat.fks[i].on_update,
+            full_match: cat.fks[i].full_match,
+        })
+    }
+    let out_bad: Vec<UnresolvedFk> = []
+    for i in 0u64..cat.unresolved_fks.len() {
+        out_bad.push(UnresolvedFk {
+            child_table: registered_table_name(names, cat.unresolved_fks[i].child_table.clone(), case_insensitive),
+            parent_table: registered_table_name(names, cat.unresolved_fks[i].parent_table.clone(), case_insensitive),
+            parent_in_catalog: cat.unresolved_fks[i].parent_in_catalog,
+            on_update: cat.unresolved_fks[i].on_update,
+        })
+    }
+    Catalog { tables: out_tables, fks: out_fks, unresolved_fks: out_bad }
+}
+
+/// Load tables, columns, primary keys and every foreign key from the active database catalog.
+pub fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, matron.internal.base.DbFailure> needs { sql.Db } {
+    let names: Vec<str> = match tx_catalog_tables(tx) {
+        .Ok(v) => v,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let empty: Vec<CatalogTable> = Vec.with_capacity<CatalogTable>(names.len())
+    for i in 0u64..names.len() {
+        empty.push(CatalogTable { name: names[i].clone(), columns: [], pk: [] })
+    }
+    let case_insensitive: bool = !is_postgres()
+    let raw: RawCatalog = if is_postgres() {
+        pg_catalog(tx, move empty)?
+    } else {
+        sqlite_catalog(tx, move empty)?
+    }
+    let unresolved_fks: Vec<UnresolvedFk> = raw.unresolved_fks.clone()
+    let (fks, bad) = catalog_normalize_fks(raw.tables.clone(), raw.fks.clone(), case_insensitive)
+    for i in 0u64..bad.len() {
+        unresolved_fks.push(bad[i].clone())
+    }
+    .Ok(catalog_apply_registered_names(Catalog { tables: raw.tables.clone(), fks, unresolved_fks }, registered_names, case_insensitive))
+}
+
+pub fn catalog_table_clone(cat: Catalog, name: str) -> Option<CatalogTable> {
+    match catalog_table_index(cat.clone(), name) {
+        .Some(i) => .Some(cat.tables[i].clone()),
+        .None => .None,
+    }
+}
+
+pub fn table_col_is_nullable(table: CatalogTable, name: str) -> bool {
+    match catalog_column_index(table.clone(), name) {
+        .Some(i) => table.columns[i].nullable,
+        .None => false,
+    }
+}
+
+pub fn table_col_default_expr(table: CatalogTable, name: str) -> Option<Option<str>> {
+    match catalog_column_index(table, name) {
+        .Some(i) => .Some(table.columns[i].default_expr.clone()),
+        .None => .None,
+    }
+}

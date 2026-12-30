@@ -1,0 +1,133 @@
+/// What an app registers: models, columns, actions and pages.
+namespace matron
+
+/// One registered action on a model row. The typed column ties the registration to a table.
+pub struct ModelAction {
+    priv name: str,
+    priv label: str,
+    priv table: str,
+    priv column: str,
+}
+
+/// Register a custom action on the table of `c`. The column must be the model primary key.
+pub fn action<T>(c: sql.Col<T>, name: str, label: str) -> ModelAction {
+    let shown: str = if label.len() > 0u64 { label.clone() } else { name.clone() }
+    ModelAction {
+        name: name.clone(),
+        label: shown,
+        table: matron.internal.db.col_table(c),
+        column: matron.internal.db.col_name(c),
+    }
+}
+
+/// One registered custom page. The handler is supplied through the `Pages` service.
+pub struct Page {
+    priv name: str,
+    priv label: str,
+}
+
+/// Register one custom page.
+pub fn page(name: str, label: str) -> Page {
+    let shown: str = if label.len() > 0u64 { label.clone() } else { name.clone() }
+    Page { name: name.clone(), label: shown }
+}
+
+/// Column alignment in the list screen.
+@derive(Copy, Eq, Show)
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// A column registered in a model's `list` or `search` list.
+pub struct Column {
+    priv table: str,
+    priv name: str,
+    priv label: Option<str>,
+    priv align: Align,
+    priv renderer: Option<matron.internal.model.Renderer>,
+}
+
+/// Named-field options accepted by `matron.model<T>(.{ ... })`.
+pub struct ModelOptions {
+    pub list: Vec<Column>,
+    pub search: Vec<Column> = [],
+    pub form: Vec<FormField> = [],
+    pub actions: Vec<ModelAction> = [],
+    pub page_size: u64 = DEFAULT_PAGE_SIZE,
+}
+
+/// One registered model, with the metadata needed by the list, search and detail screens.
+pub struct Model {
+    priv meta: matron.internal.base.TableMeta,
+    priv list: Vec<Column>,
+    priv search: Vec<Column>,
+    priv form: Vec<FormField>,
+    priv actions: Vec<ModelAction>,
+    priv page_size: u64,
+    priv invalid: Option<str>,
+}
+
+/// Set a readable header label for a column.
+pub fn Column.label(move c: Column, text: str) -> Column {
+    Column { label: .Some(text.clone()), ..c }
+}
+
+/// Set the list cell alignment for a column.
+pub fn Column.align(move c: Column, a: Align) -> Column {
+    Column { align: a, ..c }
+}
+
+/// Register a column with default rendering.
+pub fn col<T>(c: sql.Col<T>) -> Column {
+    Column {
+        table: matron.internal.db.col_table(c),
+        name: matron.internal.db.col_name(c),
+        label: .None,
+        align: Align.Left,
+        renderer: .None,
+    }
+}
+
+/// Register a column with a custom cell function for its type.
+pub fn cell<T: matron.internal.model.Cell>(c: sql.Col<T>, f: fn(T) -> html.Html) -> Column {
+    Column {
+        table: matron.internal.db.col_table(c),
+        name: matron.internal.db.col_name(c),
+        label: .None,
+        align: Align.Left,
+        renderer: .Some(T.make_renderer(f)),
+    }
+}
+
+/// Build a model from a `sql.Table` struct and its column options.
+/// A column belonging to another table is recorded and stops the app at start.
+pub fn model<T: sql.Table>(move options: ModelOptions) -> Model {
+    let meta: matron.internal.base.TableMeta = matron.internal.db.table_meta<T>()
+    let base_invalid: Option<str> = if options.list.len() == 0u64 {
+        .Some("model `${meta.table}` must register at least one list column")
+    } else {
+        .None
+    }
+    let invalid: Option<str> = matron.internal.model.first_column_error(meta, options.list, base_invalid)
+    let invalid2: Option<str> = matron.internal.model.first_column_error(meta, options.search, invalid)
+    let invalid3: Option<str> = matron.internal.model.first_form_error(meta, options.form, invalid2)
+    let invalid4: Option<str> = if options.form.len() > 0u64 && meta.pk is .None {
+        .Some("model `${meta.table}` needs a primary key for form writes")
+    } else if options.form.len() > 0u64 {
+        matron.internal.model.form_pk_error(meta, invalid3)
+    } else {
+        invalid3
+    }
+    let invalid5: Option<str> = matron.internal.model.first_action_error(meta, options.actions.clone(), invalid4)
+    Model {
+        meta,
+        list: options.list,
+        search: options.search,
+        form: options.form,
+        actions: options.actions,
+        page_size: options.page_size,
+        invalid: invalid5,
+    }
+}

@@ -1,0 +1,7 @@
+/// An access whose row condition is dropped outside the access layer: privacy_violation.
+/// expect: priv struct literal is sealed
+namespace matron.refusals
+
+priv fn bad(access: matron.internal.access.Access) -> matron.internal.access.Access {
+    matron.internal.access.Access { condition: .None, ..access.clone() }
+}

@@ -1,0 +1,105 @@
+/// Version token of a delete: the parent row and everything the confirmation showed.
+namespace matron.internal.relations
+
+priv fn delete_token_for_impact(
+    tx: sql.Tx,
+    csrf_key: str,
+    m: matron.Model,
+    impact: DeleteImpact,
+    root: matron.internal.access.Access,
+    move pk_val: matron.internal.base.DbValue,
+) -> Result<str, matron.internal.base.DbFailure> needs { sql.Db } {
+    let token: str = match delete_token_from_impact(tx, csrf_key, m.clone(), impact.clone()) {
+        .Ok(t) => t,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    if token.len() > 0u64 {
+        return .Ok(token)
+    }
+    delete_token_fallback(tx, csrf_key, m, root, pk_val, impact.fingerprint.clone())
+}
+
+/// Fresh signed delete token binding the parent row version and the whole impact fingerprint.
+priv fn delete_token_from_impact(
+    tx: sql.Tx,
+    csrf_key: str,
+    m: matron.Model,
+    impact: DeleteImpact,
+) -> Result<str, matron.internal.base.DbFailure> needs { sql.Db } {
+    let root_row: matron.internal.base.DbRow = match impact_root_model_row(m.clone(), impact.clone()) {
+        .Some(r) => r,
+        .None => return .Ok(""),
+    }
+    let pk_name: str = match m.meta.pk {
+        .Some(pk) => pk,
+        .None => return .Ok(""),
+    }
+    let pk_idx: u64 = match matron.internal.model.column_index(m.clone(), pk_name.clone()) {
+        .Some(i) => i,
+        .None => return .Ok(""),
+    }
+    let canonical_id: str = match matron.internal.base.db_value_text(root_row.vals[pk_idx].clone()) {
+        .Some(s) => s,
+        .None => return .Ok(""),
+    }
+    let revision: i64 = match matron.internal.db.tx_read_revision(tx, m.meta.table.clone(), canonical_id.clone()) {
+        .Ok(n) => n,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let all_cols: Vec<str> = matron.internal.model.columns_csv(m.clone())
+    let base: str = matron.internal.base.row_version_token(csrf_key, m.meta.table.clone(), canonical_id, revision, all_cols.view_of(), root_row)
+    .Ok(matron.internal.base.hmac_sha256_hex(csrf_key, "matron-delete-v1|${base}|${impact.fingerprint}"))
+}
+
+priv fn delete_token_fallback(
+    tx: sql.Tx,
+    csrf_key: str,
+    m: matron.Model,
+    root: matron.internal.access.Access,
+    move pk_val: matron.internal.base.DbValue,
+    fingerprint: str,
+) -> Result<str, matron.internal.base.DbFailure> needs { sql.Db } {
+    let pk_name: str = match m.meta.pk {
+        .Some(pk) => pk,
+        .None => return .Ok(""),
+    }
+    let cols: Vec<str> = matron.internal.model.columns_csv(m.clone())
+    let filters: Vec<(str, matron.internal.base.DbValue)> = [(pk_name.clone(), pk_val)]
+    let rows: Vec<matron.internal.base.DbRow> = match matron.internal.rows.tx_select_where(tx, root, cols.clone(), filters, [], 2u64) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    if rows.len() != 1u64 || rows[0].vals.len() != cols.len() {
+        return .Ok("")
+    }
+    let pk_idx: u64 = match matron.internal.model.column_index(m.clone(), pk_name) {
+        .Some(i) => i,
+        .None => return .Ok(""),
+    }
+    let canonical_id: str = match matron.internal.base.db_value_text(rows[0].vals[pk_idx].clone()) {
+        .Some(s) => s,
+        .None => return .Ok(""),
+    }
+    let revision: i64 = match matron.internal.db.tx_read_revision(tx, m.meta.table.clone(), canonical_id.clone()) {
+        .Ok(n) => n,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let base: str = matron.internal.base.row_version_token(csrf_key, m.meta.table.clone(), canonical_id, revision, cols.view_of(), rows[0].clone())
+    .Ok(matron.internal.base.hmac_sha256_hex(csrf_key, "matron-delete-v1|${base}|${fingerprint}"))
+}
+
+priv fn impact_root_model_row(m: matron.Model, impact: DeleteImpact) -> Option<matron.internal.base.DbRow> {
+    if impact.deleted.len() == 0u64 || !impact.deleted[0].is_root {
+        return .None
+    }
+    let root: ImpactRow = impact.deleted[0].clone()
+    let cols: Vec<str> = matron.internal.model.columns_csv(m.clone())
+    let vals: Vec<matron.internal.base.DbValue> = []
+    for i in 0u64..cols.len() {
+        match impact_row_by_col(root, cols[i].clone()) {
+            .Some(v) => vals.push(v),
+            .None => return .None,
+        }
+    }
+    .Some(matron.internal.base.DbRow { vals })
+}

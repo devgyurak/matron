@@ -1,0 +1,962 @@
+/// Built-in session identity, login and logout tests.
+namespace matron
+
+priv const SESSION_TEST_KEY: str = "0123456789abcdef0123456789abcdef"
+
+priv layer SessionSite: Site {
+    fn csrf_key() -> str { SESSION_TEST_KEY }
+}
+
+priv layer SessionInsecureCookieSite: Site {
+    fn csrf_key() -> str { SESSION_TEST_KEY }
+    fn session_cookie_secure() -> bool { false }
+}
+
+priv layer SessionCustomLoginSite: Site {
+    fn csrf_key() -> str { SESSION_TEST_KEY }
+    fn login_url() -> str { "/signin" }
+}
+
+priv layer SessionExternalSite: Site {
+    fn csrf_key() -> str { SESSION_TEST_KEY }
+    fn login_url() -> str { "https://sso.example.test/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "session_items")
+priv struct SessionItem {
+    priv id: i64,
+    priv name: str,
+}
+
+priv layer SessionModelSite: Site {
+    fn models() -> Vec<Model> {
+        let s = SessionItem.c()
+        [matron.model<SessionItem>(.{ list: [matron.col(s.id), matron.col(s.name)] })]
+    }
+    fn csrf_key() -> str { SESSION_TEST_KEY }
+}
+
+priv layer SessionPageOnlySite: Site {
+    fn models() -> Vec<Model> {
+        let s = SessionItem.c()
+        [matron.model<SessionItem>(.{ list: [matron.col(s.id), matron.col(s.name)] })]
+    }
+    fn pages() -> Vec<Page> {
+        [matron.page("reports", "Reports")]
+    }
+    fn csrf_key() -> str { SESSION_TEST_KEY }
+}
+
+priv layer SessionPageOnlyPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        false
+    }
+
+    fn allows_page(_who: Principal, page: str) -> bool {
+        page == "reports"
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer SessionTablePolicy: Policy {
+    fn allows(_who: Principal, action: Action, table: str) -> bool {
+        action is .Read && table == "session_items"
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer SessionNoKeySite: Site {
+    fn csrf_key() -> str { "" }
+}
+
+priv layer SessionRestrictIdentity: Identity needs { Identity } {
+    fn identify(req: http.Request) -> Option<Principal> fails { AuthError } {
+        match req.header("x-office") {
+            .Some(v) => if v == "1" { Identity.identify(req)? } else { fail AuthError { message: "outside office" } },
+            .None => fail AuthError { message: "outside office" },
+        }
+    }
+    ..
+}
+
+priv layer SessionDenyPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        false
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer SessionFailPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool fails { AuthError } {
+        fail AuthError { message: "policy unavailable" }
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer SessionOncePolicy(move fail_after: bool): Policy {
+    let calls: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0u64)
+
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool fails { AuthError } {
+        let n: u64 = calls.with(|mut c: u64| -> u64 {
+            let current: u64 = c
+            c += 1u64
+            current
+        })
+        if n == 0u64 {
+            true
+        } else if fail_after {
+            fail AuthError { message: "policy unavailable" }
+        } else {
+            false
+        }
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv fn session_get(path: str) -> http.TestRes needs { App } {
+    http.call_req(http.TestReq.get(path))
+}
+
+priv fn session_get_cookie(path: str, cookie: str) -> http.TestRes needs { App } {
+    http.call_req(http.TestReq.get(path).header("cookie", cookie))
+}
+
+priv fn session_post(path: str, cookie: str, body: str) -> http.TestRes needs { App } {
+    if cookie.len() > 0u64 {
+        http.call_req(
+            http.TestReq.post(path)
+                .header("cookie", cookie)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body_text(body),
+        )
+    } else {
+        http.call_req(
+            http.TestReq.post(path)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body_text(body),
+        )
+    }
+}
+
+priv fn session_body(res: http.TestRes) -> str {
+    res.body_text() ?? ""
+}
+
+priv fn session_hidden(body: str, name: str) -> str {
+    let marker: str = "name=\"${name}\" value=\""
+    let start: u64 = match (try std.text.find(body, marker)) {
+        .Ok(pos) => pos + marker.len(),
+        .Err(_) => return "",
+    }
+    let end: u64 = match (try std.text.find_from(body, "\"", start)) {
+        .Ok(pos) => pos,
+        .Err(_) => return "",
+    }
+    body[start..end].clone()
+}
+
+priv fn session_set_cookie(res: http.TestRes, name: str) -> str {
+    let headers: Vec<str> = res.headers_all("set-cookie")
+    let prefix: str = "${name}="
+    for i in 0u64..headers.len() {
+        let h: str = headers[i]
+        if h.starts_with(prefix) {
+            let end: u64 = match (try std.text.find(h, ";")) {
+                .Ok(pos) => pos,
+                .Err(_) => h.len(),
+            }
+            return h[0..end].clone()
+        }
+    }
+    ""
+}
+
+priv fn session_set_cookie_header(res: http.TestRes, name: str) -> str {
+    let headers: Vec<str> = res.headers_all("set-cookie")
+    let prefix: str = "${name}="
+    for i in 0u64..headers.len() {
+        let h: str = headers[i]
+        if h.starts_with(prefix) {
+            return h.clone()
+        }
+    }
+    ""
+}
+
+priv fn session_login_form() -> (str, str) needs { App } {
+    let res = session_get(LOGIN_PATH)
+    let body = session_body(res)
+    let token: str = session_hidden(body, "csrf_token")
+    let nonce: str = session_set_cookie(res, "matron_login_csrf")
+    (token, nonce)
+}
+
+priv fn session_login(username: str, password: str) -> http.TestRes needs { App } {
+    let (token, nonce) = session_login_form()
+    session_post(
+        LOGIN_PATH,
+        nonce,
+        "csrf_token=${token}&username=${username}&password=${password}",
+    )
+}
+
+priv fn session_setup(create_account: bool) needs { sql.Db, std.sys.Random } fails { sql.Error, AccountError } {
+    let _ = sql.migrate(migrations(1i64))?
+    if create_account {
+        create_admin_account("alice", "secret-pass")?
+    }
+}
+
+priv fn session_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar("SELECT COUNT(*) FROM matron_admin_sessions", [])?
+}
+
+test "given an admin account, when the login form is posted, then a hashed session is stored and the cookie is secure" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        // When
+        let res = session_login("alice", "secret-pass")
+        let cookie: str = session_set_cookie_header(res, "matron_session")
+        let value: str = session_set_cookie(res, "matron_session")
+        let token: str = if value.starts_with("matron_session=") { value[15..].clone() } else { "" }
+        let token_hash: str = matron.internal.base.sha256_hex(token)
+        let stored: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_sessions WHERE token_hash = ?", [sql.Val.Text(token_hash.clone())])?
+        let raw_stored: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_sessions WHERE token_hash = ?", [sql.Val.Text(token.clone())])?
+        let page = session_get_cookie("/", value)
+        // Then
+        assert res.status == 303u16
+        assert res.header("location") == Option<view str>.Some("/")
+        assert cookie.contains("HttpOnly")
+        assert cookie.contains("SameSite=Lax")
+        assert cookie.contains("Secure")
+        assert token.len() == 64u64
+        assert stored == 1i64
+        assert raw_stored == 0i64
+        assert page.status == 200u16
+        assert session_body(page).contains("Sign out")
+    }
+}
+
+test "given the app sets insecure cookies, when login succeeds, then the Set-Cookie header omits Secure" {
+    // Given
+    provide { SessionInsecureCookieSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        // When
+        let res = session_login("alice", "secret-pass")
+        let cookie: str = session_set_cookie_header(res, "matron_session")
+        // Then
+        assert res.status == 303u16
+        assert cookie.contains("HttpOnly")
+        assert !cookie.contains("Secure")
+    }
+}
+
+test "given an admin account, when login happens twice, then a new token is issued and the old session stops working" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        // When
+        let first = session_login("alice", "secret-pass")
+        let first_cookie = session_set_cookie(first, "matron_session")
+        let second = session_login("alice", "secret-pass")
+        let second_cookie = session_set_cookie(second, "matron_session")
+        let old_page = session_get_cookie("/", first_cookie)
+        let new_page = session_get_cookie("/", second_cookie)
+        // Then
+        assert first_cookie != second_cookie
+        assert session_count()? == 1i64
+        assert old_page.status == 302u16
+        assert new_page.status == 200u16
+    }
+}
+
+test "given a wrong password and a missing account, when login is posted, then both get the same failure" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        // When
+        let wrong = session_login("alice", "wrong-pass")
+        let missing = session_login("nobody", "secret-pass")
+        let wrong_body = session_body(wrong)
+        let missing_body = session_body(missing)
+        // Then
+        assert wrong.status == 401u16
+        assert missing.status == 401u16
+        assert wrong.header("location") is .None
+        assert missing.header("location") is .None
+        assert wrong_body.contains("Invalid username or password.")
+        assert missing_body.contains("Invalid username or password.")
+        assert session_set_cookie(wrong, "matron_session").len() == 0u64
+        assert session_set_cookie(missing, "matron_session").len() == 0u64
+        assert session_count()? == 0i64
+    }
+}
+
+test "given repeated failures, when the limit is reached, then even the right password is refused until the window passes" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        // When
+        let r1 = session_login("alice", "bad")
+        let r2 = session_login("alice", "bad")
+        let r3 = session_login("alice", "bad")
+        let r4 = session_login("alice", "bad")
+        let r5 = session_login("alice", "bad")
+        let blocked = session_login("alice", "secret-pass")
+        std.sys.Clock.Test.advance(std.time.nanos(LOGIN_WINDOW_NS + 1u64))
+        let allowed = session_login("alice", "secret-pass")
+        // Then
+        assert r1.status == 401u16
+        assert r2.status == 401u16
+        assert r3.status == 401u16
+        assert r4.status == 401u16
+        assert r5.status == 401u16
+        assert blocked.status == 401u16
+        assert allowed.status == 303u16
+    }
+}
+
+test "given a signed-in user, when the logout form is posted, then the session is removed from the server" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        let home = session_get_cookie("/", cookie)
+        let csrf = session_hidden(session_body(home), "csrf_token")
+        // When
+        let res = session_post(LOGOUT_PATH, cookie, "csrf_token=${csrf}")
+        let after = session_get_cookie("/", cookie)
+        let cleared = session_set_cookie_header(res, "matron_session")
+        // Then
+        assert res.status == 303u16
+        assert res.header("location") == Option<view str>.Some(LOGIN_PATH)
+        assert cleared.contains("Max-Age=0")
+        assert session_count()? == 0i64
+        assert after.status == 302u16
+    }
+}
+
+test "given a logout without a valid CSRF token, when posted, then it is 403 and the session stays" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        // When
+        let res = session_post(LOGOUT_PATH, cookie, "csrf_token=wrong")
+        // Then
+        assert res.status == 403u16
+        assert session_count()? == 1i64
+    }
+}
+
+test "given an expired session, when the cookie is presented, then the request redirects to login" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        std.sys.Clock.Test.advance(std.time.nanos(SESSION_TTL_SECS * 1_000_000_000u64 + 1u64))
+        // When
+        let res = session_get_cookie("/", cookie)
+        // Then
+        assert res.status == 302u16
+        assert res.header("location") == Option<view str>.Some(LOGIN_PATH)
+    }
+}
+
+test "given an unknown session token, when the cookie is presented, then the request redirects to login" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(false)?
+        // When
+        let res = session_get_cookie("/", "matron_session=not-a-real-token")
+        // Then
+        assert res.status == 302u16
+    }
+}
+
+test "given the login form, when CSRF token or nonce cookie is missing or wrong, then login is 403 and no session is made" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let (token, nonce) = session_login_form()
+        let body = "csrf_token=${token}&username=alice&password=secret-pass"
+        // When
+        let missing_token = session_post(LOGIN_PATH, nonce, "username=alice&password=secret-pass")
+        let missing_cookie = session_post(LOGIN_PATH, "", body)
+        let wrong_nonce = session_post(LOGIN_PATH, "matron_login_csrf=other", body)
+        let unknown = session_post(LOGIN_PATH, nonce, "csrf_token=${token}&username=alice&password=secret-pass&extra=1")
+        let duplicate = session_post(LOGIN_PATH, nonce, "csrf_token=${token}&csrf_token=${token}&username=alice&password=secret-pass")
+        // Then
+        assert unknown.status == 400u16
+        assert duplicate.status == 400u16
+        assert missing_token.status == 403u16
+        assert missing_cookie.status == 403u16
+        assert wrong_nonce.status == 403u16
+        assert session_count()? == 0i64
+    }
+}
+
+test "given the first account helper, when the same username is added again, then it refuses with a readable error" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        // When
+        let duplicate: bool = try {
+            create_admin_account("alice", "other-pass")?
+            false
+        } catch {
+            AccountError { message } => message == "username already exists",
+        }
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_accounts", [])?
+        // Then
+        assert duplicate
+        assert count == 1i64
+    }
+}
+
+test "given the login page, when it renders, then there is no signup or default account hint" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(false)?
+        // When
+        let res = session_get(LOGIN_PATH)
+        let body = session_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("name=\"username\"")
+        assert body.contains("name=\"password\"")
+        assert !body.contains("signup")
+        assert !body.contains("Register")
+    }
+}
+
+test "given session login without its tables, when routes compile, then startup refuses and names the table" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE matron_admin_sessions (token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, label TEXT NOT NULL, expires_at BIGINT NOT NULL)")?
+        // When
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains(ADMIN_ACCOUNTS_TABLE),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given session login without a CSRF key, when routes compile, then startup refuses" {
+    // Given
+    provide { SessionNoKeySite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(false)?
+        // When
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("csrf_key"),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given sessions are enabled with the default login URL, when nobody is signed in, then the redirect opens the built-in login" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(false)?
+        // When
+        let res = session_get("/")
+        // Then
+        assert res.status == 302u16
+        assert res.header("location") == Option<view str>.Some(LOGIN_PATH)
+    }
+}
+
+test "given a signed-in session, when its admin account is deleted, then the session stops working" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        let _ = sql.exec("DELETE FROM matron_admin_accounts WHERE username = 'alice'", [])?
+        // When
+        let res = session_get_cookie("/", cookie)
+        // Then
+        assert res.status == 302u16
+    }
+}
+
+test "given a signed-in session, when the account password hash changes, then the session stops working" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        let _ = sql.exec("UPDATE matron_admin_accounts SET password_hash = 'changed' WHERE username = 'alice'", [])?
+        // When
+        let res = session_get_cookie("/", cookie)
+        // Then
+        assert res.status == 302u16
+    }
+}
+
+test "given a signed-in session, when sessions are revoked for the account, then the row is gone and the cookie stops working" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        // When
+        revoke_admin_sessions("alice")?
+        let res = session_get_cookie("/", cookie)
+        // Then
+        assert session_count()? == 0i64
+        assert res.status == 302u16
+    }
+}
+
+test "given a full attempt table of live entries, when a new username tries, then it is refused until the window expires" {
+    // Given
+    let m = Map.new<str, matron.internal.session.LoginAttempt>()
+    m.insert("alice", matron.internal.session.LoginAttempt { count: 5u64, start_ns: 1u64 })
+    m.insert("bob", matron.internal.session.LoginAttempt { count: 1u64, start_ns: 2u64 })
+    let attempts = std.sync.Mutex.new<Map<str, matron.internal.session.LoginAttempt>>(m)
+    // When
+    let new_ok = matron.internal.session.reserve_login_attempt(attempts, "carol", 3u64, 2u64)
+    let alice_ok = matron.internal.session.reserve_login_attempt(attempts, "alice", 4u64, 2u64)
+    let after_window = matron.internal.session.reserve_login_attempt(attempts, "carol", 2u64 + LOGIN_WINDOW_NS + 1u64, 2u64)
+    // Then
+    assert !new_ok
+    assert !alice_ok
+    assert after_window
+    let _ = std.sync.Mutex.into_inner(attempts)
+}
+
+test "given a policy that denies, when valid credentials are posted, then login is 403 and no session is created" {
+    // Given
+    provide { SessionSite, Identity.Session, SessionDenyPolicy, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        // When
+        let res = session_login("alice", "secret-pass")
+        // Then
+        assert res.status == 403u16
+        assert session_count()? == 0i64
+    }
+}
+
+test "given a policy that fails, when valid credentials are posted, then login is 503 and no session is created" {
+    // Given
+    provide { SessionSite, Identity.Session, SessionFailPolicy, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        // When
+        let res = session_login("alice", "secret-pass")
+        // Then
+        assert res.status == 503u16
+        assert session_count()? == 0i64
+    }
+}
+
+test "given a policy that denies after login, when logout is posted, then it is 403 and the session stays" {
+    // Given
+    provide { SessionSite, Identity.Session, SessionOncePolicy(false), std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        let who = Principal { id: "alice", label: "alice" }
+        let csrf = matron.internal.session.csrf_token_for(SESSION_TEST_KEY, who, matron.internal.base.now_wall_u64())
+        // When
+        let res = session_post(LOGOUT_PATH, cookie, "csrf_token=${csrf}")
+        // Then
+        assert res.status == 403u16
+        assert session_count()? == 1i64
+    }
+}
+
+test "given a policy that fails after login, when logout is posted, then it is 503 and the session stays" {
+    // Given
+    provide { SessionSite, Identity.Session, SessionOncePolicy(true), std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        let who = Principal { id: "alice", label: "alice" }
+        let csrf = matron.internal.session.csrf_token_for(SESSION_TEST_KEY, who, matron.internal.base.now_wall_u64())
+        // When
+        let res = session_post(LOGOUT_PATH, cookie, "csrf_token=${csrf}")
+        // Then
+        assert res.status == 503u16
+        assert session_count()? == 1i64
+    }
+}
+
+test "given a stored account with a malformed salt, when login is posted, then it is 503 and no session is made" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let _ = sql.exec("UPDATE matron_admin_accounts SET password_salt = 'zz' WHERE username = 'alice'", [])?
+        // When
+        let res = session_login("alice", "secret-pass")
+        // Then
+        assert res.status == 503u16
+        assert session_count()? == 0i64
+    }
+}
+
+test "given a password changed after verification, when a session is opened with the old credential, then it is refused" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let old_hash: str = sql.scalar("SELECT password_hash FROM matron_admin_accounts WHERE username = 'alice'", [])?
+        let _ = sql.exec("UPDATE matron_admin_accounts SET password_hash = 'changed' WHERE username = 'alice'", [])?
+        // When
+        let result = matron.internal.db.session_create("alice", "alice", "token-hash", 999999999999i64, old_hash)
+        // Then
+        let refused: bool = match result {
+            .Ok(0i64) => true,
+            _ => false,
+        }
+        assert refused
+        assert session_count()? == 0i64
+    }
+}
+
+test "given a custom login URL, when a signed-in user logs out, then the redirect goes to the custom URL" {
+    // Given
+    provide { SessionCustomLoginSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        let who = Principal { id: "alice", label: "alice" }
+        let csrf = matron.internal.session.csrf_token_for(SESSION_TEST_KEY, who, matron.internal.base.now_wall_u64())
+        // When
+        let res = session_post(LOGOUT_PATH, cookie, "csrf_token=${csrf}")
+        // Then
+        assert res.status == 303u16
+        assert res.header("location") == Option<view str>.Some("/signin")
+    }
+}
+
+test "given a policy that allows one named table, when login is posted, then it is 303 and a session is created" {
+    // Given
+    provide { SessionModelSite, Identity.Session, SessionTablePolicy, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        // When
+        let res = session_login("alice", "secret-pass")
+        // Then
+        assert res.status == 303u16
+        assert session_count()? == 1i64
+    }
+}
+
+test "given an external login URL, when logout is posted, then a same-origin link page is returned instead of an external redirect" {
+    // Given
+    provide { SessionExternalSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        let who = Principal { id: "alice", label: "alice" }
+        let csrf = matron.internal.session.csrf_token_for(SESSION_TEST_KEY, who, matron.internal.base.now_wall_u64())
+        // When
+        let res = session_post(LOGOUT_PATH, cookie, "csrf_token=${csrf}")
+        // Then
+        assert res.status == 200u16
+        assert session_body(res).contains("https://sso.example.test/login")
+        assert session_count()? == 0i64
+    }
+}
+
+test "given a signed-in session, when the account label changes, then requests use the current label" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        let _ = sql.exec("UPDATE matron_admin_accounts SET label = 'Alice Updated' WHERE username = 'alice'", [])?
+        // When
+        let res = session_get_cookie("/", cookie)
+        // Then
+        assert res.status == 200u16
+        assert session_body(res).contains("Alice Updated")
+    }
+}
+
+test "given repeated failures around a success, when the second login uses the right password, then the success clears the counter" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let _ = session_login("alice", "bad")
+        let _ = session_login("alice", "bad")
+        let _ = session_login("alice", "bad")
+        let _ = session_login("alice", "bad")
+        let first = session_login("alice", "secret-pass")
+        let _ = session_login("alice", "bad")
+        let _ = session_login("alice", "bad")
+        let _ = session_login("alice", "bad")
+        let _ = session_login("alice", "bad")
+        // When
+        let second = session_login("alice", "secret-pass")
+        // Then
+        assert first.status == 303u16
+        assert second.status == 303u16
+    }
+}
+
+test "given an admin account, when its password is changed, then old sessions and old password stop working" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let login_res = session_login("alice", "secret-pass")
+        let cookie = session_set_cookie(login_res, "matron_session")
+        // When
+        change_admin_password("alice", "new-secret-pass")?
+        let after_change = session_get_cookie("/", cookie)
+        let old_login = session_login("alice", "secret-pass")
+        let new_login = session_login("alice", "new-secret-pass")
+        // Then
+        assert after_change.status == 302u16
+        assert old_login.status == 401u16
+        assert new_login.status == 303u16
+    }
+}
+
+test "given an Identity wrapper that fails for outsiders, when login is posted, then it is 503 and no session is created" {
+    // Given
+    provide { SessionSite, Identity.Session, SessionRestrictIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let (token, nonce) = session_login_form()
+        // When
+        let refused = session_post(LOGIN_PATH, nonce, "csrf_token=${token}&username=alice&password=secret-pass")
+        // Then
+        assert refused.status == 503u16
+        assert session_count()? == 0i64
+    }
+}
+
+test "given an Identity wrapper that fails for outsiders, when login is posted from the office, then it succeeds" {
+    // Given
+    provide { SessionSite, Identity.Session, SessionRestrictIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let get_res = http.call_req(http.TestReq.get(LOGIN_PATH).header("x-office", "1"))
+        let body = session_body(get_res)
+        let token = session_hidden(body, "csrf_token")
+        let nonce = session_set_cookie(get_res, "matron_login_csrf")
+        // When
+        let res = http.call_req(
+            http.TestReq.post(LOGIN_PATH)
+                .header("x-office", "1")
+                .header("cookie", nonce)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body_text("csrf_token=${token}&username=alice&password=secret-pass"),
+        )
+        // Then
+        assert res.status == 303u16
+        assert session_count()? == 1i64
+    }
+}
+
+test "given an external login URL, when an anonymous POST arrives, then it gets a 401 link page" {
+    // Given
+    provide { SessionExternalSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(false)?
+        // When
+        let res = http.call_req(http.TestReq.post("/"))
+        // Then
+        assert res.status == 401u16
+        assert session_body(res).contains("https://sso.example.test/login")
+    }
+}
+
+test "given a username containing a NUL byte, when login is posted, then it is an ordinary 401 and no session is made" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let (token, nonce) = session_login_form()
+        // When
+        let res = session_post(LOGIN_PATH, nonce, "csrf_token=${token}&username=%00alice&password=secret-pass")
+        // Then
+        assert res.status == 401u16
+        assert session_count()? == 0i64
+    }
+}
+
+test "given an Identity wrapper that fails for outsiders, when the login page is requested, then it is 503" {
+    // Given
+    provide { SessionSite, Identity.Session, SessionRestrictIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(false)?
+        // When
+        let res = session_get(LOGIN_PATH)
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given an admin accounts table with missing columns, when routes compile, then startup refuses naming it" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE matron_admin_accounts (username TEXT PRIMARY KEY, label TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE matron_admin_sessions (username TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL, expires_at BIGINT NOT NULL, credential_hash TEXT NOT NULL)")?
+        // When
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains(ADMIN_ACCOUNTS_TABLE),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given two login pages in one browser, when either tab posts, then the nonce cookie is reused and both work" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let first = session_get(LOGIN_PATH)
+        let first_nonce = session_set_cookie(first, "matron_login_csrf")
+        let token = session_hidden(session_body(first), "csrf_token")
+        let second = session_get_cookie(LOGIN_PATH, first_nonce)
+        let second_nonce = session_set_cookie(second, "matron_login_csrf")
+        // When
+        let res = session_post(LOGIN_PATH, first_nonce, "csrf_token=${token}&username=alice&password=secret-pass")
+        // Then
+        assert first_nonce == second_nonce
+        assert res.status == 303u16
+    }
+}
+
+test "given two login tabs with one failed attempt, when the other tab submits correct credentials, then it still succeeds" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        let first = session_get(LOGIN_PATH)
+        let nonce = session_set_cookie(first, "matron_login_csrf")
+        let token = session_hidden(session_body(first), "csrf_token")
+        let second = session_get_cookie(LOGIN_PATH, nonce)
+        let second_token = session_hidden(session_body(second), "csrf_token")
+        let failed = session_post(LOGIN_PATH, nonce, "csrf_token=${token}&username=alice&password=wrong")
+        // When
+        let ok = session_post(LOGIN_PATH, nonce, "csrf_token=${second_token}&username=alice&password=secret-pass")
+        // Then
+        assert failed.status == 401u16
+        assert ok.status == 303u16
+    }
+}
+
+test "given a username with a NUL byte, when an admin account is created, then it is refused" {
+    // Given
+    provide { SessionSite, Identity.Session, Policy.Full, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(false)?
+        // When
+        let refused: bool = try {
+            create_admin_account("a\u{0000}b", "secret-pass")?
+            false
+        } catch {
+            AccountError { .. } => true,
+        }
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM matron_admin_accounts", [])?
+        // Then
+        assert refused
+        assert count == 0i64
+    }
+}
+
+test "given only a custom page permission, when signing in and opening the index, then both succeed with the page menu" {
+    // Given
+    provide { SessionPageOnlySite, Identity.Session, SessionPageOnlyPolicy, std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, App } {
+        session_setup(true)?
+        // When
+        let login_res = session_login("alice", "secret-pass")
+        let cookie: str = session_set_cookie(login_res, "matron_session")
+        let page = session_get_cookie("/", cookie)
+        let body = session_body(page)
+        // Then
+        assert login_res.status == 303u16
+        assert page.status == 200u16
+        assert body.contains("href=\"/~matron/page/reports/show\"")
+        assert !body.contains("session_items")
+    }
+}

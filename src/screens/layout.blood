@@ -1,0 +1,109 @@
+/// Theme and page shell.
+namespace matron.internal.screens
+
+priv fn theme_css(theme: matron.Theme) -> html.Css {
+    let parts: Vec<html.Css> = []
+    let accent: html.Css = match (try {
+        html.Css.vars(":root", [("--matron-accent", html.Css.Value.hex(theme.accent)?)])?
+    }) {
+        .Ok(c) => move c,
+        .Err(_) => html.Css.empty(),
+    }
+    if !accent.is_empty() {
+        parts.push(move accent)
+    }
+    if theme.extra_css is .Some(extra) {
+        parts.push(extra.clone())
+    }
+    html.Css.join(parts.view_of())
+}
+
+priv fn theme_logo(theme: matron.Theme) -> html.Html {
+    match theme.logo {
+        .Some(src) => match (try html.Url.parse_local(src)) {
+            .Ok(u) => html"<img class=\"matron-logo\" src=\"$u\" alt=\"\">",
+            .Err(_) => html"",
+        },
+        .None => html"",
+    }
+}
+
+pub fn page_shell(theme: matron.Theme, title: str, content: html.Html, nav: html.Html) -> html.Html {
+    let theme_css_value: html.Css = theme_css(theme)
+    let logo: html.Html = theme_logo(theme)
+    let site_name: str = theme.name.clone()
+    html"""
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title · $site_name</title>
+<style>
+:root {
+  --matron-accent: #2563eb;
+  --matron-bg: #f8fafc;
+  --matron-surface: #ffffff;
+  --matron-fg: #0f172a;
+  --matron-muted: #64748b;
+  --matron-border: #cbd5e1;
+  --matron-radius: 8px;
+  --matron-font: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --matron-content-max: 72rem;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: var(--matron-font); background: var(--matron-bg); color: var(--matron-fg); }
+a { color: var(--matron-accent); }
+.matron-top { background: var(--matron-surface); border-bottom: 1px solid var(--matron-border); padding: 0.75rem 1.25rem; }
+.matron-brand { display: inline-flex; align-items: center; gap: 0.5rem; text-decoration: none; color: var(--matron-fg); font-weight: 700; }
+.matron-logo { max-height: 2rem; width: auto; }
+.matron-main { max-width: var(--matron-content-max); margin: 0 auto; padding: 1.25rem; }
+.matron-banner { max-width: var(--matron-content-max); margin: 1rem auto 0; padding: 0 1.25rem; }
+.matron-search { display: flex; gap: 0.5rem; align-items: center; margin: 1rem 0; flex-wrap: wrap; }
+.matron-search input[type="search"] { padding: 0.4rem 0.5rem; border: 1px solid var(--matron-border); border-radius: var(--matron-radius); min-width: 16rem; }
+.matron-search button { padding: 0.4rem 0.75rem; border: 1px solid var(--matron-accent); background: var(--matron-accent); color: #fff; border-radius: var(--matron-radius); }
+table { width: 100%; border-collapse: collapse; background: var(--matron-surface); border: 1px solid var(--matron-border); }
+th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--matron-border); text-align: left; vertical-align: top; }
+th { font-size: 0.875rem; color: var(--matron-muted); }
+.matron-align-right { text-align: right; }
+.matron-align-center { text-align: center; }
+.matron-null, .matron-blob, .matron-muted { color: var(--matron-muted); }
+.matron-pager { display: flex; gap: 1rem; align-items: center; margin: 1rem 0; }
+.matron-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
+@media (min-width: 60rem) { .matron-detail { grid-template-columns: minmax(0, 1fr) 20rem; } }
+.matron-detail dl { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: 0.5rem 1rem; background: var(--matron-surface); border: 1px solid var(--matron-border); padding: 1rem; }
+.matron-detail dt { color: var(--matron-muted); }
+.matron-detail dd { margin: 0; overflow-wrap: anywhere; }
+.matron-error { max-width: var(--matron-content-max); margin: 0 auto; padding: 1.25rem; }
+.matron-actions { margin: 0.75rem 0; }
+.matron-button { display: inline-block; padding: 0.35rem 0.7rem; border: 1px solid var(--matron-accent); border-radius: var(--matron-radius); text-decoration: none; }
+.matron-danger { border-color: #b91c1c; color: #b91c1c; }
+.matron-form .matron-field { margin: 0.75rem 0; }
+.matron-form input, .matron-form select, .matron-form textarea { padding: 0.35rem 0.5rem; border: 1px solid var(--matron-border); border-radius: var(--matron-radius); }
+.matron-form button { padding: 0.4rem 0.75rem; border: 1px solid var(--matron-accent); background: var(--matron-accent); color: #fff; border-radius: var(--matron-radius); }
+.matron-submit-proxy { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: clip; }
+.matron-form-error, .matron-field-error { color: #b91c1c; }
+.matron-menu { display: inline-flex; gap: 0.75rem; margin-left: 1rem; }
+.matron-logout { display: inline-flex; align-items: center; gap: 0.5rem; float: right; }
+.matron-logout button { padding: 0.25rem 0.6rem; border: 1px solid var(--matron-border); border-radius: var(--matron-radius); background: var(--matron-surface); }
+</style>
+<style>$theme_css_value</style>
+</head>
+<body>
+<header class="matron-top">
+<a class="matron-brand" href="/">$logo<span>$site_name</span></a>
+$nav
+</header>
+$content
+</body>
+</html>
+"""
+}
+
+priv fn align_class(a: matron.Align) -> str {
+    match a {
+        .Left => "",
+        .Center => "matron-align-center",
+        .Right => "matron-align-right",
+    }
+}
