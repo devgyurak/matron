@@ -80,6 +80,9 @@ pub fn fk_target_rows(
     term: Option<str>,
     limit: u64,
 ) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
+    if !(access.action is .Read) {
+        return .Err(matron.internal.base.DbFailure {})
+    }
     let b = sql.begin(14u64, 320u64)
     b.lit("SELECT ")
     b.push_ident(key_col)
@@ -118,6 +121,9 @@ pub fn fk_target_lookup_value(
     label_col: str,
     move key_val: matron.internal.base.DbValue,
 ) -> Result<Option<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
+    if !(access.action is .Read) {
+        return .Err(matron.internal.base.DbFailure {})
+    }
     let b = sql.begin(6u64, 160u64)
     b.lit("SELECT ")
     b.push_ident(key_col)
@@ -151,6 +157,9 @@ pub fn list_rows(
     limit: u64,
     offset: u64,
 ) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
+    if !(access.action is .Read) {
+        return .Err(matron.internal.base.DbFailure {})
+    }
     let b = sql.begin(10u64 + search_cols.len() * 2u64, 160u64)
     b.lit("SELECT ")
     for i in 0u64..cols.len() {
@@ -190,6 +199,9 @@ pub fn count_rows(
     search_cols: [str],
     term: Option<str>,
 ) -> Result<i64, matron.internal.base.DbFailure> needs { sql.Db } {
+    if !(access.action is .Read) {
+        return .Err(matron.internal.base.DbFailure {})
+    }
     let b = sql.begin(6u64 + search_cols.len() * 2u64, 96u64)
     b.lit("SELECT COUNT(*) FROM ")
     b.push_ident(access.table)

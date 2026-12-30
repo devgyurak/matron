@@ -33,6 +33,14 @@ priv fn plan_hide(mut plan: ImpactPlan, on_delete: matron.internal.db.FkAction) 
     }
 }
 
+/// The access that read a deleted row.
+priv fn deleted_access(plan: ImpactPlan, row: ImpactRow) -> Option<matron.internal.access.Access> {
+    if row.is_root {
+        return .Some(plan.root.clone())
+    }
+    access_find(plan.delete_accesses, row.table)
+}
+
 /// Read the rows that point at `parent` through one foreign key and plan each of them.
 priv fn follow_key(
     mut plan: ImpactPlan,
@@ -53,6 +61,7 @@ priv fn follow_key(
         plan.unresolved = true
         return
     }
+    let .Some(parent_access) = deleted_access(plan, parent) else { fail ImpactStop.PolicyFailed }
     let action: matron.Action = match fk.on_delete {
         .Cascade => .Delete,
         .SetNull | .SetDefault => .Update,
@@ -64,7 +73,7 @@ priv fn follow_key(
         action,
         fk.child_table,
         matron.internal.db.catalog_column_names(child),
-        parent.table,
+        parent_access,
         fk.parent_cols,
         fk.child_cols,
         parent.pk_cols,
@@ -79,6 +88,9 @@ priv fn follow_key(
             if found.len() > 0u64 && child.pk.len() == 0u64 {
                 plan.unresolved = true
                 return
+            }
+            if action is .Delete && access_find(plan.delete_accesses, access.table) is .None {
+                plan.delete_accesses.push(access.clone())
             }
             if action is .Update {
                 // Planned post-update values cannot recompute generated columns without evaluating

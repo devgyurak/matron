@@ -3,7 +3,8 @@ namespace matron
 
 priv layer AppLayer: http.App needs { Site, Identity, Policy, Actions, Pages, sql.Db, Views, std.sys.Clock, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        if start_error() is .Some(message) {
+        let session_screens: bool = Identity.session_enabled()
+        if start_error(session_screens) is .Some(message) {
             fail http.RouteConflict.InvalidPattern { index: 0u64, path: "", reason: move message }
         }
         matron.internal.web.add_get(mut b, "/", 0u32)?
@@ -19,7 +20,7 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, Actions, Pages, sq
         matron.internal.web.add_get(mut b, "/~matron/action/{table}/{action}", 30u32)?
         matron.internal.web.add_post(mut b, "/~matron/action/{table}/{action}", 31u32)?
         matron.internal.web.add_get(mut b, "/~matron/page/{page}/show", 40u32)?
-        if Identity.session_enabled() {
+        if session_screens {
             matron.internal.web.add_get(mut b, LOGIN_PATH, 20u32)?
             matron.internal.web.add_post(mut b, LOGIN_PATH, 21u32)?
             matron.internal.web.add_post(mut b, LOGOUT_PATH, 22u32)?

@@ -3,14 +3,14 @@ namespace matron.internal.rows
 
 /// Select child rows matching a foreign-key join to one parent row in a transaction. Using a join
 /// keeps the database's own collation and affinity semantics for the parent key. The result holds
-/// child columns only, limited by `child`. The parent row was read with its own access before, so
-/// `parent_table` only joins; filtering it again would hide real children. The second value tells
-/// whether children outside the condition exist.
+/// child columns only, limited by `child`. The parent row was read before with `parent`, the access to
+/// delete or update it, whose condition is left out here: filtering again would hide real children.
+/// The second value tells whether children outside the condition of `child` exist.
 pub fn tx_select_fk_children(
     tx: sql.Tx,
     child: matron.internal.access.Access,
     child_cols: [str],
-    parent_table: str,
+    parent: matron.internal.access.Access,
     parent_cols: [str],
     child_key_cols: [str],
     parent_key_cols: [str],
@@ -18,6 +18,9 @@ pub fn tx_select_fk_children(
     order_cols: [str],
     limit: u64,
 ) -> Result<(Vec<matron.internal.base.DbRow>, bool), matron.internal.base.DbFailure> needs { sql.Db } {
+    if !(parent.action is .Delete || parent.action is .Update) {
+        return .Err(matron.internal.base.DbFailure {})
+    }
     if child_cols.len() == 0u64 || child_key_cols.len() == 0u64 || child_key_cols.len() != parent_cols.len()
         || parent_key_cols.len() == 0u64 || parent_key_cols.len() != parent_key_vals.len() {
         return .Err(matron.internal.base.DbFailure {})
@@ -35,7 +38,7 @@ pub fn tx_select_fk_children(
     b.push_ident(child.table)
     push_scope_where(mut b, child)
     b.lit(") AS matron_c JOIN (SELECT * FROM ")
-    b.push_ident(parent_table)
+    b.push_ident(parent.table)
     b.lit(") AS matron_p ON ")
     for i in 0u64..child_key_cols.len() {
         if i > 0u64 {
@@ -92,7 +95,7 @@ pub fn tx_select_fk_children(
         .None => {},
     }
     h.lit(") AS matron_c JOIN (SELECT * FROM ")
-    h.push_ident(parent_table)
+    h.push_ident(parent.table)
     h.lit(") AS matron_p ON ")
     for i in 0u64..child_key_cols.len() {
         if i > 0u64 {
@@ -409,6 +412,9 @@ pub fn tx_row_exists(
     access: matron.internal.access.Access,
     filters: Vec<(str, matron.internal.base.DbValue)>,
 ) -> Result<bool, matron.internal.base.DbFailure> needs { sql.Db } {
+    if !(access.action is .Delete) {
+        return .Err(matron.internal.base.DbFailure {})
+    }
     if filters.len() == 0u64 {
         return .Err(matron.internal.base.DbFailure {})
     }

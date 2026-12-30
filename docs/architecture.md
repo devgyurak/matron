@@ -41,7 +41,8 @@ A layer uses the same layer or lower ones, never a higher one. From the top:
 - `python3 scripts/agentic/checks.py static` refuses a reference to a higher layer, a file outside the
   layers, a question to `Policy` about a table outside `src/access/`, and `html"..."` outside `src/screens/` and `src/api/`. `api` holds the defaults of what an
   app may write itself: cells, widgets, pages and `Views`. The check is a text search
-  (`scripts/agentic/layers.py`), so it can miss unusual code.
+  (`scripts/agentic/layers.py`), so it can miss unusual code. It does not see an app table that is queried
+  outside `matron.internal.rows`; that remains a matter of review.
 - `matron` is the promise to apps. `matron.internal.*` may change in any release. Its functions are
   `pub` because Blood has no visibility between `priv`, which ends at the namespace, and `pub`.
 - Rows of app tables stay in `src/official/` because they call `sql`, but form a layer of their own:
@@ -58,7 +59,8 @@ call elsewhere. For rows there are two steps:
 
 Between the steps a screen checks what must be answered first, such as the CSRF token. Every function
 in `matron.internal.rows` takes an `Access` and reads the table name and the condition from it. A
-write refuses an `Access` for another action. Both structs have private fields, so the compiler
+write refuses an `Access` for another action, and lists, counts and foreign-key choices accept only one
+for `Read`. Both structs have private fields, so the compiler
 refuses to build one elsewhere (`refusals/access_forged.blood`, `access_widened.blood`,
 `permit_forged.blood`).
 

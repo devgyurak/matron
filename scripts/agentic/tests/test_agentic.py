@@ -128,7 +128,7 @@ class SourceRules(unittest.TestCase):
     def test_references_go_to_a_lower_layer(self):
         records, screens = "namespace matron.internal.records\n", "namespace matron.internal.screens\n"
         for up in ["let x = matron.internal.screens.page()", 'html"${matron.internal.screens.page()}"', "fn f(x: matron.internal.screens.Page) {}",
-                   "matron.internal.unknown.f()", "matron.open_session(who)", "provide { matron.Identity.Session } {}", "for i in 0u64..matron.LOGIN_LIMIT {}"]:
+                   "matron.internal.unknown.f()", "matron.internal\n    .screens.page()", "matron.open_session(who)", "matron\n    .open_session(who)", "provide { matron.Identity.Session } {}", "for i in 0u64..matron.LOGIN_LIMIT {}"]:
             found = self.layers(records_a=records + up, app_a="namespace matron\npub fn open_session() {}\npub layer Identity.Session: X {}\npub const LOGIN_LIMIT: u64 = 1u64\n")
             self.assertRegex(found, r"src/records/a.blood:2: .* is in a higher layer", up)
         for fine in ["matron.internal.relations.f()", "matron.internal.records.f()", "matron.Principal { }", "// matron.internal.screens.f()",
@@ -138,9 +138,12 @@ class SourceRules(unittest.TestCase):
 
     def test_the_two_layers_of_the_public_namespace(self):
         app = "namespace matron\npub fn open_session() {}\npub const LOGIN_LIMIT: u64 = 1u64\n"
-        for up in ["open_session(who)", "for i in 0u64..LOGIN_LIMIT {}", 'let s = "$LOGIN_LIMIT"']:
+        for up in ["open_session(who)", "matron.open_session(who)", "for i in 0u64..LOGIN_LIMIT {}", 'let s = "$LOGIN_LIMIT"']:
             self.assertIn("src/api/a.blood:2: ", self.layers(api_a="namespace matron\n" + up, app_a=app), up)
         self.assertEqual("", self.layers(api_a="namespace matron\npub fn page() {}\n", app_a=app + "page()"))
+        for folder, namespace in (("base", "base"), ("official", "db")):
+            found = self.layers(api_a="namespace matron\npub const PAGE_SIZE: u64 = 1u64\n", **{f"{folder}_a": f"namespace matron.internal.{namespace}\nlet x = matron.PAGE_SIZE"})
+            self.assertIn(f"src/{folder}/a.blood:2: matron.PAGE_SIZE is in a higher layer", found)
 
     def test_rows_need_an_access(self):
         above = "matron.internal.access.f()"
@@ -159,7 +162,7 @@ class SourceRules(unittest.TestCase):
         self.assertEqual("", self.layers(screens_a="namespace matron.internal.screens\n" + literal, api_a="namespace matron\n" + literal))
 
     def test_only_access_asks_policy_about_tables(self):
-        for call in ["matron.Policy.allows(who, action, table)?", "matron.Policy.scope_for(who, action, table)?", "matron.Policy.allows_action(who, name, table)?"]:
+        for call in ["matron.Policy.allows(who, action, table)?", "matron.Policy\n    .allows(who, action, table)?", "matron.Policy.scope_for(who, action, table)?", "matron.Policy.allows_action(who, name, table)?"]:
             self.assertIn("ask Policy", self.layers(screens_a="namespace matron.internal.screens\n" + call), call)
             self.assertEqual("", self.layers(access_a="namespace matron.internal.access\n" + call), call)
         self.assertEqual("", self.layers(screens_a="namespace matron.internal.screens\nmatron.Policy.allows_page(who, page)?"))

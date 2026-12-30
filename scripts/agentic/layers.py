@@ -23,7 +23,7 @@ DEFINITION = re.compile(r"^(?:pub |priv )?(?:linear |extern )?(?:fn|struct|enum|
 STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 # Only screens write HTML. api/ holds the defaults of what an app may write itself: cells, widgets, pages and `Views`.
 HTML_LITERAL = re.compile(r'(?<!\w)html"')
-POLICY_CALL = re.compile(r"(?<!\w)Policy\.(?:allows|allows_action|scope|scope_for)\s*\(")  # `allows_page` names no table.
+POLICY_CALL = re.compile(r"(?<!\w)Policy\s*\.\s*(?:allows|allows_action|scope|scope_for)\s*\(")  # `allows_page` names no table.
 HTML_FOLDERS = ("src/api/", "src/screens/")
 
 
@@ -40,11 +40,12 @@ def code_only(text):
 def uses(code, name):
     """Where code names a definition. A function counts only when it is called: a local variable may share its name."""
     call = r"\s*(?:<[^;(){}]*>)?\s*\(" if name.rsplit(".", 1)[-1][0].islower() else r"(?!\w)"
-    return re.finditer(rf"(?:(?<![\w.])|(?<=\.\.)){re.escape(name)}{call}", code)
+    spelled = r"\s*\.\s*".join(map(re.escape, name.split(".")))
+    return re.finditer(rf"(?:(?<![\w.])|(?<=\.\.)){spelled}{call}", code)
 
 
 def check(root, names):
-    problems, sources, app_names = [], [], set()
+    problems, sources, public = [], [], {}
     for name in sorted(n for n in names if n.startswith("src/") and n.endswith(".blood") and not n.endswith("_tests.blood")):
         text = Path(root, name).read_text(encoding="utf-8")
         namespace = re.search(r"^namespace ([\w.]+)", text, re.M)
@@ -56,19 +57,19 @@ def check(root, names):
             problems += [f"{name}:{n}: only src/screens/ writes HTML (docs/architecture.md)"
                          for n, line in enumerate(text.splitlines(), 1) if HTML_LITERAL.search(strip_comments(line))]
         sources.append((name, namespace.group(1), rank, code_only(text)))
-        if name.startswith("src/app/"):
-            app_names |= set(DEFINITION.findall(text))
+        if namespace.group(1) == "matron":  # Two layers share it, so the namespace does not tell which one a name is in.
+            public.update(dict.fromkeys(DEFINITION.findall(text), rank))
     for name, namespace, rank, code in sources:
         def report(at, target):
             problems.append(f"{name}:{code.count(chr(10), 0, at) + 1}: {target} is in a higher layer (docs/architecture.md)")
-        for m in re.finditer(r"(?<![\w.])(matron\.internal\.\w+)\.(\w+)", code):
-            if INTERNAL.get(m.group(1), rank + 1) > rank:
-                report(m.start(), m.group(0))
+        for m in re.finditer(r"(?<![\w.])matron\s*\.\s*internal\s*\.\s*(\w+)\s*\.\s*(\w+)", code):
+            if INTERNAL.get(f"matron.internal.{m.group(1)}", rank + 1) > rank:
+                report(m.start(), f"matron.internal.{m.group(1)}.{m.group(2)}")
         if not name.startswith("src/access/"):
             problems += [f"{name}:{code.count(chr(10), 0, m.start()) + 1}: ask Policy about tables in src/access/ only (docs/architecture.md)"
                          for m in POLICY_CALL.finditer(code)]
-        if not name.startswith("src/app/"):
-            for target in sorted(app_names):
-                for m in uses(code, target if namespace == "matron" else f"matron.{target}"):
-                    report(m.start(), target)
+        for target in sorted(n for n in public if public[n] > rank):
+            for spelled in (target, f"matron.{target}") if namespace == "matron" else (f"matron.{target}",):
+                for m in uses(code, spelled):
+                    report(m.start(), spelled)
     return problems

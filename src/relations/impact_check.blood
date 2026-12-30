@@ -281,7 +281,8 @@ priv fn check_changed_key(
         return false
     }
     let cols: Vec<str> = if child.pk.len() > 0u64 { child.pk.clone() } else { [child.columns[0].name.clone()] }
-    match fk_children(who, tx, .Update, fk.child_table, cols, row.table, fk.parent_cols, fk.child_cols, row.pk_cols, row.pk_vals, [], 1u64) {
+    let .Some(access) = access_find(plan.update_accesses, row.table) else { fail ImpactStop.PolicyFailed }
+    match fk_children(who, tx, .Update, fk.child_table, cols, access, fk.parent_cols, fk.child_cols, row.pk_cols, row.pk_vals, [], 1u64) {
         .Rows(found, false, _) => {
             if found.len() > 0u64 {
                 plan.unresolved = true

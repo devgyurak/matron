@@ -70,6 +70,9 @@ priv struct ImpactPlan {
     priv deleted: Vec<ImpactRow>,
     priv updated: Vec<ImpactUpdateRow>,
     priv blocking: Vec<ImpactBlockRow>,
+    priv root: matron.internal.access.Access,
+    /// Delete access of every table with a cascaded row in `deleted`.
+    priv delete_accesses: Vec<matron.internal.access.Access>,
     /// Update access of every table with a row in `updated`.
     priv update_accesses: Vec<matron.internal.access.Access>,
     priv default_checks: Vec<DefaultCheck>,
@@ -161,6 +164,8 @@ priv fn impact_load_root(
         deleted: [],
         updated: [],
         blocking: [],
+        root: root.clone(),
+        delete_accesses: [],
         update_accesses: [],
         default_checks: [],
         unresolved: false,
