@@ -28,7 +28,7 @@
 </p>
 
 > [!WARNING]
-> **Matron 0.0.1 is a first, early release, and its API will change.**
+> **Matron 0.0.2 is an early release, and its API will change.**
 > Blood is early pre-alpha, and its cryptography and TLS are unaudited. Use Matron on localhost and internal networks only.
 
 Register a struct that has `@derive(sql.Table)`, and Matron serves screens to list, search, create, edit and delete its rows.
@@ -48,7 +48,7 @@ You need Git and a [platform that Blood supports](https://github.com/anomalyco/b
 The setup script installs the Blood version that the release pins (about 250 MB) into `~/.blood` and leaves your `PATH` alone.
 
 ```sh
-git clone --branch v0.0.1 https://github.com/devgyurak/matron.git
+git clone --branch v0.0.2 https://github.com/devgyurak/matron.git
 cd matron
 scripts/setup_blood.sh
 scripts/blood pkg fetch
@@ -131,7 +131,7 @@ Package {
     deps: [
         Dep {
             name: "matron"
-            source: .Git { url: "https://github.com/devgyurak/matron.git", tag: "v0.0.1" }
+            source: .Git { url: "https://github.com/devgyurak/matron.git", tag: "v0.0.2" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
