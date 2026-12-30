@@ -18,9 +18,11 @@
   <a href="README.ko.md">한국어</a>
 </p>
 
-<!-- Placeholder. Replace docs/assets/list.svg, or change the path for a PNG. -->
 <p align="center">
-  <img src="docs/assets/list.svg" alt="검색창, 레코드 표, 등록된 테이블 메뉴가 있는 Matron 목록 화면" width="800">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/list-dark.png">
+    <img src="docs/assets/list-light.png" alt="검색창, 레코드 표, 등록된 테이블 메뉴가 있는 Matron 목록 화면" width="800">
+  </picture>
 </p>
 
 > [!WARNING]
@@ -194,9 +196,11 @@ missing_provider: layer `matron.AppLayer` needs `matron.Policy`, which nothing p
 
 화면을 그리는 함수는 `html.Html`을 반환하므로 값이 이스케이프됩니다. 자세한 내용은 [공개 API](docs/architecture.md#public-app-surface)에 있고, [데모 상점](examples/shop/src/shop.blood)이 대부분을 사용합니다.
 
-<!-- Placeholder. Replace docs/assets/delete.svg, or change the path for a PNG. -->
 <p align="center">
-  <img src="docs/assets/delete.svg" alt="함께 지워질 행, 바뀔 행, 삭제를 막는 행을 보여 주는 삭제 미리보기" width="800">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/delete-dark.png">
+    <img src="docs/assets/delete-light.png" alt="함께 지워질 행, 바뀔 행, 삭제를 막는 행을 보여 주는 삭제 미리보기" width="800">
+  </picture>
 </p>
 
 ## Matron이 아닌 것

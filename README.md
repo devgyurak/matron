@@ -18,9 +18,11 @@
   <a href="README.ko.md">한국어</a> <!-- lang-ok -->
 </p>
 
-<!-- Placeholder. Replace docs/assets/list.svg, or change the path for a PNG. -->
 <p align="center">
-  <img src="docs/assets/list.svg" alt="A Matron list screen with search, a table of records and a menu of the registered tables" width="800">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/list-dark.png">
+    <img src="docs/assets/list-light.png" alt="A Matron list screen with search, a table of records and a menu of the registered tables" width="800">
+  </picture>
 </p>
 
 > [!WARNING]
@@ -194,9 +196,11 @@ A row outside someone's scope is missing from lists, search, detail pages, choic
 
 Functions that draw something return `html.Html`, so values are escaped. [The public API](docs/architecture.md#public-app-surface) has the details, and the [shop](examples/shop/src/shop.blood) uses most of it.
 
-<!-- Placeholder. Replace docs/assets/delete.svg, or change the path for a PNG. -->
 <p align="center">
-  <img src="docs/assets/delete.svg" alt="A delete preview that lists the rows deleted too, the rows changed and the rows that block the delete" width="800">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/delete-dark.png">
+    <img src="docs/assets/delete-light.png" alt="A delete preview that lists the rows deleted too, the rows changed and the rows that block the delete" width="800">
+  </picture>
 </p>
 
 ## What it isn't
