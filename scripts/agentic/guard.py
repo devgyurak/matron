@@ -13,7 +13,7 @@ from common import ROOT, SECRET
 SHELLS = ("bash", "shell")
 PREFIXES = {"sudo", "env", "command", "exec", "time", "timeout", "nohup", "nice", "xargs", "if", "while", "until", "then", "else", "do", "{", "!"}
 SUBAGENTS = {"adversarial-reviewer", "blood-scout"}
-GENERATED = (".claude/agents/", ".codex/agents/", ".opencode/agents/")
+GENERATED = (".claude/agents/", ".claude/skills/", ".codex/agents/", ".opencode/agents/")
 ASK_USER = " If it is needed, ask the user to run it."
 
 
@@ -56,7 +56,7 @@ def edit(paths, cwd):
     for path in paths:
         name = relative(path, cwd) or ""
         if name.startswith(GENERATED):
-            return f"{name} is generated. Edit .agents/subagents/ and run python3 scripts/agentic/gen_agents.py."
+            return f"{name} is generated. Edit its source in .agents/ and run python3 scripts/agentic/gen_agents.py."
         if name == "package.lock":
             return "package.lock is written by scripts/blood pkg lock."
         if name == ".git" or name.startswith(".git/"):

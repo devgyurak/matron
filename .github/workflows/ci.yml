@@ -29,5 +29,70 @@ jobs:
           node-version: 24
       - name: Install the pinned Blood compiler
         run: scripts/setup_blood.sh
+      - name: Fetch locked packages
+        run: scripts/blood pkg fetch
       - name: Gate
         run: python3 scripts/agentic/checks.py
+      - name: Smoke the example on SQLite
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          scripts/blood build shop.main -o /tmp/matron-shop
+          PORT=38180 MATRON_SQLITE=/tmp/matron-shop.db \
+            MATRON_CSRF_KEY=0123456789abcdef0123456789abcdef \
+            MATRON_ADMIN_USER=admin MATRON_ADMIN_PASSWORD=smoke-test-pass \
+            MATRON_CLERK_USER=eastclerk MATRON_CLERK_PASSWORD=clerk-test-pass \
+            MATRON_COOKIE_SECURE=0 /tmp/matron-shop &
+          pid=$!
+          trap 'kill $pid 2>/dev/null || true' EXIT
+          for i in $(seq 1 40); do
+            if curl -fsS -o /dev/null http://127.0.0.1:38180/~matron/login; then break; fi
+            sleep 0.25
+          done
+          BASE_URL=http://127.0.0.1:38180 ADMIN_USER=admin ADMIN_PASSWORD=smoke-test-pass scripts/smoke_example.sh
+
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: matron_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Blood compiler
+        run: scripts/setup_blood.sh
+      - name: Fetch locked packages
+        run: scripts/blood pkg fetch
+      - name: Live PostgreSQL tests
+        env:
+          MATRON_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable
+        run: scripts/blood test --tag live_pg
+      - name: Smoke the example on PostgreSQL
+        env:
+          MATRON_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable
+        run: |
+          scripts/blood build shop.main -o /tmp/matron-shop
+          PORT=38181 \
+            MATRON_CSRF_KEY=0123456789abcdef0123456789abcdef \
+            MATRON_ADMIN_USER=admin MATRON_ADMIN_PASSWORD=smoke-test-pass \
+            MATRON_CLERK_USER=eastclerk MATRON_CLERK_PASSWORD=clerk-test-pass \
+            MATRON_COOKIE_SECURE=0 /tmp/matron-shop &
+          pid=$!
+          trap 'kill $pid 2>/dev/null || true' EXIT
+          for i in $(seq 1 40); do
+            if curl -fsS -o /dev/null http://127.0.0.1:38181/~matron/login; then break; fi
+            sleep 0.25
+          done
+          BASE_URL=http://127.0.0.1:38181 ADMIN_USER=admin ADMIN_PASSWORD=smoke-test-pass scripts/smoke_example.sh

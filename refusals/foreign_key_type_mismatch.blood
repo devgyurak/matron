@@ -1,0 +1,24 @@
+/// A foreign key column whose type differs from the target key: type_mismatch.
+/// expect: sql.Col<i64>
+/// expect: sql.Col<str>
+namespace matron.refusals
+
+@derive(sql.Table)
+@sql.Table(name: "refusal_fk_parents")
+priv struct RefusalFkParent {
+    priv id: i64,
+    priv code: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "refusal_fk_children")
+priv struct RefusalFkChild {
+    priv id: i64,
+    priv parent_id: Option<i64>,
+}
+
+priv fn bad() -> matron.FormField {
+    let p = RefusalFkParent.c()
+    let c = RefusalFkChild.c()
+    matron.optional_foreign_key(c.parent_id, p.code, p.code)
+}

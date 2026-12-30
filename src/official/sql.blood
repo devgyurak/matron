@@ -1,0 +1,403 @@
+/// Calls to the official `sql` package: conditions, column metadata, values, schema checks and transactions.
+namespace matron.internal.db
+
+pub fn query_valid(q: sql.Query) -> bool {
+    !q.is_empty() && q.is_ok()
+}
+
+pub fn query_option_valid(q: Option<sql.Query>) -> bool {
+    match q {
+        .None => true,
+        .Some(v) => !v.is_empty() && v.is_ok(),
+    }
+}
+
+pub fn no_rows_condition() -> sql.Query {
+    sql.frag("1 = 0")
+}
+
+pub fn or_conditions(parts: Vec<sql.Query>) -> sql.Query {
+    sql.or_all(parts.view_of())
+}
+
+pub fn and_conditions(parts: [sql.Query]) -> sql.Query {
+    sql.and_all(parts)
+}
+
+/// Unquoted table name of a typed column.
+pub fn col_table<T>(c: sql.Col<T>) -> str {
+    c.table()
+}
+
+/// Unquoted column name of a typed column.
+pub fn col_name<T>(c: sql.Col<T>) -> str {
+    c.name()
+}
+
+/// Typed role-scope predicate builders. Calls to the official `sql` package stay in this file.
+pub fn role_eq<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> sql.Query {
+    sql.eq(c, x)
+}
+
+pub fn role_ne<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> sql.Query {
+    sql.ne(c, x)
+}
+
+pub fn role_lt<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> sql.Query {
+    sql.lt(c, x)
+}
+
+pub fn role_le<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> sql.Query {
+    sql.le(c, x)
+}
+
+pub fn role_gt<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> sql.Query {
+    sql.gt(c, x)
+}
+
+pub fn role_ge<T, V: sql.ToVal>(c: sql.Col<T>, move x: V) -> sql.Query {
+    sql.ge(c, x)
+}
+
+pub fn role_is_null<T>(c: sql.Col<T>) -> sql.Query {
+    sql.is_null(c)
+}
+
+pub fn role_is_not_null<T>(c: sql.Col<T>) -> sql.Query {
+    sql.is_not_null(c)
+}
+
+pub fn role_and(parts: Vec<sql.Query>) -> sql.Query {
+    sql.and_all(parts.view_of())
+}
+
+pub fn role_or(parts: Vec<sql.Query>) -> sql.Query {
+    sql.or_all(parts.view_of())
+}
+
+pub fn row_pk_text(cols: [str], pk_col: str, row: matron.internal.base.DbRow) -> Option<str> {
+    for i in 0u64..cols.len() {
+        if cols[i] == pk_col && i < row.vals.len() {
+            return matron.internal.base.db_value_text(row.vals[i].clone())
+        }
+    }
+    .None
+}
+
+/// Runtime table metadata of a `sql.Table` struct.
+pub fn table_meta<T: sql.Table>() -> matron.internal.base.TableMeta {
+    let defs: Vec<sql.ColumnDef> = T.column_defs()
+    let columns: Vec<matron.internal.base.ColInfo> = Vec.with_capacity<matron.internal.base.ColInfo>(defs.len())
+    for i in 0u64..defs.len() {
+        let d = defs[i]
+        columns.push(matron.internal.base.ColInfo {
+            name: d.name.clone(),
+            sql_type: d.sql_type.clone(),
+            nullable: d.nullable,
+            primary_key: d.primary_key,
+        })
+    }
+    let pk_name: str = T.pk_column()
+    let pk: Option<str> = if pk_name.len() == 0u64 { .None } else { .Some(pk_name) }
+    matron.internal.base.TableMeta {
+        table: T.table_name(),
+        pk,
+        columns,
+    }
+}
+
+/// Encode a registered choice value through the official `sql.ToVal` trait.
+pub fn choice_db<T: sql.ToVal>(move v: T) -> Result<matron.internal.base.DbValue, matron.internal.base.DbFailure> {
+    match (try sql.ToVal.to_val(v)) {
+        .Ok(val) => .Ok(value_of(val)),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+priv fn value_of(v: sql.Val) -> matron.internal.base.DbValue {
+    match v {
+        sql.Val.Null => .Null,
+        sql.Val.Bool(b) => .Bool(b),
+        sql.Val.Int(i) => .Int(i),
+        sql.Val.Real(f) => .Real(f),
+        sql.Val.Text(s) => .Text(s.clone()),
+        sql.Val.Bytes(b) => .Bytes(b.clone()),
+        sql.Val.Ext { binary, bytes, .. } => {
+            let data: Vec<u8> = bytes.clone()
+            if binary {
+                .Bytes(data)
+            } else {
+                match (try std.bytes.to_str(data.view_of())) {
+                    .Ok(s) => .Text(s),
+                    .Err(_) => .Bytes(data),
+                }
+            }
+        },
+    }
+}
+
+pub fn param_of(move v: matron.internal.base.DbValue) -> sql.Val {
+    match move v {
+        .Null => sql.Val.Null,
+        .Bool(b) => sql.Val.Bool(b),
+        .Int(i) => sql.Val.Int(i),
+        .Real(f) => sql.Val.Real(f),
+        .Text(s) => sql.Val.Text(s),
+        .Bytes(b) => sql.Val.Bytes(b),
+    }
+}
+
+priv fn build_query(q: sql.Query) -> Result<(str, Vec<sql.Val>), matron.internal.base.DbFailure> needs { sql.Db } {
+    match (try q.build(sql.Db.dialect())) {
+        .Ok(pair) => .Ok(pair),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+pub fn run_rows(q: sql.Query) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
+    let (s, params) = build_query(q)?
+    match (try sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, s, params.view_of(), 0u64)) {
+        .Ok(.Rows { rows }) => {
+            let out: Vec<matron.internal.base.DbRow> = Vec.with_capacity<matron.internal.base.DbRow>(rows.items.len())
+            for i in 0u64..rows.items.len() {
+                let rec = rows.items[i]
+                let vals: Vec<matron.internal.base.DbValue> = Vec.with_capacity<matron.internal.base.DbValue>(rec.vals.len())
+                for j in 0u64..rec.vals.len() {
+                    vals.push(value_of(rec.vals[j]))
+                }
+                out.push(matron.internal.base.DbRow { vals })
+            }
+            .Ok(out)
+        },
+        .Ok(.Exec { .. }) => .Err(matron.internal.base.DbFailure {}),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+priv fn rows_to_db_rows(move rows: sql.Rows) -> Vec<matron.internal.base.DbRow> {
+    let out: Vec<matron.internal.base.DbRow> = Vec.with_capacity<matron.internal.base.DbRow>(rows.items.len())
+    for i in 0u64..rows.items.len() {
+        let rec = rows.items[i]
+        let vals: Vec<matron.internal.base.DbValue> = Vec.with_capacity<matron.internal.base.DbValue>(rec.vals.len())
+        for j in 0u64..rec.vals.len() {
+            vals.push(value_of(rec.vals[j]))
+        }
+        out.push(matron.internal.base.DbRow { vals })
+    }
+    out
+}
+
+pub fn tx_run_rows(tx: sql.Tx, q: sql.Query) -> Result<Vec<matron.internal.base.DbRow>, sql.Error> needs { sql.Db } {
+    let (s, params) = match (try q.build(sql.Db.dialect())) {
+        .Ok(pair) => pair,
+        .Err(e) => return .Err(e),
+    }
+    match (try sql.Db.run(sql.TxScope.In(tx.id()), sql.BatchKind.Query, s, params.view_of(), 0u64)) {
+        .Ok(.Rows { rows }) => .Ok(rows_to_db_rows(move rows)),
+        .Ok(.Exec { .. }) => .Err(sql.Error.Internal),
+        .Err(e) => .Err(e),
+    }
+}
+
+pub fn tx_run_returning(tx: sql.Tx, q: sql.Query) -> Result<Vec<matron.internal.base.DbRow>, sql.Error> needs { sql.Db } {
+    let (s, params) = match (try q.build(sql.Db.dialect())) {
+        .Ok(pair) => pair,
+        .Err(e) => return .Err(e),
+    }
+    match (try sql.Db.run(sql.TxScope.In(tx.id()), sql.BatchKind.Returning, s, params.view_of(), 0u64)) {
+        .Ok(.Rows { rows }) => .Ok(rows_to_db_rows(move rows)),
+        .Ok(.Exec { .. }) => .Err(sql.Error.Internal),
+        .Err(e) => .Err(e),
+    }
+}
+
+/// Whether `table` exists and has all `cols` (checked without reading rows).
+pub fn table_has_columns(table: str, cols: [str]) -> bool needs { sql.Db } {
+    if cols.len() == 0u64 {
+        return false
+    }
+    let b = sql.begin(4u64, 96u64)
+    b.lit("SELECT ")
+    for i in 0u64..cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.push_ident(cols[i])
+    }
+    b.lit(" FROM ")
+    b.push_ident(table)
+    b.lit(" WHERE 1 = 0")
+    let q = b.finish()
+    let (s, params) = match (try q.build(sql.Db.dialect())) {
+        .Ok(pair) => pair,
+        .Err(_) => return false,
+    }
+    match (try sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, s, params.view_of(), 0u64)) {
+        .Ok(.Rows { .. }) => true,
+        _ => false,
+    }
+}
+
+/// Whether `table` exists, distinguishing a missing table from a database failure.
+pub fn table_exists_checked(table: str) -> Result<bool, matron.internal.base.DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 220u64)
+    if is_postgres() {
+        b.lit("SELECT CASE WHEN to_regclass(quote_ident(")
+        b.push_val(sql.Val.Text(table.clone()))
+        b.lit(")) IS NULL THEN 0 ELSE 1 END")
+    } else {
+        b.lit("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ")
+        b.push_val(sql.Val.Text(table.clone()))
+        b.lit(" COLLATE NOCASE")
+    }
+    let rows = run_rows(b.finish())?
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    match rows[0].vals[0] {
+        .Int(n) => .Ok(n > 0i64),
+        _ => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+/// Whether `table` exists inside the current transaction, distinguishing a missing table from a
+/// database failure.
+priv fn tx_table_exists_checked(tx: sql.Tx, table: str) -> Result<bool, matron.internal.base.DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 220u64)
+    if is_postgres() {
+        b.lit("SELECT CASE WHEN to_regclass(quote_ident(")
+        b.push_val(sql.Val.Text(table.clone()))
+        b.lit(")) IS NULL THEN 0 ELSE 1 END")
+    } else {
+        b.lit("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ")
+        b.push_val(sql.Val.Text(table.clone()))
+        b.lit(" COLLATE NOCASE")
+    }
+    let rows = match tx_run_rows(tx, b.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    match rows[0].vals[0] {
+        .Int(n) => .Ok(n > 0i64),
+        _ => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+/// Whether `table` exists, checked without reading rows.
+pub fn table_exists(table: str) -> bool needs { sql.Db } {
+    let b = sql.begin(4u64, 64u64)
+    b.lit("SELECT 1 FROM ")
+    b.push_ident(table)
+    b.lit(" WHERE 1 = 0")
+    let q = b.finish()
+    let (s, params) = match (try q.build(sql.Db.dialect())) {
+        .Ok(pair) => pair,
+        .Err(_) => return false,
+    }
+    match (try sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, s, params.view_of(), 0u64)) {
+        .Ok(.Rows { .. }) => true,
+        _ => false,
+    }
+}
+
+priv fn map_sql_error_patterns(e: sql.Error) -> matron.internal.base.WriteFailure {
+    match e {
+        sql.Error.UniqueViolation => matron.internal.base.WriteFailure.Unique,
+        sql.Error.ForeignKeyViolation => matron.internal.base.WriteFailure.ForeignKey,
+        sql.Error.Constraint => matron.internal.base.WriteFailure.Constraint,
+        sql.Error.Decode => matron.internal.base.WriteFailure.Constraint,
+        sql.Error.NotFound => matron.internal.base.WriteFailure.NotFound,
+        _ => matron.internal.base.WriteFailure.Database,
+    }
+}
+
+priv fn try_exec(q: sql.Query) -> Result<i64, sql.Error> needs { sql.Db } {
+    let (s, params) = match (try q.build(sql.Db.dialect())) {
+        .Ok(pair) => pair,
+        .Err(e) => return .Err(e),
+    }
+    match (try sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Exec, s, params.view_of(), 0u64)) {
+        .Ok(.Exec { changes }) => .Ok(changes),
+        .Ok(.Rows { .. }) => .Err(sql.Error.Internal),
+        .Err(e) => .Err(e),
+    }
+}
+
+/// Whether the active database is PostgreSQL.
+pub fn is_postgres() -> bool needs { sql.Db } {
+    sql.Db.dialect() is sql.Dialect.Postgres
+}
+
+/// Evaluate a column default expression inside the transaction, used to predict SET DEFAULT.
+pub fn tx_eval_default(
+    tx: sql.Tx,
+    expr: str,
+) -> Result<matron.internal.base.DbValue, matron.internal.base.DbFailure> needs { sql.Db } {
+    if expr.len() == 0u64 {
+        return .Ok(.Null)
+    }
+    let b = sql.begin(4u64, 128u64)
+    b.lit("SELECT ")
+    b.lit(expr)
+    let rows = match tx_run_rows(tx, b.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    .Ok(rows[0].vals[0].clone())
+}
+
+/// Quote a catalog identifier (such as a PostgreSQL collation name that may contain `-`, `.`
+/// or other characters rejected by `validate_ident`) as one SQL identifier with doubled quotes.
+pub fn quoted_ident(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len() + 2u64)
+    out.push_byte('"')
+    let bs: [u8] = name
+    for i in 0u64..bs.len() {
+        if bs[i] == '"' {
+            out.push_byte('"')
+        }
+        out.push_byte(bs[i])
+    }
+    out.push_byte('"')
+    out.into_str_lossy()
+}
+
+/// Lock all listed tables in one sorted statement on PostgreSQL; SQLite write transactions already
+/// hold the single writer lock.
+pub fn tx_lock_tables(tx: sql.Tx, tables: [str]) -> Result<(), matron.internal.base.DbFailure> needs { sql.Db } {
+    if !is_postgres() || tables.len() == 0u64 {
+        return .Ok(())
+    }
+    let b = sql.begin(4u64 + tables.len() * 2u64, 128u64)
+    b.lit("LOCK TABLE ")
+    for i in 0u64..tables.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.push_ident(tables[i])
+    }
+    b.lit(" IN EXCLUSIVE MODE")
+    match (try sql.Tx.exec(tx, b.finish())) {
+        .Ok(_) => .Ok(()),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+/// Run a closure in a read-only transaction.
+pub fn tx_read<T>(body: |mut sql.Tx| -> T from { body }) -> Result<T, matron.internal.base.DbFailure> needs { sql.Db } {
+    match (try sql.tx_with(sql.TxMode.ReadOnly, body)) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+/// Run a closure in a write transaction. Any failure rolls everything back.
+pub fn tx_write<T>(body: |mut sql.Tx| -> T from { body } fails E) -> T needs { sql.Db } fails { sql.Error, E } {
+    sql.tx_write(body)?
+}

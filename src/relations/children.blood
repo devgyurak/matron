@@ -1,0 +1,47 @@
+/// Reads the rows that point at a row.
+namespace matron.internal.relations
+
+/// Related foreign-key child query with the table action policy checked before any row is read.
+priv enum FkRowsOutcome {
+    /// The rows, whether children outside the row scope exist, and the access that read them.
+    Rows(Vec<matron.internal.base.DbRow>, bool, matron.internal.access.Access),
+    Denied,
+    PolicyFailed,
+    DbFailed,
+}
+
+priv fn fk_children(
+    who: matron.Principal,
+    tx: sql.Tx,
+    action: matron.Action,
+    child_table: str,
+    child_cols: [str],
+    parent: matron.internal.access.Access,
+    parent_cols: [str],
+    child_key_cols: [str],
+    parent_key_cols: [str],
+    parent_key_vals: Vec<matron.internal.base.DbValue>,
+    order_cols: [str],
+    limit: u64,
+) -> FkRowsOutcome needs { matron.Policy, sql.Db } {
+    let child: matron.internal.access.Access = match matron.internal.access.authorize(who, action, child_table) {
+        .Allowed(a) => a,
+        .Denied => return .Denied,
+        .Failed => return .PolicyFailed,
+    }
+    match matron.internal.rows.tx_select_fk_children(
+        tx,
+        child,
+        child_cols,
+        parent,
+        parent_cols,
+        child_key_cols,
+        parent_key_cols,
+        parent_key_vals,
+        order_cols,
+        limit,
+    ) {
+        .Ok(pair) => .Rows(pair.0, pair.1, child),
+        .Err(_) => .DbFailed,
+    }
+}

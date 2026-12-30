@@ -1,0 +1,231 @@
+/// Built-in login and logout screens for Identity.Session.
+namespace matron.internal.screens
+
+pub fn gate_login_external(login: str) -> bool {
+    login.starts_with("http://") || login.starts_with("https://")
+}
+
+pub fn gate_login_url() -> str needs { matron.Site, matron.Identity } {
+    let login: str = matron.Site.login_url()
+    if matron.Identity.session_enabled() && login == "/login" {
+        return matron.LOGIN_PATH
+    }
+    login
+}
+
+priv fn session_nav(who: matron.Principal) -> html.Html needs { matron.Site, matron.Identity, std.sys.Clock } {
+    if !matron.Identity.session_enabled() {
+        return html""
+    }
+    let key: str = matron.Site.csrf_key()
+    if !matron.internal.session.csrf_key_valid(key) {
+        return html""
+    }
+    let token: str = matron.internal.session.csrf_token_for(key, who, matron.internal.base.now_wall_u64())
+    let label: str = who.label.clone()
+    html"<form method=\"post\" action=\"${matron.LOGOUT_PATH}\" class=\"matron-logout\"><input type=\"hidden\" name=\"csrf_token\" value=\"$token\"><span>$label</span><button type=\"submit\">Sign out</button></form>"
+}
+
+priv fn login_page_body(error: str, csrf_token: str) -> html.Html {
+    let error_html: html.Html = if error.len() > 0u64 {
+        html"<p class=\"matron-form-error\">$error</p>"
+    } else {
+        html""
+    }
+    html"""
+<form class="matron-form matron-panel" method="post" action="${matron.LOGIN_PATH}">
+<h1>Sign in</h1>
+$error_html
+<input type="hidden" name="csrf_token" value="$csrf_token">
+<div class="matron-field"><label><span class="matron-label">Username</span><span class="matron-control"><input type="text" name="username" autocomplete="username" autofocus required></span></label></div>
+<div class="matron-field"><label><span class="matron-label">Password</span><span class="matron-control"><input type="password" name="password" autocomplete="current-password" required></span></label></div>
+<div class="matron-submit"><button class="matron-primary" type="submit">Sign in</button></div>
+</form>
+"""
+}
+
+priv fn login_response_with_nonce(status: u16, error: str, nonce: str) -> http.Response needs { matron.Site, std.sys.Clock } {
+    let theme: matron.Theme = matron.Site.theme()
+    let key: str = matron.Site.csrf_key()
+    let csrf: str = matron.internal.session.csrf_token_for_subject(key, matron.internal.session.login_subject(nonce), matron.internal.base.now_wall_u64())
+    let html_page = page_alone(theme, "Sign in", login_page_body(error, csrf))
+    let res = matron.internal.web.html_response(status, html_page)
+    match matron.internal.web.cookie_header(matron.internal.session.LOGIN_CSRF_COOKIE_NAME, nonce, Option.Some(matron.internal.session.LOGIN_CSRF_TTL_SECS), matron.Site.session_cookie_secure()) {
+        .Some(cookie) => matron.internal.web.with_cookie(res, cookie),
+        .None => gate_error_page(500u16, "Sign in unavailable", "The login cookie could not be set."),
+    }
+}
+
+pub fn screen_login_get(
+    req: http.Request,
+) -> http.Response needs { matron.Site, matron.Identity, std.sys.Random, std.sys.Clock } {
+    if !matron.Identity.session_enabled() {
+        return gate_error_page(404u16, "Not found", "No route.")
+    }
+    try {
+        let _ = matron.Identity.identify(req)?
+    } catch {
+        matron.AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Identity could not decide."),
+    }
+    if !matron.internal.session.csrf_key_valid(matron.Site.csrf_key()) {
+        return gate_error_page(503u16, "Sign in unavailable", "CSRF protection is not configured.")
+    }
+    let existing: Option<str> = match matron.internal.web.cookie(req, matron.internal.session.LOGIN_CSRF_COOKIE_NAME) {
+        .Some(n) => if matron.internal.session.login_nonce_valid(n) { .Some(n) } else { .None },
+        .None => .None,
+    }
+    let nonce: str = match existing {
+        .Some(n) => n,
+        .None => match matron.internal.base.random_hex(32u64) {
+            .Some(n) => n,
+            .None => return gate_error_page(503u16, "Sign in unavailable", "A login nonce could not be created."),
+        },
+    }
+    login_response_with_nonce(200u16, "", nonce)
+}
+
+priv fn login_invalid_response(nonce: str) -> http.Response needs { matron.Site, std.sys.Clock } {
+    login_response_with_nonce(401u16, "Invalid username or password.", nonce)
+}
+
+pub fn screen_login_post(
+    req: http.Request,
+) -> http.Response needs { matron.Site, matron.Identity, matron.Policy, std.sys.Random, std.sys.Clock } {
+    if !matron.Identity.session_enabled() {
+        return gate_error_page(404u16, "Not found", "No route.")
+    }
+    try {
+        let _ = matron.Identity.identify(req)?
+    } catch {
+        matron.AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Identity could not decide."),
+    }
+    let key: str = matron.Site.csrf_key()
+    if !matron.internal.session.csrf_key_valid(key) {
+        return gate_error_page(503u16, "Sign in unavailable", "CSRF protection is not configured.")
+    }
+    let raw_result = matron.internal.web.read_form_raw(req, matron.Site.max_form_bytes())
+    let raw: str = match raw_result {
+        .Ok(t) => t,
+        .Err(.TooLarge) => return gate_error_page(413u16, "Payload too large", "The form body is too large."),
+        .Err(.BadType) => return gate_error_page(415u16, "Unsupported media type", "The form body must be urlencoded."),
+        .Err(.Malformed) => return gate_error_page(400u16, "Bad request", "The form body is malformed."),
+    }
+    let nonce: str = match matron.internal.web.cookie(req, matron.internal.session.LOGIN_CSRF_COOKIE_NAME) {
+        .Some(n) => n,
+        .None => return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid."),
+    }
+    let token: str = match matron.internal.web.raw_form_field(raw, matron.internal.base.CSRF_FIELD) {
+        .Some(t) => t,
+        .None => return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid."),
+    }
+    if !matron.internal.session.csrf_verify_for_subject(key, matron.internal.session.login_subject(nonce), token, matron.internal.base.now_wall_u64()) {
+        return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid.")
+    }
+    let pairs: Vec<(str, str)> = match matron.internal.web.decode_form(raw) {
+        .Ok(p) => p,
+        .Err(_) => return gate_error_page(400u16, "Bad request", "The form body is malformed."),
+    }
+    let allowed: Vec<str> = ["csrf_token", "username", "password"]
+    if !matron.internal.records.form_keys_valid(pairs, allowed) {
+        return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
+    }
+    let username: str = matron.internal.web.form_field(pairs, "username") ?? ""
+    let password: str = matron.internal.web.form_field(pairs, "password") ?? ""
+    let authenticated = try {
+        matron.Identity.authenticate(username, password)?
+    } catch {
+        matron.AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign in could not decide."),
+    }
+    let grant: matron.LoginGrant = match authenticated {
+        .Some(g) => g,
+        .None => return login_invalid_response(nonce),
+    }
+    let allowed: bool = try {
+        matron.internal.access.login_allowed(grant.principal)?
+    } catch {
+        matron.AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign in could not decide."),
+    }
+    if !allowed {
+        return gate_error_page(403u16, "Forbidden", "You may not sign in.")
+    }
+    let opened = try {
+        matron.Identity.open_session(grant)?
+    } catch {
+        matron.AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign in could not decide."),
+    }
+    let ticket: matron.SessionTicket = match opened {
+        .Some(t) => t,
+        .None => return login_invalid_response(nonce),
+    }
+    let secure: bool = matron.Site.session_cookie_secure()
+    let res = matron.internal.web.see_other("/")
+    match matron.internal.web.cookie_header(matron.internal.session.SESSION_COOKIE_NAME, ticket.token, Option.Some(matron.SESSION_TTL_SECS), secure) {
+        .Some(session_cookie) => {
+            let res = matron.internal.web.with_cookie(res, session_cookie)
+            match matron.internal.web.cookie_header(matron.internal.session.LOGIN_CSRF_COOKIE_NAME, "", Option.Some(0u64), secure) {
+                .Some(clear_cookie) => matron.internal.web.with_cookie(res, clear_cookie),
+                .None => res,
+            }
+        },
+        .None => gate_error_page(500u16, "Sign in unavailable", "The session cookie could not be set."),
+    }
+}
+
+pub fn screen_logout_post(
+    who: matron.Principal,
+    req: http.Request,
+) -> http.Response needs { matron.Site, matron.Identity, matron.Policy, std.sys.Clock } {
+    if !matron.Identity.session_enabled() {
+        return gate_error_page(404u16, "Not found", "No route.")
+    }
+    let allowed: bool = try {
+        matron.internal.access.login_allowed(who)?
+    } catch {
+        matron.AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign out could not decide."),
+    }
+    if !allowed {
+        return gate_error_page(403u16, "Forbidden", "You may not sign out.")
+    }
+    let key: str = matron.Site.csrf_key()
+    if !matron.internal.session.csrf_key_valid(key) {
+        return gate_error_page(503u16, "Forbidden", "CSRF protection is not configured.")
+    }
+    let raw_result = matron.internal.web.read_form_raw(req, matron.Site.max_form_bytes())
+    let raw: str = match raw_result {
+        .Ok(t) => t,
+        .Err(.TooLarge) => return gate_error_page(413u16, "Payload too large", "The form body is too large."),
+        .Err(.BadType) => return gate_error_page(415u16, "Unsupported media type", "The form body must be urlencoded."),
+        .Err(.Malformed) => return gate_error_page(400u16, "Bad request", "The form body is malformed."),
+    }
+    let token: str = match matron.internal.web.raw_form_field(raw, matron.internal.base.CSRF_FIELD) {
+        .Some(t) => t,
+        .None => return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid."),
+    }
+    if !matron.internal.session.csrf_verify_for(key, who, token, matron.internal.base.now_wall_u64()) {
+        return gate_error_page(403u16, "Forbidden", "The CSRF token is missing or invalid.")
+    }
+    let pairs: Vec<(str, str)> = match matron.internal.web.decode_form(raw) {
+        .Ok(p) => p,
+        .Err(_) => return gate_error_page(400u16, "Bad request", "The form body is malformed."),
+    }
+    let allowed: Vec<str> = [matron.internal.base.CSRF_FIELD.clone()]
+    if !matron.internal.records.form_keys_valid(pairs, allowed) {
+        return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
+    }
+    let session_token: str = matron.internal.web.cookie(req, matron.internal.session.SESSION_COOKIE_NAME) ?? ""
+    try {
+        matron.Identity.logout(session_token)?
+    } catch {
+        matron.AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign out could not decide."),
+    }
+    let destination: str = gate_login_url()
+    let res: http.Response = if gate_login_external(destination) {
+        gate_external_login_page(200u16, destination)
+    } else {
+        matron.internal.web.see_other(destination)
+    }
+    match matron.internal.web.cookie_header(matron.internal.session.SESSION_COOKIE_NAME, "", Option.Some(0u64), matron.Site.session_cookie_secure()) {
+        .Some(cookie) => matron.internal.web.with_cookie(res, cookie),
+        .None => res,
+    }
+}

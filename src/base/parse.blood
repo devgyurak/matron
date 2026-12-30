@@ -1,0 +1,371 @@
+/// Parses submitted text into database values.
+namespace matron.internal.base
+
+@derive(Copy, Eq)
+pub struct FieldInvalid {}
+
+@derive(Copy, Eq)
+pub enum InputType {
+    Bool,
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+    F32,
+    F64,
+    Str,
+    OptBool,
+    OptI8,
+    OptI16,
+    OptI32,
+    OptI64,
+    OptU8,
+    OptU16,
+    OptU32,
+    OptU64,
+    OptF32,
+    OptF64,
+    OptStr,
+}
+
+pub fn parse_bool_text(raw: str) -> Option<bool> {
+    if raw == "1" || raw == "true" || raw == "TRUE" || raw == "on" {
+        .Some(true)
+    } else if raw == "0" || raw == "false" || raw == "FALSE" {
+        .Some(false)
+    } else {
+        .None
+    }
+}
+
+pub fn parse_i8_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<i8>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v.to_i64())),
+        .None => .None,
+    }
+}
+
+pub fn parse_i16_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<i16>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v.to_i64())),
+        .None => .None,
+    }
+}
+
+pub fn parse_i32_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<i32>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v.to_i64())),
+        .None => .None,
+    }
+}
+
+pub fn parse_i64_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<i64>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v)),
+        .None => .None,
+    }
+}
+
+pub fn parse_u8_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<u8>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v.to_i64())),
+        .None => .None,
+    }
+}
+
+pub fn parse_u16_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<u16>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v.to_i64())),
+        .None => .None,
+    }
+}
+
+pub fn parse_u32_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<u32>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v.to_i64())),
+        .None => .None,
+    }
+}
+
+pub fn parse_u64_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<u64>(DbValue.Text(raw.clone())) {
+        .Some(v) => .Some(DbValue.Int(v.to_i64())),
+        .None => .None,
+    }
+}
+
+pub fn decimal_significant_digits(raw: str) -> u64 {
+    let a: str = match decimal_normalize(raw) {
+        .Some(text) => text,
+        .None => return 0u64,
+    }
+    let normalized_bytes: [u8] = a
+    let first_nz: i64 = -1i64
+    let last_nz: i64 = -1i64
+    for i in 0u64..normalized_bytes.len() {
+        let c: u8 = normalized_bytes[i]
+        if c >= '1' && c <= '9' {
+            if first_nz < 0i64 {
+                first_nz = i.to_i64()
+            }
+            last_nz = i.to_i64()
+        }
+    }
+    if first_nz < 0i64 {
+        return 0u64
+    }
+    let count: u64 = 0u64
+    for i in first_nz.to_u64()..last_nz.to_u64() + 1u64 {
+        let c: u8 = normalized_bytes[i]
+        if c >= '0' && c <= '9' {
+            count += 1u64
+        }
+    }
+    count
+}
+
+pub fn f32_text(v: f32) -> str {
+    "${v}"
+}
+
+priv fn parse_f32_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<f32>(DbValue.Text(raw.clone())) {
+        .Some(v) => {
+            let a: str = match decimal_normalize(raw) {
+                .Some(text) => text,
+                .None => return .None,
+            }
+            let canonical: str = f32_text(v)
+            let b: str = match decimal_normalize(canonical) {
+                .Some(text) => text,
+                .None => return .None,
+            }
+            if a != b {
+                return .None
+            }
+            match FromDb.from_db<f64>(DbValue.Text(canonical)) {
+                .Some(stored) => .Some(DbValue.Real(stored)),
+                .None => .None,
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn decimal_normalize(raw: str) -> Option<str> {
+    if raw.len() == 0u64 {
+        return .None
+    }
+    let bs: [u8] = raw
+    let i: u64 = 0u64
+    let negative: bool = if bs[0] == '-' {
+        i = 1u64
+        true
+    } else if bs[0] == '+' {
+        i = 1u64
+        false
+    } else {
+        false
+    }
+    let digits: str = ""
+    let int_digits: u64 = 0u64
+    let seen_dot: bool = false
+    while i < bs.len() {
+        let b: u8 = bs[i]
+        if b >= '0' && b <= '9' {
+            digits.push(raw[i..i + 1u64].clone())
+            if !seen_dot {
+                int_digits += 1u64
+            }
+            i += 1u64
+        } else if b == '.' && !seen_dot {
+            seen_dot = true
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    if digits.len() == 0u64 {
+        return .None
+    }
+    let exponent: i64 = 0i64
+    if i < bs.len() && (bs[i] == 'e' || bs[i] == 'E') {
+        i += 1u64
+        let exp_neg: bool = false
+        if i < bs.len() && (bs[i] == '+' || bs[i] == '-') {
+            exp_neg = bs[i] == '-'
+            i += 1u64
+        }
+        let exp_start: u64 = i
+        while i < bs.len() {
+            let b: u8 = bs[i]
+            if b < '0' || b > '9' {
+                return .None
+            }
+            i += 1u64
+        }
+        if i == exp_start || i - exp_start > 4u64 {
+            return .None
+        }
+        let exp_val: i64 = try {
+            std.num.parse_i64(raw[exp_start..i].clone())?
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } => return .None,
+        }
+        exponent = if exp_neg { -exp_val } else { exp_val }
+    }
+    if i != bs.len() {
+        return .None
+    }
+    let point: i64 = int_digits.to_i64() + exponent
+    let digits_bytes: [u8] = digits
+    // Find the first non-zero digit.
+    let mut_first: u64 = 0u64
+    while mut_first < digits_bytes.len() && digits_bytes[mut_first] == '0' {
+        mut_first += 1u64
+    }
+    if mut_first == digits_bytes.len() {
+        return .Some("0.")
+    }
+    let significant: str = digits[mut_first..digits.len()].clone()
+    let shifted_point: i64 = point - mut_first.to_i64()
+    let trimmed_end: str = significant
+    let sb: [u8] = trimmed_end
+    let mut_end: u64 = sb.len()
+    while mut_end > 0u64 && sb[mut_end - 1u64] == '0' {
+        mut_end -= 1u64
+    }
+    let nonzero: str = trimmed_end[0..mut_end].clone()
+    let sign: str = if negative { "-" } else { "" }
+    if shifted_point <= 0i64 {
+        let zeros: str = ""
+        let z: u64 = (-shifted_point).to_u64()
+        for _ in 0u64..z {
+            zeros.push("0")
+        }
+        .Some("${sign}0.${zeros}${nonzero}")
+    } else if shifted_point >= nonzero.len().to_i64() {
+        let tail: u64 = shifted_point.to_u64() - nonzero.len()
+        let zeros: str = ""
+        for _ in 0u64..tail {
+            zeros.push("0")
+        }
+        .Some("${sign}${nonzero}${zeros}.")
+    } else {
+        let cut: u64 = shifted_point.to_u64()
+        .Some("${sign}${nonzero[0..cut].clone()}.${nonzero[cut..nonzero.len()].clone()}")
+    }
+}
+
+priv fn parse_f64_db(raw: str) -> Option<DbValue> {
+    match FromDb.from_db<f64>(DbValue.Text(raw.clone())) {
+        .Some(v) => {
+            let a: str = match decimal_normalize(raw) {
+                .Some(text) => text,
+                .None => return .None,
+            }
+            let canonical: str = match db_value_text(DbValue.Real(v)) {
+                .Some(text) => text,
+                .None => return .None,
+            }
+            let b: str = match decimal_normalize(canonical) {
+                .Some(text) => text,
+                .None => return .None,
+            }
+            if a != b {
+                return .None
+            }
+            .Some(DbValue.Real(v))
+        },
+        .None => .None,
+    }
+}
+
+pub fn normalize_newlines(raw: str) -> str {
+    if !raw.contains("\r") {
+        return raw.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let bs: [u8] = raw
+    let i: u64 = 0u64
+    while i < bs.len() {
+        if bs[i] == '\r' {
+            out.push_byte('\n')
+            if i + 1u64 < bs.len() && bs[i + 1u64] == '\n' {
+                i += 2u64
+            } else {
+                i += 1u64
+            }
+        } else {
+            out.push_byte(bs[i])
+            i += 1u64
+        }
+    }
+    out.into_str_lossy()
+}
+
+priv fn parse_str_db(raw: str) -> Option<DbValue> {
+    .Some(DbValue.Text(normalize_newlines(raw)))
+}
+
+pub fn parse_typed(kind: InputType, present: bool, raw: str) -> Result<DbValue, FieldInvalid> {
+    match kind {
+        .Bool => if !present {
+            .Ok(DbValue.Bool(false))
+        } else {
+            match parse_bool_text(raw) {
+                .Some(b) => .Ok(DbValue.Bool(b)),
+                .None => .Err(FieldInvalid {}),
+            }
+        },
+        .I8 => if !present { .Err(FieldInvalid {}) } else { match parse_i8_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .I16 => if !present { .Err(FieldInvalid {}) } else { match parse_i16_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .I32 => if !present { .Err(FieldInvalid {}) } else { match parse_i32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .I64 => if !present { .Err(FieldInvalid {}) } else { match parse_i64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .U8 => if !present { .Err(FieldInvalid {}) } else { match parse_u8_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .U16 => if !present { .Err(FieldInvalid {}) } else { match parse_u16_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .U32 => if !present { .Err(FieldInvalid {}) } else { match parse_u32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .U64 => if !present { .Err(FieldInvalid {}) } else { match parse_u64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .F32 => if !present { .Err(FieldInvalid {}) } else { match parse_f32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .F64 => if !present { .Err(FieldInvalid {}) } else { match parse_f64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .Str => if !present { .Err(FieldInvalid {}) } else { match parse_str_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptBool => if !present { .Ok(DbValue.Null) } else if raw.len() == 0u64 {
+            .Ok(DbValue.Null)
+        } else {
+            match parse_bool_text(raw) {
+                .Some(b) => .Ok(DbValue.Bool(b)),
+                .None => .Err(FieldInvalid {}),
+            }
+        },
+        .OptI8 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i8_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptI16 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i16_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptI32 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptI64 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_i64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptU8 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u8_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptU16 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u16_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptU32 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptU64 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_u64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptF32 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_f32_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptF64 => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_f64_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+        .OptStr => if !present { .Err(FieldInvalid {}) } else if raw.len() == 0u64 { .Ok(DbValue.Null) } else { match parse_str_db(raw) { .Some(v) => .Ok(v), .None => .Err(FieldInvalid {})  } },
+    }
+}
+
+pub fn input_is_optional(kind: InputType) -> bool {
+    match kind {
+        .OptBool | .OptI8 | .OptI16 | .OptI32 | .OptI64 | .OptU8 | .OptU16 | .OptU32 | .OptU64
+        | .OptF32 | .OptF64 | .OptStr => true,
+        _ => false,
+    }
+}
+
+pub fn input_is_required_number(kind: InputType) -> bool {
+    match kind {
+        .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 | .F32 | .F64 => true,
+        _ => false,
+    }
+}

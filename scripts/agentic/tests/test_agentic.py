@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -13,6 +14,7 @@ os.environ.pop("MATRON_REVIEW", None)  # A reviewer may run the gate; its marker
 os.environ["MATRON_SELFTEST"] = "1"  # Also when this file runs without checks.py: no self-tests inside self-tests.
 import checks  # noqa: E402
 import guard  # noqa: E402
+import layers  # noqa: E402
 from common import ROOT, clean_env, files, git, glob_match, run  # noqa: E402
 
 HAS_BLOOD = run([ROOT / "scripts/blood", "--toolchain-dir"])[0] == 0
@@ -53,7 +55,7 @@ class Guard(unittest.TestCase):
         cases = [("Edit", {"file_path": str(ROOT / generated)}), ("write", {"path": generated}),
                  ("apply_patch", {"command": f"*** Begin Patch\n*** Update File: {generated}\n@@\n*** End Patch"}),
                  ("patch", {"patchText": f"*** Begin Patch\n*** Add File: a.md\n+x\n*** Delete File: {generated}\n*** End Patch"}),
-                 ("Edit", {"file_path": "package.lock"}), ("Write", {"file_path": ".env"}), ("Read", {"file_path": "/x/.env"}), ("read", {"path": ".env"}),
+                 ("Edit", {"file_path": ".claude/skills/blood/SKILL.md"}), ("Edit", {"file_path": "package.lock"}), ("Write", {"file_path": ".env"}), ("Read", {"file_path": "/x/.env"}), ("read", {"path": ".env"}),
                  ("Grep", {"pattern": ".", "path": ".env"}), ("Grep", {"pattern": ".", "glob": "*.pem"})]
         for name, data in cases:
             with self.subTest(name=name, data=data):
@@ -114,18 +116,75 @@ class SourceRules(unittest.TestCase):
         self.assertIn("mark the parts", self.problems("src/a_tests.blood", GOOD_TEST.replace("// Given", "")))
         self.assertIn("tests live in", self.problems("src/a.blood", GOOD_TEST))
 
+    def layers(self, **sources):
+        """What the layer check says about src/: `api_x="..."` is src/api/x.blood."""
+        with tempfile.TemporaryDirectory(prefix="matron-layers-") as root:
+            names = [f"src/{key.replace('_', '/', 1)}.blood" for key in sources]
+            for name, text in zip(names, sources.values()):
+                Path(root, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(root, name).write_text(text, encoding="utf-8")
+            return "\n".join(layers.check(root, names))
+
+    def test_references_go_to_a_lower_layer(self):
+        records, screens = "namespace matron.internal.records\n", "namespace matron.internal.screens\n"
+        for up in ["let x = matron.internal.screens.page()", 'html"${matron.internal.screens.page()}"', "fn f(x: matron.internal.screens.Page) {}",
+                   "matron.internal.unknown.f()", "matron.internal\n    .screens.page()", "matron.open_session(who)", "matron\n    .open_session(who)", "provide { matron.Identity.Session } {}", "for i in 0u64..matron.LOGIN_LIMIT {}"]:
+            found = self.layers(records_a=records + up, app_a="namespace matron\npub fn open_session() {}\npub layer Identity.Session: X {}\npub const LOGIN_LIMIT: u64 = 1u64\n")
+            self.assertRegex(found, r"src/records/a.blood:2: .* is in a higher layer", up)
+        for fine in ["matron.internal.relations.f()", "matron.internal.records.f()", "matron.Principal { }", "// matron.internal.screens.f()",
+                     'let s = "matron.internal.screens.f()"', "let open_session = 1u64"]:
+            self.assertEqual("", self.layers(records_a=records + fine, app_a="namespace matron\npub fn open_session() {}\n"), fine)
+        self.assertEqual("", self.layers(screens_a=screens + "matron.internal.records.f()"))
+
+    def test_the_two_layers_of_the_public_namespace(self):
+        app = "namespace matron\npub fn open_session() {}\npub const LOGIN_LIMIT: u64 = 1u64\n"
+        for up in ["open_session(who)", "matron.open_session(who)", "for i in 0u64..LOGIN_LIMIT {}", 'let s = "$LOGIN_LIMIT"']:
+            self.assertIn("src/api/a.blood:2: ", self.layers(api_a="namespace matron\n" + up, app_a=app), up)
+        self.assertEqual("", self.layers(api_a="namespace matron\npub fn page() {}\n", app_a=app + "page()"))
+        for folder, namespace in (("base", "base"), ("official", "db")):
+            found = self.layers(api_a="namespace matron\npub const PAGE_SIZE: u64 = 1u64\n", **{f"{folder}_a": f"namespace matron.internal.{namespace}\nlet x = matron.PAGE_SIZE"})
+            self.assertIn(f"src/{folder}/a.blood:2: matron.PAGE_SIZE is in a higher layer", found)
+
+    def test_rows_need_an_access(self):
+        above = "matron.internal.access.f()"
+        self.assertEqual("", self.layers(official_rows="namespace matron.internal.rows\n" + above))
+        self.assertIn("higher layer", self.layers(official_sql="namespace matron.internal.db\n" + above))
+        self.assertIn("higher layer", self.layers(access_a="namespace matron.internal.access\nmatron.internal.rows.f()"))
+
+    def test_every_source_file_has_a_layer(self):
+        for sources in ({"list": "namespace matron\n"}, {"base_a": "namespace matron\n"}, {"records_a": "namespace matron.internal.screens\n"}, {"screens_a": "\n"}):
+            self.assertIn("no layer has", self.layers(**sources), sources)
+
+    def test_only_screens_write_html(self):
+        literal = 'let h = html"<p></p>"'
+        self.assertIn("writes HTML", self.layers(records_a="namespace matron.internal.records\n" + literal))
+        self.assertEqual("", self.layers(records_a="namespace matron.internal.records\n// " + literal))
+        self.assertEqual("", self.layers(screens_a="namespace matron.internal.screens\n" + literal, api_a="namespace matron\n" + literal))
+
+    def test_only_access_asks_policy_about_tables(self):
+        for call in ["matron.Policy.allows(who, action, table)?", "matron.Policy\n    .allows(who, action, table)?", "matron.Policy.scope_for(who, action, table)?", "matron.Policy.allows_action(who, name, table)?"]:
+            self.assertIn("ask Policy", self.layers(screens_a="namespace matron.internal.screens\n" + call), call)
+            self.assertEqual("", self.layers(access_a="namespace matron.internal.access\n" + call), call)
+        self.assertEqual("", self.layers(screens_a="namespace matron.internal.screens\nmatron.Policy.allows_page(who, page)?"))
+
     def test_globs(self):
         self.assertTrue(glob_match("**/*.blood", "a.blood") and glob_match("**/*.blood", "src/x/a.blood") and glob_match("src/**", "src/a/b"))
         self.assertFalse(glob_match(".codex/*", ".codex/agents/a") or glob_match("**/*.md", "a.mdx"))
 
 
 class Project(unittest.TestCase):
-    """A copy of the repository's files with its own git history."""
+    """A copy of the repository's files with its own git history.
+
+    It leaves out the tests of the package and all refusals but one. The Stop hook would run them once more in every
+    copy, which says nothing about the hook and takes longer than the time limit on a small computer."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="matron-test-")).resolve()
         self.addCleanup(shutil.rmtree, self.root)
+        refusals = sorted(n for n in files() if n.startswith("refusals/"))
         for name in files():
+            if name.startswith("src/tests/") or name in refusals[1:]:
+                continue
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, self.root / name, follow_symlinks=False)
         git("init", "-q", cwd=self.root)
@@ -242,6 +301,48 @@ class Hook(Project):
         self.assertIn("blood-scout.toml", problems)
         self.assertIn("extra.md", problems)
 
+    def test_skill_copies_are_compared(self):
+        self.write(".claude/skills/blood/SKILL.md", "changed")
+        self.write(".claude/skills/extra/SKILL.md", "no source")
+        self.write(".agents/skills/blood/references/new.md", "no copy")
+        problems = "\n".join(checks.static(self.root))
+        for name in ("blood/SKILL.md", "extra/SKILL.md", "blood/references/new.md"):
+            self.assertIn(f".claude/skills/{name}", problems)
+
+    def test_the_generator_replaces_links_and_keeps_the_sources(self):
+        source = self.root / ".agents/skills/blood/SKILL.md"
+        before = source.read_text(encoding="utf-8")
+        for name in (".claude/skills", ".claude/skills/blood", ".claude/skills/blood/SKILL.md"):
+            with self.subTest(name):
+                link = self.root / name
+                shutil.rmtree(link) if link.is_dir() else link.unlink()
+                link.symlink_to(self.root / name.replace(".claude", ".agents"))
+                self.assertIn(f"{name} is a symbolic link", "\n".join(checks.static(self.root)))
+                code, out = run([sys.executable, "scripts/agentic/gen_agents.py"], cwd=self.root)
+                self.assertEqual(code, 0, out)
+                self.assertFalse(link.is_symlink())
+                self.assertEqual(source.read_text(encoding="utf-8"), before)
+                self.assertEqual(checks.static(self.root), [])
+
+    def test_a_link_that_git_wrote_as_a_plain_file_is_found(self):
+        (self.root / "docs/link").symlink_to("spec.md")
+        git("add", "docs/link", cwd=self.root)
+        (self.root / "docs/link").unlink()
+        self.write("docs/link", "spec.md")
+        self.assertIn("docs/link is a symbolic link", "\n".join(checks.static(self.root)))
+
+    def test_the_generator_fails_while_a_copy_has_no_source(self):
+        (self.root / ".agents/skills/blood").rename(self.root / ".agents/skills/facts")
+        code, out = run([sys.executable, "scripts/agentic/gen_agents.py"], cwd=self.root)
+        self.assertEqual((code, ".claude/skills/blood/SKILL.md: has no source" in out), (1, True), out)
+
+    def test_korean_belongs_in_translations_only(self):
+        self.write("docs/new.md", "\ud55c\uad6d\uc5b4")
+        self.write("docs/new.ko.md", "\ud55c\uad6d\uc5b4")
+        problems = "\n".join(checks.static(self.root))
+        self.assertIn("docs/new.md:1: write this in English", problems)
+        self.assertNotIn("docs/new.ko.md", problems)
+
 
 class Review(Project):
     def test_snapshot_holds_new_files_and_leaves_the_repository_alone(self):
@@ -271,6 +372,17 @@ class Review(Project):
 
 @unittest.skipUnless(HAS_BLOOD, "the pinned Blood compiler is not installed")
 class Compiler(Project):
+    def setUp(self):
+        super().setUp()
+        # These fixtures are a standalone package, not the repository's package with its dependencies.
+        (self.root / "package.lock").unlink(missing_ok=True)
+        for folder in ("src", "refusals"):
+            shutil.rmtree(self.root / folder, ignore_errors=True)
+        (self.root / "package.blood").write_text('Package {\n    name: "matron"\n    caps: []\n}\n', encoding="utf-8")
+        version = re.search(r'toolchain:\s*"([^"]+)"', (ROOT / "workspace.blood").read_text(encoding="utf-8")).group(1)
+        (self.root / "workspace.blood").write_text(
+            f'Workspace {{\n    members: ["."]\n    toolchain: "{version}"\n}}\n', encoding="utf-8")
+
     SERVICE = """namespace matron
 pub service Identity { fn who() -> str }
 pub fn enter() -> str needs { Identity } { Identity.who() }

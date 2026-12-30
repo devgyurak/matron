@@ -1,0 +1,15 @@
+/// A misspelt column in model registration: unknown_field.
+/// expect: emial
+namespace matron.refusals
+
+@derive(sql.Table)
+@sql.Table(name: "refusal_users")
+priv struct RefusalUser {
+    priv id: i64,
+    priv email: str,
+}
+
+priv fn bad() -> matron.Column {
+    let u = RefusalUser.c()
+    matron.col(u.emial)
+}

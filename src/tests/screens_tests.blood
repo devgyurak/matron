@@ -1,0 +1,696 @@
+/// Screen tests through the public API on SQLite in memory.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "screen_products")
+priv struct ScreenProduct {
+    priv id: i64,
+    priv name: str,
+    priv note: Option<str>,
+    priv price: f64,
+}
+
+priv layer ScreensSite: Site {
+    fn models() -> Vec<Model> {
+        let p = ScreenProduct.c()
+        [
+            matron.model<ScreenProduct>(.{
+                list: [
+                    matron.col(p.id),
+                    matron.cell(p.name, { name => html"<b>$name</b>" }).label("Name"),
+                    matron.col(p.note),
+                    matron.col(p.price),
+                ],
+                search: [matron.col(p.name), matron.col(p.note)],
+                page_size: 2u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+
+@derive(Copy)
+priv struct ScreenNoPk {}
+
+priv layer ScreensBigSite: Site {
+    fn models() -> Vec<Model> {
+        let p = ScreenProduct.c()
+        [
+            matron.model<ScreenProduct>(.{
+                list: [matron.col(p.id), matron.col(p.name)],
+                search: [matron.col(p.name)],
+                page_size: 5000u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+impl sql.Table for ScreenNoPk {
+    fn table_name() -> str { "screen_no_pk" }
+    fn pk_column() -> str { "" }
+    fn table() -> sql.Query { sql.frag("screen_no_pk") }
+    fn cols() -> sql.Query { sql.frag("label, code") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("label, code") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "label", sql_type: "TEXT", nullable: true, primary_key: false, unique: false, default_expr: .None },
+            sql.ColumnDef { name: "code", sql_type: "TEXT", nullable: true, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
+priv layer ScreenNoPkSite: Site {
+    fn models() -> Vec<Model> {
+        let label = sql.internal.derive_col<str>("screen_no_pk", "label")
+        let code = sql.internal.derive_col<str>("screen_no_pk", "code")
+        [
+            matron.model<ScreenNoPk>(.{
+                list: [matron.col(label), matron.col(code)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer ScreenIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u-1", label: "User One" })
+    }
+}
+
+priv layer ScreenNoIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .None
+    }
+}
+
+priv layer ScreenFailIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> fails { AuthError } {
+        fail AuthError { message: "identity down" }
+    }
+}
+
+priv layer ScreenDenyPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        false
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer ScreenFailPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool fails { AuthError } {
+        fail AuthError { message: "policy down" }
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "screen_codes")
+priv struct ScreenCode {
+    @sql.Table(pk: true)
+    priv code: str,
+    priv label: str,
+}
+
+priv layer ScreenCodeSite: Site {
+    fn models() -> Vec<Model> {
+        let c = ScreenCode.c()
+        [
+            matron.model<ScreenCode>(.{
+                list: [matron.col(c.code), matron.col(c.label)],
+                search: [matron.col(c.code), matron.col(c.label)],
+                page_size: 20u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "screen_secrets")
+priv struct ScreenSecret {
+    priv id: i64,
+    priv name: str,
+    priv secret: str,
+}
+
+priv layer ScreenSecretSite: Site {
+    fn models() -> Vec<Model> {
+        let s = ScreenSecret.c()
+        [
+            matron.model<ScreenSecret>(.{
+                list: [matron.col(s.id), matron.col(s.name)],
+                search: [matron.col(s.name)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer ScreenNameOnlySite: Site {
+    fn models() -> Vec<Model> {
+        let s = ScreenSecret.c()
+        [
+            matron.model<ScreenSecret>(.{
+                list: [matron.col(s.name)],
+                search: [matron.col(s.name)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer ScreenCustomPkSite: Site {
+    fn models() -> Vec<Model> {
+        let p = ScreenProduct.c()
+        [
+            matron.model<ScreenProduct>(.{
+                list: [matron.cell(p.id, { id => html"<a href=\"/x\">$id</a>" }), matron.col(p.name)],
+                search: [matron.col(p.name)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv fn screen_get(path: str) -> http.TestRes needs { App } {
+    http.call_req(http.TestReq.get(path))
+}
+
+priv fn screen_body(res: http.TestRes) -> str {
+    res.body_text() ?? ""
+}
+
+priv fn screen_seed_many(n: u64) needs { sql.Db } fails { sql.Error } {
+    for i in 1u64..=n {
+        let name: str = "Item "
+        std.text.push_u64(mut name, i)
+        let _ = sql.exec(
+            "INSERT INTO screen_products (id, name, note, price) VALUES (?, ?, NULL, ?)",
+            [sql.int(i.to_i64()), sql.text(name), sql.real(1.0)],
+        )?
+    }
+}
+
+test "given no identity, when the detail screen is requested, then it redirects to login" {
+    // Given
+    // When
+    provide { ScreensSite, ScreenNoIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let res = screen_get("/screen_products/1")
+        // Then
+        assert res.status == 302u16
+        assert res.header("location") == Option<view str>.Some("/login")
+    }
+}
+
+test "given policy denies, when the detail screen is requested, then it is 403" {
+    // Given
+    // When
+    provide { ScreensSite, ScreenIdentity, ScreenDenyPolicy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let res = screen_get("/screen_products/1")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given identity fails, when the detail screen is requested, then it is 503" {
+    // Given
+    // When
+    provide { ScreensSite, ScreenFailIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let res = screen_get("/screen_products/1")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given policy fails, when the detail screen is requested, then it is 503" {
+    // Given
+    // When
+    provide { ScreensSite, ScreenIdentity, ScreenFailPolicy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let res = screen_get("/screen_products/1")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given a script in a value, when the list renders, then the value is escaped" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, '<script>alert(1)</script>', 'n', 1.5)")?
+        // When
+        let res = screen_get("/screen_products")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+        assert !body.contains("<script>alert(1)</script>")
+    }
+}
+
+test "given a script in a value, when the detail renders, then the value is escaped" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, '<script>alert(1)</script>', 'n', 1.5)")?
+        // When
+        let res = screen_get("/screen_products/1")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+        assert !body.contains("<script>alert(1)</script>")
+    }
+}
+
+test "given a detail row, when it renders, then all columns and values appear" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (7, 'Widget', 'A note', 12.5)")?
+        // When
+        let res = screen_get("/screen_products/7")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Widget")
+        assert body.contains("A note")
+        assert body.contains("12.5")
+    }
+}
+
+test "given a missing row, when the detail is requested, then it is 404" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL)")?
+        // When
+        let res = screen_get("/screen_products/99")
+        // Then
+        assert res.status == 404u16
+    }
+}
+
+test "given a non numeric primary key path, when the detail is requested, then it is 404" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL)")?
+        // When
+        let res = screen_get("/screen_products/not-an-id")
+        // Then
+        assert res.status == 404u16
+    }
+}
+
+test "given an empty table, when the list renders, then it shows no rows" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL)")?
+        // When
+        let res = screen_get("/screen_products")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("No rows.")
+    }
+}
+
+test "given a NULL cell, when the list renders, then NULL is visible" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'Bare', NULL, 2.0)")?
+        // When
+        let res = screen_get("/screen_products")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("NULL")
+    }
+}
+
+test "given a NULL cell, when the detail renders, then NULL is visible" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'Bare', NULL, 2.0)")?
+        // When
+        let res = screen_get("/screen_products/1")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("NULL")
+    }
+}
+
+test "given five rows, when pages are requested, then the order and links are paginated" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'One', 'n', 1.0), (2, 'Two', 'n', 2.0), (3, 'Three', 'n', 3.0), (4, 'Four', 'n', 4.0), (5, 'Five', 'n', 5.0)")?
+        // When
+        let p1 = screen_get("/screen_products?page=1")
+        let p2 = screen_get("/screen_products?page=2")
+        let p3 = screen_get("/screen_products?page=3")
+        let b1 = screen_body(p1)
+        let b2 = screen_body(p2)
+        let b3 = screen_body(p3)
+        // Then
+        assert p1.status == 200u16
+        assert b1.contains("One") && b1.contains("Two") && !b1.contains("Three")
+        assert b1.contains("Page 1 of 3")
+        assert b2.contains("Three") && b2.contains("Four") && !b2.contains("One")
+        assert b3.contains("Five") && b3.contains("Page 3 of 3")
+    }
+}
+
+test "given a page zero, when the list is requested, then it is 400" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL)")?
+        // When
+        let res = screen_get("/screen_products?page=0")
+        // Then
+        assert res.status == 400u16
+    }
+}
+
+test "given a non numeric page, when the list is requested, then it is 400" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL)")?
+        // When
+        let res = screen_get("/screen_products?page=abc")
+        // Then
+        assert res.status == 400u16
+    }
+}
+
+test "given a page past the end, when the list is requested, then it is 404" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'One', 'n', 1.0)")?
+        // When
+        let res = screen_get("/screen_products?page=9")
+        // Then
+        assert res.status == 404u16
+    }
+}
+
+test "given a percent search, when the list is filtered, then LIKE does not use it as a wildcard" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, '100% cotton', 'n', 1.0), (2, '100X cotton', 'n', 2.0)")?
+        // When
+        let res = screen_get("/screen_products?q=%25")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("100% cotton")
+        assert !body.contains("100X cotton")
+    }
+}
+
+test "given an underscore search, when the list is filtered, then LIKE does not use it as a wildcard" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, '50_off', 'n', 1.0), (2, '50Xoff', 'n', 2.0)")?
+        // When
+        let res = screen_get("/screen_products?q=50_off")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("50_off")
+        assert !body.contains("50Xoff")
+    }
+}
+
+test "given a Korean search term, when the list is filtered, then matching rows appear" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, '사과 주스', 'n', 1.0), (2, '오렌지 주스', 'n', 2.0)")?
+        // When
+        let res = screen_get("/screen_products?q=%EC%82%AC%EA%B3%BC")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("사과 주스")
+        assert !body.contains("오렌지 주스")
+    }
+}
+
+test "given a table with no primary key, when the list renders, then rows appear without detail links" {
+    // Given
+    provide { ScreenNoPkSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_no_pk (label TEXT, code TEXT); INSERT INTO screen_no_pk VALUES ('alpha', 'a1')")?
+        // When
+        let res = screen_get("/screen_no_pk")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("alpha")
+        assert body.contains("a1")
+        assert !body.contains("/screen_no_pk/")
+    }
+}
+
+test "given a table with no primary key, when the detail is requested, then it is 404" {
+    // Given
+    provide { ScreenNoPkSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_no_pk (label TEXT, code TEXT); INSERT INTO screen_no_pk VALUES ('alpha', 'a1')")?
+        // When
+        let res = screen_get("/screen_no_pk/a1")
+        // Then
+        assert res.status == 404u16
+    }
+}
+
+test "given rows and a search term, when the second page is requested, then the term stays in links" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'tea one', 'n', 1.0), (2, 'tea two', 'n', 2.0), (3, 'tea three', 'n', 3.0)")?
+        // When
+        let res = screen_get("/screen_products?q=tea&page=2")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("tea three")
+        assert body.contains("q=tea")
+        assert body.contains("page=1")
+    }
+}
+
+test "given a huge configured page size, when the list renders, then the 100 row cap applies" {
+    // Given
+    provide { ScreensBigSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL)")?
+        screen_seed_many(105u64)?
+        // When
+        let res = screen_get("/screen_products")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Page 1 of 2 (105 rows)")
+        assert body.contains("Item 100")
+        assert !body.contains("Item 101")
+    }
+}
+
+test "given a mixed case search term, when the list filters, then ASCII case is ignored" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'Green Teapot', 'n', 1.0), (2, 'Blue Cup', 'n', 2.0)")?
+        // When
+        let res = screen_get("/screen_products?q=green")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Green Teapot")
+        assert !body.contains("Blue Cup")
+    }
+}
+
+test "given an encoded table path, when the list is requested, then the table matches" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'Encoded', 'n', 1.0)")?
+        // When
+        let res = screen_get("/screen%5Fproducts")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Encoded")
+    }
+}
+
+test "given text keys the path route cannot carry, when linked and opened, then the query route decodes once" {
+    // Given
+    provide { ScreenCodeSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_codes (code TEXT PRIMARY KEY, label TEXT); INSERT INTO screen_codes VALUES ('a/b%c', 'Slash code'), ('a/', 'End slash'), ('v1.', 'Dot'), ('row', 'Row key'), ('a+b', 'Plus key')")?
+        // When
+        let list_res = screen_get("/screen_codes")
+        let link = screen_body(list_res)
+        let d1 = screen_get("/screen_codes/row?id=a%2Fb%25c")
+        let d2 = screen_get("/screen_codes/row?id=a%2F")
+        let d3 = screen_get("/screen_codes/row?id=v1.")
+        let d4 = screen_get("/screen_codes/row?id=row")
+        let d5 = screen_get("/screen_codes/a+b")
+        let d6 = screen_get("/screen_codes/row?id=a%2Bb")
+        let b1 = screen_body(d1)
+        let b2 = screen_body(d2)
+        let b3 = screen_body(d3)
+        let b4 = screen_body(d4)
+        let b5 = screen_body(d5)
+        let b6 = screen_body(d6)
+        // Then
+        assert list_res.status == 200u16
+        assert link.contains("/screen_codes/row?id=a%2Fb%25c")
+        assert link.contains("/screen_codes/row?id=a%2F")
+        assert link.contains("/screen_codes/row?id=v1.")
+        assert d1.status == 200u16 && b1.contains("Slash code")
+        assert d2.status == 200u16 && b2.contains("End slash")
+        assert d3.status == 200u16 && b3.contains("Dot")
+        assert link.contains("/screen_codes/row?id=row")
+        assert d4.status == 200u16 && b4.contains("Row key")
+        assert d5.status == 200u16 && b5.contains("Plus key")
+        assert link.contains("/screen_codes/row?id=a%2Bb")
+        assert d6.status == 200u16 && b6.contains("Plus key")
+    }
+}
+
+test "given an unregistered column, when the detail renders, then the column does not appear" {
+    // Given
+    provide { ScreenSecretSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_secrets (id INTEGER PRIMARY KEY, name TEXT NOT NULL, secret TEXT NOT NULL); INSERT INTO screen_secrets VALUES (1, 'Visible', 'hidden-value')")?
+        // When
+        let res = screen_get("/screen_secrets/1")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Visible")
+        assert !body.contains("hidden-value")
+    }
+}
+
+test "given duplicate rows for one id, when the detail renders, then it is an error" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'First', 'n', 1.0), (1, 'Second', 'n', 2.0)")?
+        // When
+        let res = screen_get("/screen_products/1")
+        // Then
+        assert res.status == 500u16
+    }
+}
+
+test "given a text driver value, when the list renders, then it is shown as text" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let ext_text: Vec<u8> = b"hello"
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: ["count"], items: [sql.Record { vals: [sql.Val.Int(1i64)] }] })
+        sql.RecorderCtrl.push_rows(sql.Rows {
+            columns: ["id", "name", "note", "price"],
+            items: [
+                sql.Record {
+                    vals: [
+                        sql.Val.Int(1i64),
+                        sql.Val.Ext { dialect: sql.Dialect.Postgres, tag: 25u32, binary: false, bytes: ext_text },
+                        sql.Val.Null,
+                        sql.Val.Real(1.0),
+                    ],
+                },
+            ],
+        })
+        // When
+        let res = screen_get("/screen_products")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("hello")
+    }
+}
+
+test "given a list without the key column, when it renders, then an Open link reaches detail" {
+    // Given
+    provide { ScreenNameOnlySite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_secrets (id INTEGER PRIMARY KEY, name TEXT NOT NULL, secret TEXT NOT NULL); INSERT INTO screen_secrets VALUES (1, 'Visible', 'hidden')")?
+        // When
+        let res = screen_get("/screen_secrets")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Open")
+        assert body.contains("/screen_secrets/1")
+        assert !body.contains("hidden")
+    }
+}
+
+test "given a custom cell on the key, when the list renders, then links are not nested" {
+    // Given
+    provide { ScreenCustomPkSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'One', 'n', 1.0)")?
+        // When
+        let res = screen_get("/screen_products")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("/x")
+        assert body.contains("/screen_products/1")
+        assert !body.contains("<a href=\"/screen_products/1\"><a")
+    }
+}
+
+test "given a non key column, when the list renders, then only the key cell links to detail" {
+    // Given
+    provide { ScreensSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, price REAL NOT NULL); INSERT INTO screen_products VALUES (1, 'One', 'n', 1.0)")?
+        // When
+        let res = screen_get("/screen_products")
+        let body = screen_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("<a href=\"/screen_products/1\">1</a>")
+        assert !body.contains("<a href=\"/screen_products/1\"><b>One</b></a>")
+    }
+}
+
+test "given rows whose hidden column order differs from the key, when the list renders, then the key order is used" {
+    // Given
+    provide { ScreenSecretSite, ScreenIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE screen_secrets (id INTEGER PRIMARY KEY, name TEXT NOT NULL, secret TEXT NOT NULL); INSERT INTO screen_secrets VALUES (1, 'Zed', 'z'), (2, 'Alpha', 'a')")?
+        // When
+        let res = screen_get("/screen_secrets")
+        let body = screen_body(res)
+        let first = std.text.find(body, "Zed")?
+        let second = std.text.find(body, "Alpha")?
+        // Then
+        assert res.status == 200u16
+        assert first < second
+    }
+}

@@ -1,0 +1,16 @@
+/// A cell function that returns text instead of HTML: type_mismatch.
+/// expect: html.Html
+/// expect: str
+namespace matron.refusals
+
+@derive(sql.Table)
+@sql.Table(name: "refusal_users_cell_return")
+priv struct RefusalUserCellReturn {
+    priv id: i64,
+    priv role: str,
+}
+
+priv fn bad() -> matron.Column {
+    let u = RefusalUserCellReturn.c()
+    matron.cell(u.role, { role => role })
+}

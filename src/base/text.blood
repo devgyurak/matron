@@ -1,0 +1,55 @@
+/// Small helpers for text, lists and the clock.
+namespace matron.internal.base
+
+priv fn parse_i64_text(s: str) -> Option<i64> {
+    try {
+        .Some(std.num.parse_i64(s)?)
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => .None,
+    }
+}
+
+pub fn db_int_value(v: DbValue) -> Option<i64> {
+    match v {
+        DbValue.Int(n) => .Some(n),
+        DbValue.Text(s) => parse_int_text(s),
+        _ => .None,
+    }
+}
+
+priv fn parse_int_text(s: str) -> Option<i64> {
+    try {
+        .Some(std.num.parse_i64(s)?)
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => .None,
+    }
+}
+
+pub fn push_unique_str(mut list: Vec<str>, value: str) {
+    for i in 0u64..list.len() {
+        if list[i] == value {
+            return
+        }
+    }
+    list.push(value.clone())
+}
+
+pub fn now_wall_ns() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns
+}
+
+pub fn now_wall_u64() -> u64 needs { std.sys.Clock } {
+    let ns: i64 = std.sys.Clock.wall().ns
+    if ns < 0i64 { 0u64 } else { ns.to_u64() }
+}
+
+pub fn join_names(names: Vec<str>) -> str {
+    let out: str = ""
+    for i in 0u64..names.len() {
+        if i > 0u64 {
+            out.push(",")
+        }
+        out.push(names[i])
+    }
+    out
+}

@@ -1,0 +1,7 @@
+/// A permit built outside the access layer, without asking Policy: privacy_violation.
+/// expect: priv struct literal is sealed
+namespace matron.refusals
+
+priv fn bad(who: matron.Principal) -> matron.internal.access.Permit {
+    matron.internal.access.Permit { who: who.clone(), action: matron.Action.Delete, table: "products" }
+}

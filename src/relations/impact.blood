@@ -1,0 +1,284 @@
+/// Computes which rows a delete removes, changes or is blocked by.
+///
+/// The plan grows in phases: load the root, follow the foreign keys, then check what the changed
+/// rows would look like. A phase that cannot tell sets `unresolved`, which refuses the delete.
+namespace matron.internal.relations
+
+pub struct ImpactRow {
+    priv table: str,
+    priv key_text: str,
+    priv key_fp: str,
+    priv pk_cols: Vec<str>,
+    priv pk_vals: Vec<matron.internal.base.DbValue>,
+    priv cols: Vec<str>,
+    priv vals: Vec<matron.internal.base.DbValue>,
+    priv is_root: bool,
+}
+
+priv struct ImpactUpdateRow {
+    priv row: ImpactRow,
+    priv columns: Vec<str>,
+    priv null_columns: Vec<str>,
+    priv planned_vals: Vec<matron.internal.base.DbValue>,
+}
+
+priv struct ImpactBlockRow {
+    priv row: ImpactRow,
+    priv strict: bool,
+}
+
+priv enum DefaultSource {
+    Default(Option<str>),
+    Current(matron.internal.base.DbValue),
+}
+
+priv struct DefaultCheck {
+    priv parent_table: str,
+    priv parent_cols: Vec<str>,
+    priv sources: Vec<DefaultSource>,
+    priv source_nullable: Vec<bool>,
+    priv full_match: bool,
+    priv child_row: ImpactRow,
+    priv child_cols: Vec<str>,
+    priv set_cols: Vec<str>,
+}
+
+pub struct DeleteImpact {
+    priv deleted: Vec<ImpactRow>,
+    priv updated: Vec<ImpactUpdateRow>,
+    priv blocking: Vec<ImpactBlockRow>,
+    priv unresolved: bool,
+    priv limit_exceeded: bool,
+    priv policy_denied: bool,
+    priv hidden_delete: bool,
+    priv hidden_update: bool,
+    priv hidden_blocking: bool,
+    priv blocking_truncated: bool,
+    priv fingerprint: str,
+    priv lock_tables: Vec<str>,
+}
+
+priv enum ImpactOutcome {
+    Ok(DeleteImpact),
+    NotFound,
+    PolicyFailed,
+    DbFailed,
+}
+
+/// The impact while it is computed.
+priv struct ImpactPlan {
+    priv deleted: Vec<ImpactRow>,
+    priv updated: Vec<ImpactUpdateRow>,
+    priv blocking: Vec<ImpactBlockRow>,
+    priv root: matron.internal.access.Access,
+    /// Delete access of every table with a cascaded row in `deleted`.
+    priv delete_accesses: Vec<matron.internal.access.Access>,
+    /// Update access of every table with a row in `updated`.
+    priv update_accesses: Vec<matron.internal.access.Access>,
+    priv default_checks: Vec<DefaultCheck>,
+    priv unresolved: bool,
+    priv limit_exceeded: bool,
+    priv policy_denied: bool,
+    priv hidden_delete: bool,
+    priv hidden_update: bool,
+    priv hidden_blocking: bool,
+    priv blocking_truncated: bool,
+}
+
+/// Why the computation stops without an impact.
+priv enum ImpactStop {
+    NotFound,
+    PolicyFailed,
+    DbFailed,
+}
+
+priv const MAX_BLOCKING_ROWS: u64 = 100u64
+
+/// Whether later phases have nothing left to decide.
+priv fn plan_settled(plan: ImpactPlan) -> bool {
+    plan.unresolved || plan.limit_exceeded
+}
+
+/// Add a row that blocks the delete. `strict` rows block even when the same delete removes them.
+priv fn plan_block(mut plan: ImpactPlan, row: ImpactRow, strict: bool) {
+    for i in 0u64..plan.blocking.len() {
+        if plan.blocking[i].row.table == row.table && plan.blocking[i].row.key_fp == row.key_fp {
+            if strict {
+                plan.blocking[i].strict = true
+            }
+            return
+        }
+    }
+    if plan.blocking.len() >= MAX_BLOCKING_ROWS {
+        plan.blocking_truncated = true
+        return
+    }
+    plan.blocking.push(ImpactBlockRow { row: row.clone(), strict })
+}
+
+/// Whether one more changed row stays within the limit; otherwise the plan records that it does not.
+priv fn plan_has_room(mut plan: ImpactPlan) -> bool {
+    if plan.deleted.len() + plan.updated.len() + 1u64 > matron.DELETE_IMPACT_LIMIT {
+        plan.limit_exceeded = true
+        return false
+    }
+    true
+}
+
+/// Compute every row a delete would remove, update or be blocked by, using the database catalog.
+priv fn compute_impact(
+    tx: sql.Tx,
+    who: matron.Principal,
+    cat: matron.internal.db.Catalog,
+    root: matron.internal.access.Access,
+    root_pk_col: str,
+    move root_pk_val: matron.internal.base.DbValue,
+) -> ImpactOutcome needs { matron.Policy, sql.Db } {
+    try {
+        let plan: ImpactPlan = impact_load_root(tx, cat, root, root_pk_col, root_pk_val)?
+        impact_follow_keys(mut plan, tx, who, cat)?
+        impact_keep_real_blockers(mut plan)
+        impact_check_defaults(mut plan, tx, who, cat)?
+        impact_check_update_scopes(mut plan, tx, cat)?
+        impact_check_changed_keys(mut plan, tx, who, cat)?
+        if !plan.unresolved && impact_unresolved_touches(cat.unresolved_fks, plan.deleted, plan.updated) {
+            plan.unresolved = true
+        }
+        ImpactOutcome.Ok(impact_finish(plan, impact_lock_tables(cat, root.table)))
+    } catch {
+        ImpactStop.NotFound => ImpactOutcome.NotFound,
+        ImpactStop.PolicyFailed => ImpactOutcome.PolicyFailed,
+        ImpactStop.DbFailed => ImpactOutcome.DbFailed,
+    }
+}
+
+/// Start the plan with the row to delete. A table the catalog cannot describe is unresolved.
+priv fn impact_load_root(
+    tx: sql.Tx,
+    cat: matron.internal.db.Catalog,
+    root: matron.internal.access.Access,
+    pk_col: str,
+    move pk_val: matron.internal.base.DbValue,
+) -> ImpactPlan needs { sql.Db } fails { ImpactStop } {
+    let plan = ImpactPlan {
+        deleted: [],
+        updated: [],
+        blocking: [],
+        root: root.clone(),
+        delete_accesses: [],
+        update_accesses: [],
+        default_checks: [],
+        unresolved: false,
+        limit_exceeded: false,
+        policy_denied: false,
+        hidden_delete: false,
+        hidden_update: false,
+        hidden_blocking: false,
+        blocking_truncated: false,
+    }
+    let .Some(meta) = matron.internal.db.catalog_table_clone(cat, root.table) else {
+        plan.unresolved = true
+        return plan
+    }
+    let cols: Vec<str> = matron.internal.db.catalog_column_names(meta)
+    let filters: Vec<(str, matron.internal.base.DbValue)> = [(pk_col.clone(), pk_val)]
+    let rows: Vec<matron.internal.base.DbRow> = match matron.internal.rows.tx_select_where(tx, root, cols, filters, [], 2u64) {
+        .Ok(r) => r,
+        .Err(_) => fail ImpactStop.DbFailed,
+    }
+    if rows.len() == 0u64 {
+        fail ImpactStop.NotFound
+    }
+    if rows.len() > 1u64 {
+        fail ImpactStop.DbFailed
+    }
+    match make_impact_row(meta, rows[0].vals.clone(), true) {
+        .Some(row) => plan.deleted.push(row),
+        .None => plan.unresolved = true,
+    }
+    plan
+}
+
+/// Blocking rows that the same delete removes do not block, unless they are strict.
+priv fn impact_keep_real_blockers(mut plan: ImpactPlan) {
+    if plan_settled(plan) || plan.blocking.len() == 0u64 {
+        return
+    }
+    let kept: Vec<ImpactBlockRow> = []
+    for i in 0u64..plan.blocking.len() {
+        let block: ImpactBlockRow = plan.blocking[i].clone()
+        if block.strict || impact_deleted_index(plan.deleted, block.row.table, block.row.key_fp) is .None {
+            kept.push(block)
+        }
+    }
+    plan.blocking = kept
+}
+
+priv fn impact_finish(plan: ImpactPlan, move lock_tables: Vec<str>) -> DeleteImpact {
+    let fingerprint: str = if plan_settled(plan) {
+        ""
+    } else {
+        impact_fingerprint(plan.deleted, plan.updated, plan.blocking)
+    }
+    DeleteImpact {
+        deleted: plan.deleted.clone(),
+        updated: plan.updated.clone(),
+        blocking: plan.blocking.clone(),
+        unresolved: plan.unresolved,
+        limit_exceeded: plan.limit_exceeded,
+        policy_denied: plan.policy_denied,
+        hidden_delete: plan.hidden_delete,
+        hidden_update: plan.hidden_update,
+        hidden_blocking: plan.hidden_blocking,
+        blocking_truncated: plan.blocking_truncated,
+        fingerprint,
+        lock_tables,
+    }
+}
+
+priv fn impact_lock_tables(cat: matron.internal.db.Catalog, root_table: str) -> Vec<str> {
+    let names: Vec<str> = [root_table.clone()]
+    let changed: bool = true
+    while changed {
+        changed = false
+        for fi in 0u64..cat.fks.len() {
+            let parent: str = cat.fks[fi].parent_table.clone()
+            let child: str = cat.fks[fi].child_table.clone()
+            let parent_in: bool = names.contains(parent)
+            if parent_in && !names.contains(child.clone()) {
+                names.push(child)
+                changed = true
+            }
+        }
+    }
+    names.sort()
+    names
+}
+
+priv fn impact_unresolved_touches(
+    unresolved_fks: Vec<matron.internal.db.UnresolvedFk>,
+    deleted: Vec<ImpactRow>,
+    updated: Vec<ImpactUpdateRow>,
+) -> bool {
+    for i in 0u64..unresolved_fks.len() {
+        let u: matron.internal.db.UnresolvedFk = unresolved_fks[i].clone()
+        if u.parent_in_catalog {
+            for di in 0u64..deleted.len() {
+                if matron.internal.db.catalog_name_eq(deleted[di].table, u.parent_table) {
+                    return true
+                }
+            }
+            for ui in 0u64..updated.len() {
+                if matron.internal.db.catalog_name_eq(updated[ui].row.table, u.parent_table) {
+                    return true
+                }
+            }
+        }
+        for ui in 0u64..updated.len() {
+            if matron.internal.db.catalog_name_eq(updated[ui].row.table, u.child_table) {
+                return true
+            }
+        }
+    }
+    false
+}

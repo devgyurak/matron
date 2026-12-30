@@ -20,8 +20,12 @@ scripts/blood test -k "<part of a name>"     # only these tests while fixing
 scripts/blood guide <topic>                  # language and library reference
 python3 scripts/agentic/checks.py            # the whole gate; add static, blood or selftest for one group
 python3 scripts/agentic/review.py codex      # adversarial review by another CLI: claude, codex or opencode
-python3 scripts/agentic/gen_agents.py        # after editing .agents/subagents/
+python3 scripts/agentic/gen_agents.py        # after editing .agents/subagents/ or .agents/skills/
 ```
+
+## Branches and pull requests
+
+Until the first release, every pull request targets `develop`; never push to `main` or open a PR against it. Work on a feature branch and do not push directly to `develop`. Merging, version tags and releases wait for the user.
 
 ## Absolute rules
 

@@ -6,7 +6,7 @@ paths:
 
 # Tests
 
-- Tests live in `*_tests.blood` next to the code. Name: `test "given <state>, when <action>, then <result>"`. Body: `// Given`, `// When`, `// Then` once each, or `// Given` and `// When / Then`.
+- Tests live in `src/tests/*_tests.blood`, `namespace matron`. Name: `test "given <state>, when <action>, then <result>"`. Body: `// Given`, `// When`, `// Then` once each, or `// Given` and `// When / Then`.
 - One behavior per test. No loops or branches, no sleeping, no `@skip`.
 - Test through the public API and check what the user of an app would notice: status, visible text, rows. Not internal HTML structure.
 - Screens run without sockets on `sql.sqlite.Memory` and `http.Call.Loopback`.

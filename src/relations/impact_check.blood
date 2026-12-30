@@ -1,0 +1,300 @@
+/// Checks the rows a delete would change: their new parents, their scope and the keys they lose.
+namespace matron.internal.relations
+
+/// Every `SET DEFAULT` result must point at a parent row that remains and that the principal may read.
+priv fn impact_check_defaults(
+    mut plan: ImpactPlan,
+    tx: sql.Tx,
+    who: matron.Principal,
+    cat: matron.internal.db.Catalog,
+) needs { matron.Policy, sql.Db } fails { ImpactStop } {
+    if plan_settled(plan) {
+        return
+    }
+    let checks: Vec<DefaultCheck> = plan.default_checks.clone()
+    for i in 0u64..checks.len() {
+        if plan.unresolved {
+            return
+        }
+        if impact_deleted_index(plan.deleted, checks[i].child_row.table, checks[i].child_row.key_fp) is .None {
+            check_default(mut plan, tx, who, cat, checks[i].clone())?
+        }
+    }
+}
+
+/// The values of a `SET DEFAULT` key, and whether every default could be evaluated.
+priv fn default_values(tx: sql.Tx, check: DefaultCheck) -> (Vec<matron.internal.base.DbValue>, bool) needs { sql.Db } {
+    let values: Vec<matron.internal.base.DbValue> = []
+    let valid: bool = true
+    for i in 0u64..check.sources.len() {
+        let value: matron.internal.base.DbValue = match check.sources[i].clone() {
+            .Current(v) => v,
+            .Default(.None) => .Null,
+            .Default(.Some(text)) => match matron.internal.db.tx_eval_default(tx, text) {
+                .Ok(v) => v,
+                .Err(_) => {
+                    valid = false
+                    .Null
+                },
+            },
+        }
+        values.push(value)
+    }
+    (values, valid)
+}
+
+/// Write the evaluated defaults into the planned row, so that the scope check sees them. Returns
+/// false when the row has no such column.
+priv fn plan_default_values(mut plan: ImpactPlan, check: DefaultCheck, values: Vec<matron.internal.base.DbValue>) -> bool {
+    let .Some(ui) = impact_updated_index(plan.updated, check.child_row.table, check.child_row.key_fp) else { return true }
+    let complete: bool = true
+    for i in 0u64..check.child_cols.len() {
+        if check.set_cols.contains(check.child_cols[i].clone()) {
+            match impact_row_col_index(check.child_row, check.child_cols[i]) {
+                .Some(at) if at < plan.updated[ui].planned_vals.len() => plan.updated[ui].planned_vals[at] = values[i].clone(),
+                _ => complete = false,
+            }
+        }
+    }
+    complete
+}
+
+priv fn check_default(
+    mut plan: ImpactPlan,
+    tx: sql.Tx,
+    who: matron.Principal,
+    cat: matron.internal.db.Catalog,
+    check: DefaultCheck,
+) needs { matron.Policy, sql.Db } fails { ImpactStop } {
+    let permit: matron.internal.access.Permit = match matron.internal.access.decide(who, matron.Action.Read, check.parent_table) {
+        .Allowed(p) => p,
+        .Denied => {
+            plan.policy_denied = true
+            plan.hidden_update = true
+            return
+        },
+        .Failed => fail ImpactStop.PolicyFailed,
+    }
+    let (values, valid) = default_values(tx, check)
+    let null_count: u64 = 0u64
+    let not_null_violation: bool = false
+    for i in 0u64..values.len() {
+        if values[i] is .Null {
+            null_count += 1u64
+            if i < check.source_nullable.len() && !check.source_nullable[i] {
+                not_null_violation = true
+            }
+        }
+    }
+    if !plan_default_values(mut plan, check, values) {
+        plan.unresolved = true
+        return
+    }
+    if !valid || not_null_violation {
+        plan_block(mut plan, check.child_row, true)
+        return
+    }
+    if null_count > 0u64 {
+        // A key with a NULL points at nothing, except that MATCH FULL refuses a partial one.
+        if check.full_match && null_count < values.len() {
+            plan_block(mut plan, check.child_row, true)
+        }
+        return
+    }
+    let .Some(parent) = matron.internal.db.catalog_table_clone(cat, check.parent_table) else {
+        plan.unresolved = true
+        return
+    }
+    if parent.columns.len() == 0u64 || parent.pk.len() == 0u64 || check.parent_cols.len() != values.len() {
+        plan.unresolved = true
+        return
+    }
+    let filters: Vec<(str, matron.internal.base.DbValue)> = []
+    for i in 0u64..check.parent_cols.len() {
+        filters.push((check.parent_cols[i].clone(), values[i].clone()))
+    }
+    let .Some(access) = matron.internal.access.open(permit) else { fail ImpactStop.PolicyFailed }
+    let rows: Vec<matron.internal.base.DbRow> = match matron.internal.rows.tx_select_where(tx, access, matron.internal.db.catalog_column_names(parent), filters, [], 2u64) {
+        .Ok(r) => r,
+        .Err(_) => fail ImpactStop.DbFailed,
+    }
+    let survives: bool = false
+    for i in 0u64..rows.len() {
+        let .Some(row) = make_impact_row(parent, rows[i].vals.clone(), false) else {
+            plan.unresolved = true
+            return
+        }
+        if impact_deleted_index(plan.deleted, row.table, row.key_fp) is .None {
+            survives = true
+        }
+    }
+    if !survives {
+        plan_block(mut plan, check.child_row, true)
+    }
+}
+
+/// A changed row must still match the Update scope of its table; otherwise it blocks the delete.
+priv fn impact_check_update_scopes(
+    mut plan: ImpactPlan,
+    tx: sql.Tx,
+    cat: matron.internal.db.Catalog,
+) needs { sql.Db } fails { ImpactStop } {
+    if plan_settled(plan) || plan.updated.len() == 0u64 {
+        return
+    }
+    let kept: Vec<ImpactUpdateRow> = []
+    for i in 0u64..plan.updated.len() {
+        let update: ImpactUpdateRow = plan.updated[i].clone()
+        let .Some(meta) = matron.internal.db.catalog_table_clone(cat, update.row.table) else {
+            plan.unresolved = true
+            return
+        }
+        let .Some(access) = access_find(plan.update_accesses, update.row.table) else { fail ImpactStop.PolicyFailed }
+        match row_matches_scope_planned(tx, meta, update.row, update.planned_vals, access) {
+            .Ok(true) => kept.push(update),
+            .Ok(false) => {
+                plan.policy_denied = true
+                plan_block(mut plan, update.row, true)
+            },
+            .Err(_) => fail ImpactStop.DbFailed,
+        }
+    }
+    plan.updated = kept
+}
+
+priv fn row_matches_scope_planned(
+    tx: sql.Tx,
+    meta: matron.internal.db.CatalogTable,
+    row: ImpactRow,
+    vals: Vec<matron.internal.base.DbValue>,
+    access: matron.internal.access.Access,
+) -> Result<bool, matron.internal.base.DbFailure> needs { sql.Db } {
+    let types: Vec<str> = Vec.with_capacity<str>(row.cols.len())
+    let collations: Vec<str> = Vec.with_capacity<str>(row.cols.len())
+    for i in 0u64..row.cols.len() {
+        match matron.internal.db.catalog_column_index(meta, row.cols[i].clone()) {
+            .Some(ci) => {
+                types.push(meta.columns[ci].sql_type.clone())
+                collations.push(meta.columns[ci].collation.clone())
+            },
+            .None => return .Err(matron.internal.base.DbFailure {}),
+        }
+    }
+    matron.internal.rows.tx_row_matches_scope(
+        tx,
+        access,
+        row.pk_cols.clone(),
+        row.pk_vals.clone(),
+        row.cols.clone(),
+        types,
+        collations,
+        row.vals.clone(),
+        vals,
+    )
+}
+
+/// A changed row that other rows point at through a changed or generated column would start another
+/// round of foreign-key actions. Matron does not plan those, so such a row is unresolved.
+priv fn impact_check_changed_keys(
+    mut plan: ImpactPlan,
+    tx: sql.Tx,
+    who: matron.Principal,
+    cat: matron.internal.db.Catalog,
+) needs { matron.Policy, sql.Db } fails { ImpactStop } {
+    if plan_settled(plan) {
+        return
+    }
+    for ui in 0u64..plan.updated.len() {
+        if plan.unresolved {
+            return
+        }
+        let update: ImpactUpdateRow = plan.updated[ui].clone()
+        let generated: Vec<str> = generated_columns(cat, update.row.table)
+        for fi in 0u64..cat.fks.len() {
+            let fk: matron.internal.db.ForeignKey = cat.fks[fi].clone()
+            if fk.parent_table != update.row.table || !key_changes(fk, update.columns, generated)
+                || fk_filters_for_parent(fk, update.row) is .None {
+                continue
+            }
+            let clear: bool = check_changed_key(mut plan, tx, who, cat, update.row, fk)?
+            if !clear {
+                break
+            }
+        }
+    }
+}
+
+/// Table and column names compare exactly on PostgreSQL and without case on SQLite.
+priv fn catalog_names_match(a: str, b: str) -> bool needs { sql.Db } {
+    if matron.internal.db.is_postgres() {
+        a == b
+    } else {
+        matron.internal.db.catalog_name_eq(a, b)
+    }
+}
+
+priv fn generated_columns(cat: matron.internal.db.Catalog, table: str) -> Vec<str> needs { sql.Db } {
+    let names: Vec<str> = []
+    for ti in 0u64..cat.tables.len() {
+        if catalog_names_match(cat.tables[ti].name, table) {
+            for ci in 0u64..cat.tables[ti].columns.len() {
+                if cat.tables[ti].columns[ci].generated {
+                    names.push(cat.tables[ti].columns[ci].name.clone())
+                }
+            }
+        }
+    }
+    names
+}
+
+/// Whether a changed column or a generated one is part of the referenced key.
+priv fn key_changes(fk: matron.internal.db.ForeignKey, changed: Vec<str>, generated: Vec<str>) -> bool needs { sql.Db } {
+    for pi in 0u64..fk.parent_cols.len() {
+        if changed.contains(fk.parent_cols[pi].clone()) {
+            return true
+        }
+        for gi in 0u64..generated.len() {
+            if catalog_names_match(fk.parent_cols[pi], generated[gi]) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether no row points at `row` through `fk`. False ends the check of this row: the plan is
+/// unresolved, or it holds related rows that the principal may not see.
+priv fn check_changed_key(
+    mut plan: ImpactPlan,
+    tx: sql.Tx,
+    who: matron.Principal,
+    cat: matron.internal.db.Catalog,
+    row: ImpactRow,
+    fk: matron.internal.db.ForeignKey,
+) -> bool needs { matron.Policy, sql.Db } fails { ImpactStop } {
+    let .Some(child) = matron.internal.db.catalog_table_clone(cat, fk.child_table) else {
+        plan.unresolved = true
+        return false
+    }
+    if child.columns.len() == 0u64 {
+        plan.unresolved = true
+        return false
+    }
+    let cols: Vec<str> = if child.pk.len() > 0u64 { child.pk.clone() } else { [child.columns[0].name.clone()] }
+    let .Some(access) = access_find(plan.update_accesses, row.table) else { fail ImpactStop.PolicyFailed }
+    match fk_children(who, tx, .Update, fk.child_table, cols, access, fk.parent_cols, fk.child_cols, row.pk_cols, row.pk_vals, [], 1u64) {
+        .Rows(found, false, _) => {
+            if found.len() > 0u64 {
+                plan.unresolved = true
+            }
+            found.len() == 0u64
+        },
+        .Rows(_, true, _) | .Denied => {
+            plan.policy_denied = true
+            plan.hidden_update = true
+            false
+        },
+        .PolicyFailed => fail ImpactStop.PolicyFailed,
+        .DbFailed => fail ImpactStop.DbFailed,
+    }
+}

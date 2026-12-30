@@ -1,0 +1,233 @@
+/// Edit screen.
+namespace matron.internal.screens
+
+pub fn screen_edit_get(
+    m: matron.Model,
+    req: http.Request,
+    who: matron.Principal,
+    permit: matron.internal.access.Permit,
+) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
+    let nav: Nav = match nav_for(who, list_base_url(m.meta.table)) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    let raw_id: str = match matron.internal.web.query_value(req, "id") {
+        .Some(id) => move id,
+        .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+    }
+    let .Some(pk_val) = matron.internal.records.row_pk_value(m, raw_id) else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let all_cols = matron.internal.model.columns_csv(m)
+    let .Some(pk_name) = m.meta.pk else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let .Some(access) = matron.internal.access.open(permit) else {
+        return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
+    }
+    let versioned: Option<matron.internal.base.RevisionedRow> = match matron.internal.rows.detail_row_revision(access, all_cols.view_of(), pk_name, pk_val) {
+        .Ok(r) => r,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
+    }
+    let .Some(loaded) = versioned else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let revision: i64 = loaded.revision
+    let found: matron.internal.base.DbRow = loaded.row
+    let canonical_id: str = match matron.internal.model.column_index(m, pk_name) {
+        .Some(pk_idx) => match matron.internal.base.db_value_text(found.vals[pk_idx].clone()) {
+            .Some(text) => text,
+            .None => raw_id.clone(),
+        },
+        .None => raw_id.clone(),
+    }
+    let version: str = matron.internal.base.row_version_token(
+        matron.Site.csrf_key(),
+        m.meta.table,
+        canonical_id,
+        revision,
+        all_cols.view_of(),
+        found,
+    )
+    let fields = matron.internal.records.form_fields_for(m, true)
+    let values = form_row_values(m, fields, found)
+    let title: str = "Edit: ${table_label(m.meta.table)}"
+    form_response(
+        m,
+        who,
+        200u16,
+        title,
+        edit_url(m.meta.table, raw_id),
+        .Some(version),
+        fields,
+        true,
+        false,
+        values,
+        values,
+        [],
+        [],
+        "",
+        "Save",
+        detail_url(m.meta.table, raw_id),
+        .Some(raw_id.clone()),
+        nav,
+    )
+}
+
+pub fn screen_edit_post(
+    m: matron.Model,
+    req: http.Request,
+    who: matron.Principal,
+    permit: matron.internal.access.Permit,
+) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
+    let nav: Nav = match nav_for(who, list_base_url(m.meta.table)) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    let csrf_key: str = matron.Site.csrf_key()
+    let pairs = match csrf_checked_form(req, who, csrf_key) {
+        .Ok(p) => p,
+        .Err(res) => return res,
+    }
+    let raw_id: str = match matron.internal.web.query_value(req, "id") {
+        .Some(id) => move id,
+        .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+    }
+    let .Some(pk_val) = matron.internal.records.row_pk_value(m, raw_id) else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let fields = matron.internal.records.form_fields_for(m, true)
+    let allowed = matron.internal.records.form_allowed_keys(fields, true)
+    if !matron.internal.records.form_keys_valid(pairs, allowed) {
+        return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
+    }
+    let (has_version, version) = matron.internal.records.raw_field(pairs, "version")
+    if !has_version || version.len() != 64u64 {
+        return gate_error_page(400u16, "Bad request", "The form is missing its version.")
+    }
+    let all_cols = matron.internal.model.columns_csv(m)
+    let .Some(pk_name) = m.meta.pk else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let .Some(access) = matron.internal.access.open(permit) else {
+        return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
+    }
+    let versioned: Option<matron.internal.base.RevisionedRow> = match matron.internal.rows.detail_row_revision(access, all_cols.view_of(), pk_name, pk_val.clone()) {
+        .Ok(r) => r,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
+    }
+    let .Some(loaded) = versioned else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let found: matron.internal.base.DbRow = loaded.row
+    let canonical_id: str = match matron.internal.model.column_index(m, pk_name) {
+        .Some(pk_idx) => match matron.internal.base.db_value_text(found.vals[pk_idx].clone()) {
+            .Some(text) => text,
+            .None => raw_id.clone(),
+        },
+        .None => raw_id.clone(),
+    }
+    let current_version: str = matron.internal.base.row_version_token(
+        csrf_key,
+        m.meta.table,
+        canonical_id,
+        loaded.revision,
+        all_cols.view_of(),
+        found,
+    )
+    if !matron.internal.base.ct_eq_str(current_version, version) {
+        return gate_error_page(409u16, "Conflict", "This row changed since the form was opened. Reload and try again.")
+    }
+    let prev_fields = form_row_values(m, fields.clone(), found)
+    if matron.internal.records.form_is_search(fields.clone(), pairs.clone()) {
+        return form_response(
+            m,
+            who,
+            200u16,
+            "Edit: ${table_label(m.meta.table)}",
+            edit_url(m.meta.table, raw_id),
+            .Some(version),
+            fields,
+            false,
+            false,
+            [],
+            prev_fields,
+            pairs,
+            [],
+            "",
+            "Save",
+            detail_url(m.meta.table, raw_id),
+            .Some(raw_id.clone()),
+            nav,
+        )
+    }
+    let validated = match matron.internal.records.validate_form(m, who, pairs.clone(), true, prev_fields.clone()) {
+        .Valid(v) => v,
+        .Invalid(errors) => {
+            return form_response(
+                m,
+                who,
+                400u16,
+                "Edit: ${table_label(m.meta.table)}",
+                edit_url(m.meta.table, raw_id),
+                .Some(version),
+                fields,
+                false,
+                false,
+                [],
+                prev_fields,
+                pairs,
+                errors,
+                "Fix the highlighted fields.",
+                "Save",
+                detail_url(m.meta.table, raw_id),
+                .Some(raw_id.clone()),
+                nav,
+            )
+        },
+        .Forbidden => return gate_error_page(403u16, "Forbidden", "You may not choose related rows."),
+        .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        .DbFailed => return gate_error_page(500u16, "Database error", "The form could not be read."),
+    }
+    let now_ns: i64 = matron.internal.base.now_wall_ns()
+    match matron.internal.records.write_update_record(m, who, access, pk_val, version, validated, now_ns, csrf_key) {
+        .Ok(_) => matron.internal.web.see_other(detail_url(m.meta.table, raw_id)),
+        .Err(failure) => {
+            if failure is .Forbidden {
+                return gate_error_page(403u16, "Forbidden", "This change is outside your permissions.")
+            }
+            if failure is .Related {
+                return gate_error_page(403u16, "Forbidden", write_failure_message(failure))
+            }
+            if failure is .NotFound {
+                return gate_error_page(404u16, "Not found", "This row does not exist.")
+            }
+            if failure is .Conflict {
+                return gate_error_page(409u16, "Conflict", write_failure_message(failure))
+            }
+            if failure is .Database {
+                return gate_error_page(500u16, "Database error", write_failure_message(failure))
+            }
+            form_response(
+                m,
+                who,
+                400u16,
+                "Edit: ${table_label(m.meta.table)}",
+                edit_url(m.meta.table, raw_id),
+                .Some(version),
+                fields,
+                false,
+                false,
+                [],
+                prev_fields,
+                pairs,
+                [],
+                write_failure_message(failure),
+                "Save",
+                detail_url(m.meta.table, raw_id),
+                .Some(raw_id.clone()),
+                nav,
+            )
+        },
+    }
+}

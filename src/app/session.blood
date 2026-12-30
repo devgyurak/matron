@@ -1,0 +1,124 @@
+/// `Identity.Session`: the built-in login with a session cookie.
+namespace matron
+
+/// Built-in session identity over `matron_admin_accounts` and `matron_admin_sessions`.
+pub layer Identity.Session: Identity needs { sql.Db, std.sys.Random, std.sys.Clock } {
+    let attempts: std.sync.Mutex<Map<str, matron.internal.session.LoginAttempt>> = std.sync.Mutex.new<Map<str, matron.internal.session.LoginAttempt>>(Map.new<str, matron.internal.session.LoginAttempt>())
+
+    fn identify(req: http.Request) -> Option<Principal> fails { AuthError } {
+        let token: str = match matron.internal.web.cookie(req, matron.internal.session.SESSION_COOKIE_NAME) {
+            .Some(t) => t,
+            .None => return .None,
+        }
+        if token.len() == 0u64 {
+            return .None
+        }
+        let token_hash: str = matron.internal.base.sha256_hex(token)
+        let now_ns: i64 = matron.internal.base.now_wall_ns()
+        match matron.internal.db.session_lookup(token_hash, now_ns) {
+            .Ok(.Some(row)) => .Some(Principal { id: row.username, label: row.label, roles: row.roles }),
+            .Ok(.None) => .None,
+            .Err(_) => fail AuthError { message: "session store unavailable" },
+        }
+    }
+
+    fn authenticate(username: str, password: str) -> Option<LoginGrant> fails { AuthError } {
+        let map_key: str = matron.internal.base.sha256_hex(username)
+        let now_mono: u64 = std.sys.Clock.now()
+        if !matron.internal.session.username_valid(username) {
+            let _ = matron.internal.session.password_hash_hex(password, matron.internal.session.DUMMY_SALT)
+            return .None
+        }
+        let account: Option<matron.internal.base.AccountRow> = match matron.internal.db.account_lookup(username) {
+            .Ok(a) => a,
+            .Err(_) => fail AuthError { message: "session store unavailable" },
+        }
+        let exists: bool = account is .Some { .. }
+        let label: str = match account {
+            .Some(a) => a.label.clone(),
+            .None => "",
+        }
+        let salt: str = match account {
+            .Some(a) => a.salt.clone(),
+            .None => matron.internal.session.DUMMY_SALT,
+        }
+        let stored_hash: str = match account {
+            .Some(a) => a.hash.clone(),
+            .None => matron.internal.session.DUMMY_HASH,
+        }
+        if exists {
+            if !matron.internal.session.reserve_login_attempt(attempts, map_key, now_mono, matron.internal.session.MAX_LOGIN_TRACKED) {
+                let _ = matron.internal.session.password_hash_hex(password, salt)
+                return .None
+            }
+        }
+        let computed: str = match matron.internal.session.password_hash_hex(password, salt) {
+            .Some(h) => h,
+            .None => fail AuthError { message: "session store unavailable" },
+        }
+        let valid: bool = exists && matron.internal.base.ct_eq_str(computed, stored_hash)
+        if !valid {
+            return .None
+        }
+        attempts.with(|mut m: Map<str, matron.internal.session.LoginAttempt>| -> () {
+            let _ = m.remove(map_key)
+        })
+        let roles: Vec<str> = match matron.internal.db.session_roles(username.clone()) {
+            .Ok(r) => r,
+            .Err(_) => fail AuthError { message: "session store unavailable" },
+        }
+        .Some(LoginGrant {
+            principal: Principal { id: username.clone(), label, roles },
+            credential: stored_hash,
+        })
+    }
+
+    fn open_session(grant: LoginGrant) -> Option<SessionTicket> fails { AuthError } {
+        let token: str = match matron.internal.base.random_hex(32u64) {
+            .Some(t) => t,
+            .None => fail AuthError { message: "session store unavailable" },
+        }
+        let token_hash: str = matron.internal.base.sha256_hex(token)
+        let now_ns: i64 = matron.internal.base.now_wall_ns()
+        let expires_at: i64 = if now_ns > std.i64.MAX - matron.internal.session.SESSION_TTL_NS {
+            std.i64.MAX
+        } else {
+            now_ns + matron.internal.session.SESSION_TTL_NS
+        }
+        match matron.internal.db.session_create(grant.principal.id, grant.principal.label, token_hash, expires_at, grant.credential) {
+            .Ok(1i64) => {},
+            .Ok(_) => return .None,
+            .Err(_) => fail AuthError { message: "session store unavailable" },
+        }
+        .Some(SessionTicket {
+            token,
+            principal: Principal {
+                id: grant.principal.id.clone(),
+                label: grant.principal.label.clone(),
+                roles: grant.principal.roles.clone(),
+            },
+        })
+    }
+
+    fn logout(token: str) -> () fails { AuthError } {
+        if token.len() == 0u64 {
+            return
+        }
+        let token_hash: str = matron.internal.base.sha256_hex(token)
+        match matron.internal.db.session_delete(token_hash) {
+            .Ok(_) => {},
+            .Err(_) => fail AuthError { message: "session store unavailable" },
+        }
+    }
+
+    fn session_enabled() -> bool {
+        true
+    }
+
+    fn required_tables() -> Vec<str> {
+        let tables: Vec<str> = Vec.with_capacity<str>(2u64)
+        tables.push(ADMIN_ACCOUNTS_TABLE.clone())
+        tables.push(ADMIN_SESSIONS_TABLE.clone())
+        tables
+    }
+}

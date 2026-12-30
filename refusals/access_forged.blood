@@ -1,0 +1,7 @@
+/// An access built outside the access layer, without asking Policy: privacy_violation.
+/// expect: priv struct literal is sealed
+namespace matron.refusals
+
+priv fn bad() -> matron.internal.access.Access {
+    matron.internal.access.Access { action: matron.Action.Delete, table: "products", condition: .None }
+}

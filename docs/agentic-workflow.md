@@ -7,19 +7,20 @@ Claude Code, Codex and opencode follow the same instructions, the same hook prog
 | Content | Source | Claude Code | Codex | opencode |
 | --- | --- | --- | --- | --- |
 | Instructions | `AGENTS.md` | through `CLAUDE.md` | directly | directly |
-| Skills | `.agents/skills/` | link `.claude/skills` | directly | directly |
+| Skills | `.agents/skills/` | `.claude/skills/` (generated) | directly | directly |
 | Rules by path | `.agents/rules/` | edit hook | edit hook | edit hook |
 | Subagents | `.agents/subagents/` | `.claude/agents/` (generated) | `.codex/agents/` (generated) | `.opencode/agents/` (generated) |
 | Hooks | `scripts/agentic/hook.py` | `.claude/settings.json` | `.codex/hooks.json` | `.opencode/plugins/matron.js` |
 | Subagent limits | `scripts/agentic/guard.py` | asks the user | refuses; threads limited in `.codex/config.toml` | `opencode.jsonc` asks the user |
 
-Only the subagent files are generated, because each tool wants its own format. `gen_agents.py` writes them and the gate compares them.
+Two things are generated: the subagents, because each tool wants its own format, and the skills of Claude Code, because it reads them only from `.claude/skills/`. `gen_agents.py` writes them and the gate compares them. A symbolic link will not do: `blood pkg lock` refuses a repository that contains one, so nobody could use Matron as a package.
 
 ## First use
 
 1. `scripts/setup_blood.sh`. Needs Python 3.11 or later, git, curl, clang, and Node for the tests of the opencode plugin.
-2. `pre-commit install`
-3. Claude Code: accept the trust question for the folder. Codex: trust the project, then review and trust the hooks with `/hooks`; Codex asks again whenever `.codex/hooks.json` changes. opencode: nothing; it loads the plugin by itself.
+2. `scripts/blood pkg fetch` to download the packages pinned in `package.lock`.
+3. `pre-commit install`
+4. Claude Code: accept the trust question for the folder. Codex: trust the project, then review and trust the hooks with `/hooks`; Codex asks again whenever `.codex/hooks.json` changes. opencode: nothing; it loads the plugin by itself.
 
 Without the trust in Codex no hook runs there. The commit hooks and CI still apply.
 
@@ -46,13 +47,20 @@ State is in `.git/agentic/`. Deleting that folder is safe.
 
 | Group | Fails when |
 | --- | --- |
-| `static` | A generated subagent differs from its source, a link in a document is broken, text is not in English, a file may hold secrets and is not ignored, or Blood source outside `refusals/` breaks a rule: `raw_trusted`, `sql` or `http` calls outside `src/official/`, test names and parts, `@skip`. This is a text search and can miss unusual code |
+| `static` | A generated subagent or skill differs from its source, the repository contains a symbolic link, a link in a document is broken, text is not in English (except translations, `*.ko.md`), a file may hold secrets and is not ignored, or Blood source outside `refusals/` breaks a rule: `raw_trusted`, `sql` or `http` calls outside `src/official/`, a reference to a higher [layer](architecture.md#layers), test names and parts, `@skip`. This is a text search and can miss unusual code |
 | `blood` | `blood check`, `lint` or `test` fails, fewer tests ran than the files hold, or a file in `refusals/` compiles or is refused for another or an additional reason |
 | `selftest` | The tests of hooks, guard, checks or the opencode plugin fail |
 
 ### Tests that need PostgreSQL
 
-They carry `@tag("live_pg")` and the gate leaves them out. None exists yet. Whoever adds the first one also adds a job with a PostgreSQL service to `.github/workflows/ci.yml`.
+They carry `@tag("live_pg")` and the gate leaves them out. The live tests in the
+`src/tests/live_pg*_tests.blood` files run against
+`MATRON_TEST_PG_URL` (default `postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable`).
+The `postgres` job in `.github/workflows/ci.yml` starts a PostgreSQL 17 service, runs
+`scripts/blood test --tag live_pg`, and runs `scripts/smoke_example.sh` against the example app;
+the Ubuntu gate job also smokes the example on SQLite with the same script. Locally, start a
+disposable container, point the variable at it, run the same command and remove the container
+afterwards.
 
 ## Subagents
 

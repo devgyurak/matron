@@ -1,0 +1,422 @@
+/// Request gate tests: identity, policy, failure status, and no work before both allow.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "gate_items")
+priv struct GateItem {
+    priv id: i64,
+    priv name: str,
+}
+
+priv layer GateSite(move login: str): Site {
+    fn models() -> Vec<Model> {
+        let g = GateItem.c()
+        [
+            matron.model<GateItem>(.{
+                list: [matron.col(g.id), matron.col(g.name)],
+                search: [matron.col(g.name)],
+            }),
+        ]
+    }
+    fn login_url() -> str {
+        login.clone()
+    }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "gate_other")
+priv struct GateOther {
+    priv id: i64,
+    priv name: str,
+}
+
+priv layer GateTwoSite: Site {
+    fn models() -> Vec<Model> {
+        let g = GateItem.c()
+        let o = GateOther.c()
+        [
+            matron.model<GateItem>(.{
+                list: [matron.col(g.id), matron.col(g.name)],
+                search: [matron.col(g.name)],
+            }),
+            matron.model<GateOther>(.{
+                list: [matron.col(o.id), matron.col(o.name)],
+                search: [matron.col(o.name)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer GateOnlyPolicy(move allowed: str): Policy {
+    fn allows(_who: Principal, _action: Action, table: str) -> bool {
+        table == allowed
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer GateNoIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .None
+    }
+}
+
+priv layer GateIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u-1", label: "User One" })
+    }
+}
+
+priv layer GateFailingIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> fails { AuthError } {
+        fail AuthError { message: "identity unavailable" }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum GatePolicyMode {
+    Allow,
+    Deny,
+    Fail,
+}
+
+priv service GatePolicyCtrl {
+    fn calls() -> u64
+}
+
+priv layer GatePolicy(move mode: GatePolicyMode): Policy, GatePolicyCtrl {
+    let counter: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0u64)
+
+    fn allows(_who: Principal, action: Action, _table: str) -> bool fails { AuthError } {
+        let _ = counter.with(|mut n: u64| -> u64 { n += 1u64; n })
+        match mode {
+            .Allow => action is .Read,
+            .Deny => false,
+            .Fail => fail AuthError { message: "policy unavailable" },
+        }
+    }
+
+    fn calls() -> u64 {
+        counter.with(|mut n: u64| -> u64 { n })
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv service GateViewsCtrl {
+    fn calls() -> u64
+}
+
+priv layer GateViewsSpy: Views, GateViewsCtrl needs { Views } {
+    let counter: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0u64)
+
+    fn top_banner() -> html.Html {
+        let _ = counter.with(|mut n: u64| -> u64 { n += 1u64; n })
+        html"<p>GATE-BANNER</p>"
+    }
+
+    fn above_list(_table: str) -> html.Html {
+        let _ = counter.with(|mut n: u64| -> u64 { n += 1u64; n })
+        html"<p>GATE-ABOVE</p>"
+    }
+
+    fn beside_detail(_table: str) -> html.Html {
+        let _ = counter.with(|mut n: u64| -> u64 { n += 1u64; n })
+        html"<p>GATE-BESIDE</p>"
+    }
+
+    fn calls() -> u64 {
+        counter.with(|mut n: u64| -> u64 { n })
+    }
+}
+
+priv fn gate_get(path: str) -> http.TestRes needs { App } {
+    http.call_req(http.TestReq.get(path))
+}
+
+test "given no identity, when a list is requested, then the response redirects to the login url" {
+    // Given
+    // When
+    provide { GateSite("/sign-in"), GateNoIdentity, GatePolicy(.Allow), GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/gate_items")
+        // Then
+        assert res.status == 302u16
+        assert res.header("location") == Option<view str>.Some("/sign-in")
+        assert res.has_header("content-security-policy")
+        assert GatePolicyCtrl.calls() == 0u64
+        assert GateViewsCtrl.calls() == 0u64
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given no identity, when the login url itself is requested, then it is 401 without a loop" {
+    // Given
+    // When
+    provide { GateSite("/login"), GateNoIdentity, GatePolicy(.Allow), GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/login")
+        // Then
+        assert res.status == 401u16
+        assert res.header("location") is .None
+        assert res.has_header("content-security-policy")
+        assert GatePolicyCtrl.calls() == 0u64
+        assert GateViewsCtrl.calls() == 0u64
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given a login url with a query, when that url arrives without identity, then it is 401" {
+    // Given
+    // When
+    provide { GateSite("/login?next=%2Fproducts"), GateNoIdentity, GatePolicy(.Allow), GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/login?next=%2Fproducts")
+        // Then
+        assert res.status == 401u16
+        assert res.header("location") is .None
+        assert GatePolicyCtrl.calls() == 0u64
+    }
+}
+
+test "given an absolute login url, when its path arrives without identity, then it redirects to the external login" {
+    // Given
+    // When
+    provide { GateSite("https://auth.example.test/login"), GateNoIdentity, GatePolicy(.Allow), GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/login")
+        // Then
+        assert res.status == 302u16
+        assert res.header("location") == Option<view str>.Some("https://auth.example.test/login")
+        assert GatePolicyCtrl.calls() == 0u64
+    }
+}
+
+test "given a host only absolute login url, when the index arrives without identity, then it redirects" {
+    // Given
+    // When
+    provide { GateSite("https://sso.example.com"), GateNoIdentity, GatePolicy(.Allow), GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/")
+        // Then
+        assert res.status == 302u16
+        assert res.header("location") == Option<view str>.Some("https://sso.example.com")
+        assert GatePolicyCtrl.calls() == 0u64
+    }
+}
+
+test "given identity fails to decide, when a list is requested, then the response is 503 before policy and db" {
+    // Given
+    // When
+    provide { GateSite("/login"), GateFailingIdentity, GatePolicy(.Allow), GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/gate_items")
+        // Then
+        assert res.status == 503u16
+        assert res.has_header("content-security-policy")
+        assert GatePolicyCtrl.calls() == 0u64
+        assert GateViewsCtrl.calls() == 0u64
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given policy denies, when a list is requested, then the response is 403 before db and views" {
+    // Given
+    // When
+    provide { GateSite("/login"), GateIdentity, GatePolicy(.Deny), GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/gate_items")
+        // Then
+        assert res.status == 403u16
+        assert res.has_header("content-security-policy")
+        assert GatePolicyCtrl.calls() == 1u64
+        assert GateViewsCtrl.calls() == 0u64
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given policy fails to decide, when a list is requested, then the response is 503 before db and views" {
+    // Given
+    // When
+    provide { GateSite("/login"), GateIdentity, GatePolicy(.Fail), GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/gate_items")
+        // Then
+        assert res.status == 503u16
+        assert res.has_header("content-security-policy")
+        assert GatePolicyCtrl.calls() == 1u64
+        assert GateViewsCtrl.calls() == 0u64
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given both strategies allow, when a list is requested, then the page is rendered after policy" {
+    // Given
+    // When
+    provide { GateSite("/login"), GateIdentity, GatePolicy(.Allow), GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: ["count"], items: [sql.Record { vals: [sql.Val.Int(0i64)] }] })
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: ["id", "name"], items: [] })
+        let res = gate_get("/gate_items")
+        // Then
+        assert res.status == 200u16
+        assert res.has_header("content-security-policy")
+        // Once for the request and once for the entry in the menu.
+        assert GatePolicyCtrl.calls() == 2u64
+        assert GateViewsCtrl.calls() >= 1u64
+    }
+}
+
+test "given an unknown table, when a list is requested, then policy still runs before not found" {
+    // Given
+    // When
+    provide { GateSite("/login"), GateIdentity, GatePolicy(.Deny), GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/not_registered")
+        // Then
+        assert res.status == 403u16
+        assert GatePolicyCtrl.calls() == 1u64
+        assert GateViewsCtrl.calls() == 0u64
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given the built-in read-only policy, when any principal reads a table, then it is allowed" {
+    // Given
+    let who = Principal { id: "u-1", label: "User One" }
+    // When
+    provide { Policy.ReadOnly } {
+        let allowed = Policy.allows(who, Action.Read, "gate_items")?
+        // Then
+        assert allowed
+    }
+}
+
+test "given no identity, when the index is requested, then it redirects to login" {
+    // Given
+    // When
+    provide { GateTwoSite, GateNoIdentity, Policy.ReadOnly, GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/")
+        // Then
+        assert res.status == 302u16
+        assert res.header("location") == Option<view str>.Some("/login")
+        assert GateViewsCtrl.calls() == 0u64
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given policy denies all models, when the index is requested, then it is 403" {
+    // Given
+    // When
+    provide { GateTwoSite, GateIdentity, GatePolicy(.Deny), GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/")
+        // Then
+        assert res.status == 403u16
+        assert GateViewsCtrl.calls() == 0u64
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given policy fails on the index, when it is requested, then it is 503" {
+    // Given
+    // When
+    provide { GateTwoSite, GateIdentity, GatePolicy(.Fail), GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/")
+        // Then
+        assert res.status == 503u16
+        assert GateViewsCtrl.calls() == 0u64
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given policy allows one model, when the index is requested, then only that model appears" {
+    // Given
+    // When
+    provide { GateTwoSite, GateIdentity, GateOnlyPolicy("gate_items"), GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let res = gate_get("/")
+        let body = res.body_text() ?? ""
+        // Then
+        assert res.status == 200u16
+        assert body.contains("gate_items")
+        assert !body.contains("gate_other")
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given an absolute login url on the same host, when its path arrives without identity, then it is 401" {
+    // Given
+    // When
+    provide { GateSite("https://admin.example.test/login"), GateNoIdentity, GatePolicy(.Allow), GateViewsSpy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        let res = http.call_req(http.TestReq.get("/login").host("admin.example.test"))
+        // Then
+        assert res.status == 401u16
+        assert res.header("location") is .None
+        assert GatePolicyCtrl.calls() == 0u64
+    }
+}
+
+test "given login urls, when they are validated, then only origin relative or absolute http urls pass" {
+    // Given
+    // When
+    // Then
+    assert valid_login_url("/login")
+    assert valid_login_url("/login?next=%2F")
+    assert valid_login_url("https://sso.example.com/login")
+    assert !valid_login_url("")
+    assert !valid_login_url("?login=1")
+    assert !valid_login_url("login")
+    assert !valid_login_url("//sso.example.com/login")
+    assert !valid_login_url("/\\evil.com")
+    assert !valid_login_url("/login\nnext")
+}
+
+test "given the read-only policy, when write actions are asked, then they are denied" {
+    // Given
+    let who = Principal { id: "u-1", label: "User One" }
+    // When
+    provide { Policy.ReadOnly } {
+        let create = Policy.allows(who, Action.Create, "gate_items")?
+        let update = Policy.allows(who, Action.Update, "gate_items")?
+        let delete = Policy.allows(who, Action.Delete, "gate_items")?
+        // Then
+        assert !create
+        assert !update
+        assert !delete
+    }
+}
+
+test "given the full policy, when every action is asked, then all are allowed" {
+    // Given
+    let who = Principal { id: "u-1", label: "User One" }
+    // When
+    provide { Policy.Full } {
+        let read = Policy.allows(who, Action.Read, "gate_items")?
+        let create = Policy.allows(who, Action.Create, "gate_items")?
+        let update = Policy.allows(who, Action.Update, "gate_items")?
+        let delete = Policy.allows(who, Action.Delete, "gate_items")?
+        // Then
+        assert read
+        assert create
+        assert update
+        assert delete
+    }
+}

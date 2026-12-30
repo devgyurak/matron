@@ -1,0 +1,15 @@
+/// Action registered with a table name string instead of a typed column: type_mismatch.
+/// expect: expected `sql.Col<?0>`
+/// expect: found `str`
+namespace matron.refusals
+
+@derive(sql.Table)
+@sql.Table(name: "refusal_action_items")
+priv struct RefusalActionItem {
+    priv id: i64,
+    priv name: str,
+}
+
+priv fn bad() -> matron.ModelAction {
+    matron.action("refusal_action_items", "archive", "Archive")
+}

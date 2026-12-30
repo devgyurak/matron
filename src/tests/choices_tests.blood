@@ -1,0 +1,254 @@
+/// Enum choice registration, rendering and validation tests.
+namespace matron
+
+@derive(Copy, Eq, Show)
+pub enum ChoiceStatus {
+    Draft,
+    Published,
+    Archived,
+}
+
+impl sql.ToVal for ChoiceStatus {
+    fn to_val(v: ChoiceStatus) -> sql.Val fails { sql.Error } {
+        match v {
+            .Draft => sql.Val.Text("draft"),
+            .Published => sql.Val.Text("published"),
+            .Archived => sql.Val.Text("archived"),
+        }
+    }
+}
+
+impl sql.FromVal for ChoiceStatus {
+    fn from_val(v: sql.Val) -> ChoiceStatus fails { sql.Error } {
+        match v {
+            sql.Val.Text(s) => {
+                if s == "draft" { ChoiceStatus.Draft }
+                else if s == "published" { ChoiceStatus.Published }
+                else if s == "archived" { ChoiceStatus.Archived }
+                else { fail sql.Error.Decode }
+            },
+            _ => fail sql.Error.Decode,
+        }
+    }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "choice_orders")
+priv struct ChoiceOrder {
+    priv id: i64,
+    priv name: str,
+    priv status: ChoiceStatus,
+    priv opt_status: Option<ChoiceStatus>,
+}
+
+priv layer ChoiceSite: Site {
+    fn models() -> Vec<Model> {
+        let o = ChoiceOrder.c()
+        [
+            matron.model<ChoiceOrder>(.{
+                list: [matron.col(o.id), matron.col(o.name), matron.col(o.status), matron.col(o.opt_status)],
+                form: [
+                    matron.input(o.id),
+                    matron.input(o.name),
+                    matron.choices(o.status, [
+                        matron.choice(ChoiceStatus.Draft, "Draft order"),
+                        matron.choice(ChoiceStatus.Published, "Published order"),
+                    ]),
+                    matron.optional_choices(o.opt_status, [
+                        matron.choice(ChoiceStatus.Draft, "Draft order"),
+                        matron.choice(ChoiceStatus.Published, "Published order"),
+                    ]),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv fn choice_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE choice_orders (id BIGINT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, opt_status TEXT)")?
+    let _ = sql.migrate(migrations(1i64))?
+}
+
+test "given an enum column, when the new form renders, then every registered choice label and value is shown" {
+    // Given
+    provide { ChoiceSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        choice_setup()?
+        // When
+        let form = write_get("/~matron/choice_orders/new")
+        let body = write_body(form)
+        // Then
+        assert form.status == 200u16
+        assert body.contains("<select name=\"status\">")
+        assert body.contains("value=\"draft\"")
+        assert body.contains("Draft order")
+        assert body.contains("value=\"published\"")
+        assert body.contains("Published order")
+        assert body.contains("<select name=\"opt_status\">")
+        assert body.contains(">NULL</option>")
+    }
+}
+
+test "given valid enum choices, when a row is created, then the custom enum value is stored" {
+    // Given
+    provide { ChoiceSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        choice_setup()?
+        let form = write_get("/~matron/choice_orders/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/choice_orders/new", "csrf_token=${csrf}&id=1&name=First&status=published&opt_status=")
+        let status: str = sql.scalar("SELECT status FROM choice_orders WHERE id = 1", [])?
+        let opt: Option<str> = sql.scalar_opt("SELECT opt_status FROM choice_orders WHERE id = 1", [])?
+        // Then
+        assert res.status == 303u16
+        assert status == "published"
+        assert opt is .None
+    }
+}
+
+test "given an enum column, when an unregistered value is posted, then it is rejected and no row is written" {
+    // Given
+    provide { ChoiceSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        choice_setup()?
+        let form = write_get("/~matron/choice_orders/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/choice_orders/new", "csrf_token=${csrf}&id=2&name=Bad&status=archived&opt_status=")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM choice_orders", [])?
+        let body = write_body(res)
+        // Then
+        assert res.status == 400u16
+        assert body.contains("Invalid value")
+        assert count == 0i64
+    }
+}
+
+test "given an existing value outside the list, when another field is edited, then the stored value stays and is shown as-is" {
+    // Given
+    provide { ChoiceSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        choice_setup()?
+        sql.exec("INSERT INTO choice_orders (id, name, status, opt_status) VALUES (1, 'Old', 'archived', 'archived')", [])?
+        let form = write_get("/~matron/choice_orders/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/choice_orders/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&status=archived&opt_status=archived")
+        let status: str = sql.scalar("SELECT status FROM choice_orders WHERE id = 1", [])?
+        let opt: Option<str> = sql.scalar_opt("SELECT opt_status FROM choice_orders WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert html.contains("<option value=\"archived\" selected>archived</option>")
+        assert res.status == 303u16
+        assert status == "archived"
+        assert opt is .Some("archived")
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+test "given an out of list stored value, when it is changed to another out of list value, then it is rejected" {
+    // Given
+    provide { ChoiceSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        choice_setup()?
+        sql.exec("INSERT INTO choice_orders (id, name, status, opt_status) VALUES (1, 'Old', 'archived', NULL)", [])?
+        let form = write_get("/~matron/choice_orders/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/choice_orders/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Old&status=bogus&opt_status=")
+        let status: str = sql.scalar("SELECT status FROM choice_orders WHERE id = 1", [])?
+        // Then
+        assert res.status == 400u16
+        assert status == "archived"
+    }
+}
+
+test "given a nullable enum, when the empty option is posted, then NULL is stored" {
+    // Given
+    provide { ChoiceSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        choice_setup()?
+        sql.exec("INSERT INTO choice_orders (id, name, status, opt_status) VALUES (1, 'Old', 'draft', 'published')", [])?
+        let form = write_get("/~matron/choice_orders/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/choice_orders/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Old&status=draft&opt_status=")
+        let opt: Option<str> = sql.scalar_opt("SELECT opt_status FROM choice_orders WHERE id = 1", [])?
+        // Then
+        assert res.status == 303u16
+        assert opt is .None
+    }
+}
+
+test "given an optional enum with a stored empty string outside the list, when another field is edited, then the empty string stays" {
+    // Given
+    provide { ChoiceSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        choice_setup()?
+        sql.exec("INSERT INTO choice_orders (id, name, status, opt_status) VALUES (1, 'Old', 'draft', '')", [])?
+        let form = write_get("/~matron/choice_orders/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/choice_orders/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&status=draft&opt_status=__matron_enum_empty_value__")
+        let opt: Option<str> = sql.scalar_opt("SELECT opt_status FROM choice_orders WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert html.contains("(empty string)")
+        assert res.status == 303u16
+        let kept: bool = match opt {
+            .Some(v) => v.len() == 0u64,
+            .None => false,
+        }
+        assert kept
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "choice_flags")
+priv struct ChoiceFlag {
+    priv id: i64,
+    priv active: bool,
+}
+
+priv layer ChoiceBoolSite: Site {
+    fn models() -> Vec<Model> {
+        let f = ChoiceFlag.c()
+        [
+            matron.model<ChoiceFlag>(.{
+                list: [matron.col(f.id), matron.col(f.active)],
+                form: [
+                    matron.input(f.id),
+                    matron.choices(f.active, [
+                        matron.choice(true, "Yes"),
+                        matron.choice(false, "No"),
+                    ]),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+test "given a boolean enum stored as a SQLite integer, when the edit form renders, then the registered choice is selected" {
+    // Given
+    provide { ChoiceBoolSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE choice_flags (id BIGINT PRIMARY KEY, active BOOLEAN NOT NULL)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO choice_flags (id, active) VALUES (1, 1)")?
+        // When
+        let form = write_get("/~matron/choice_flags/edit?id=1")
+        let body = write_body(form)
+        // Then
+        assert form.status == 200u16
+        assert body.contains("value=\"true\" selected>Yes</option>")
+        assert !body.contains(">1</option>")
+    }
+}

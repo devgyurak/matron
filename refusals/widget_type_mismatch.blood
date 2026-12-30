@@ -1,0 +1,16 @@
+/// A widget function with the wrong value type: type_mismatch.
+/// expect: expected `str`
+/// expect: i64
+namespace matron.refusals
+
+@derive(sql.Table)
+@sql.Table(name: "refusal_widgets")
+priv struct RefusalWidget {
+    priv id: i64,
+    priv email: str,
+}
+
+priv fn bad() -> matron.FormField {
+    let u = RefusalWidget.c()
+    matron.widget(u.email, { name, value: i64 => html"$value" })
+}

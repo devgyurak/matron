@@ -1,0 +1,282 @@
+/// Asks Policy before a request reaches a screen.
+namespace matron
+
+/// The permit for an action, or the `403` or `503` page that answers instead.
+priv fn gate_permit(who: Principal, action: Action, table: str) -> Result<matron.internal.access.Permit, http.Response> needs { Policy } {
+    match matron.internal.access.decide(who, action, table) {
+        .Allowed(permit) => .Ok(permit),
+        .Denied => .Err(matron.internal.screens.gate_error_page(403u16, "Forbidden", "You may not perform this action on this table.")),
+        .Failed => .Err(matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide.")),
+    }
+}
+
+/// The permit when the action is allowed, `None` when it is denied, or the `503` page.
+priv fn gate_optional(who: Principal, action: Action, table: str) -> Result<Option<matron.internal.access.Permit>, http.Response> needs { Policy } {
+    match matron.internal.access.decide(who, action, table) {
+        .Allowed(permit) => .Ok(.Some(permit)),
+        .Denied => .Ok(.None),
+        .Failed => .Err(matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide.")),
+    }
+}
+
+priv fn login_same_page(login: str, request_path: str, request_host: str) -> bool {
+    if login.len() == 0u64 {
+        return false
+    }
+    if login.starts_with("/") && !login.starts_with("//") {
+        let bs: [u8] = login
+        let cut: u64 = bs.len()
+        for i in 0u64..bs.len() {
+            if cut == bs.len() && (bs[i] == '?' || bs[i] == '#') {
+                cut = i
+            }
+        }
+        let path: str = login[0..cut].clone()
+        return path == request_path
+    }
+    if login.starts_with("http://") || login.starts_with("https://") {
+        let parsed = match (try std.url.parse(login)) {
+            .Ok(u) => move u,
+            .Err(_) => return false,
+        }
+        if parsed.host.len() == 0u64 || request_host.len() == 0u64 {
+            return false
+        }
+        let host_probe: str = "${parsed.scheme}://${request_host}"
+        let probe = match (try std.url.parse(host_probe)) {
+            .Ok(u) => move u,
+            .Err(_) => return false,
+        }
+        if parsed.host != probe.host || parsed.port != probe.port {
+            return false
+        }
+        let login_path: str = if parsed.path.len() == 0u64 { "/" } else { parsed.path.clone() }
+        return login_path == request_path
+    }
+    false
+}
+
+priv fn valid_relative_login(login: str) -> bool {
+    let bs: [u8] = login
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        if b == '\\' || b < 32u8 || b == 127u8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn valid_login_url(login: str) -> bool {
+    if login.len() == 0u64 {
+        return false
+    }
+    if login.starts_with("/") && !login.starts_with("//") {
+        return valid_relative_login(login)
+    }
+    if login.starts_with("http://") || login.starts_with("https://") {
+        return match (try std.url.parse(login)) {
+            .Ok(u) => u.host.len() > 0u64,
+            .Err(_) => false,
+        }
+    }
+    false
+}
+
+priv fn gate_model_index(models: Vec<Model>, table: str) -> Option<u64> {
+    for i in 0u64..models.len() {
+        if models[i].meta.table == table {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn gate_index(who: Principal) -> http.Response needs { Site, Identity, Policy, Views, std.sys.Clock } {
+    let models: Vec<Model> = Site.models()
+    let nav: matron.internal.screens.Nav = match matron.internal.screens.nav_for(who, "/") {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    if models.len() == 0u64 && !nav.has_page {
+        match matron.internal.access.decide(who, Action.Read, "") {
+            .Denied => return matron.internal.screens.gate_error_page(403u16, "Forbidden", "You may not read this table."),
+            .Failed => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            .Allowed(_) => {},
+        }
+    }
+    if models.len() > 0u64 && nav.tables.len() == 0u64 && !nav.has_page {
+        return matron.internal.screens.gate_error_page(403u16, "Forbidden", "You may not read this table.")
+    }
+    let entries: Vec<matron.internal.screens.IndexEntry> = []
+    for i in 0u64..models.len() {
+        let table: str = models[i].meta.table.clone()
+        if nav.tables.contains(table) {
+            let can_create: bool = false
+            if matron.internal.model.has_form(models[i]) {
+                match gate_optional(who, Action.Create, table) {
+                    .Ok(p) => can_create = p is .Some,
+                    .Err(res) => return res,
+                }
+            }
+            entries.push(matron.internal.screens.IndexEntry { table, can_create })
+        }
+    }
+    matron.internal.screens.screen_index(entries, nav)
+}
+
+priv fn gate_write(
+    who: Principal,
+    rid: u32,
+    req: http.Request,
+) -> http.Response needs { Site, Identity, Policy, Views, sql.Db, std.sys.Clock } {
+    let action: Action = match rid {
+        10u32 | 11u32 => .Create,
+        12u32 | 13u32 => .Update,
+        14u32 | 15u32 => .Delete,
+        _ => .Read,
+    }
+    let table: str = matron.internal.web.decoded_param(req, 0u64) ?? ""
+    let models: Vec<Model> = Site.models()
+    let idx = match gate_model_index(models, table) {
+        .Some(i) => i,
+        .None => {
+            if gate_permit(who, action, table) is .Err(res) {
+                return res
+            }
+            return matron.internal.screens.gate_error_page(404u16, "Not found", "There is no registered model for this table.")
+        },
+    }
+    let model = models[idx]
+    let permit: matron.internal.access.Permit = match gate_permit(who, action, model.meta.table) {
+        .Ok(p) => p,
+        .Err(res) => return res,
+    }
+    match matron.internal.access.decide(who, Action.Read, model.meta.table) {
+        .Allowed(_) => {},
+        .Denied => return matron.internal.screens.gate_error_page(403u16, "Forbidden", "You may not perform this action on this table."),
+        .Failed => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
+    if !matron.internal.model.has_form(model) {
+        return matron.internal.screens.gate_error_page(403u16, "Forbidden", "This model has no writable fields.")
+    }
+    if (rid == 12u32 || rid == 13u32) && !matron.internal.model.has_editable_form(model) {
+        return matron.internal.screens.gate_error_page(403u16, "Forbidden", "This model has no editable fields.")
+    }
+    match rid {
+        10u32 => matron.internal.screens.screen_new_get(model, req, who, permit),
+        11u32 => matron.internal.screens.screen_new_post(model, req, who, permit),
+        12u32 => matron.internal.screens.screen_edit_get(model, req, who, permit),
+        13u32 => matron.internal.screens.screen_edit_post(model, req, who, permit),
+        14u32 => matron.internal.screens.screen_delete_get(model, req, who, permit),
+        15u32 => matron.internal.screens.screen_delete_post(model, req, who, permit),
+        _ => matron.internal.screens.gate_error_page(404u16, "Not found", "No route."),
+    }
+}
+
+priv fn gate_model(
+    who: Principal,
+    rid: u32,
+    req: http.Request,
+) -> http.Response needs { Site, Identity, Policy, Views, sql.Db, std.sys.Clock } {
+    let table: str = matron.internal.web.decoded_param(req, 0u64) ?? ""
+    let models: Vec<Model> = Site.models()
+    let idx = match gate_model_index(models, table) {
+        .Some(i) => i,
+        .None => {
+            if gate_permit(who, Action.Read, table) is .Err(res) {
+                return res
+            }
+            return matron.internal.screens.gate_error_page(404u16, "Not found", "There is no registered model for this table.")
+        },
+    }
+    let model = models[idx]
+    let permit: matron.internal.access.Permit = match gate_permit(who, Action.Read, model.meta.table) {
+        .Ok(p) => p,
+        .Err(res) => return res,
+    }
+    let has_form: bool = matron.internal.model.has_form(model)
+    if rid == 1u32 {
+        let create: Option<matron.internal.access.Permit> = .None
+        if has_form {
+            match gate_optional(who, Action.Create, model.meta.table) {
+                .Ok(p) => create = p,
+                .Err(res) => return res,
+            }
+        }
+        return matron.internal.screens.screen_list(model, req, create is .Some, who, permit)
+    }
+    let update: Option<matron.internal.access.Permit> = .None
+    let delete: Option<matron.internal.access.Permit> = .None
+    if has_form {
+        if matron.internal.model.has_editable_form(model) {
+            match gate_optional(who, Action.Update, model.meta.table) {
+                .Ok(p) => update = p,
+                .Err(res) => return res,
+            }
+        }
+        match gate_optional(who, Action.Delete, model.meta.table) {
+            .Ok(p) => delete = p,
+            .Err(res) => return res,
+        }
+    }
+    let allowed_actions: Vec<ModelAction> = []
+    let model_acts: Vec<ModelAction> = matron.internal.model.actions(model.clone())
+    let act_permit: Option<matron.internal.access.Permit> = .None
+    if model_acts.len() > 0u64 {
+        match gate_optional(who, Action.Update, model.meta.table) {
+            .Ok(p) => act_permit = p,
+            .Err(res) => return res,
+        }
+    }
+    for ai in 0u64..model_acts.len() {
+        let act = model_acts[ai].clone()
+        match matron.internal.access.decide_action(who, act.name, model.meta.table) {
+            .Allowed => if act_permit is .Some { allowed_actions.push(act) },
+            .Denied => {},
+            .Failed => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        }
+    }
+    matron.internal.screens.screen_detail(model, req, who, permit, update, delete, act_permit, allowed_actions)
+}
+
+priv fn gate_action(
+    who: Principal,
+    rid: u32,
+    req: http.Request,
+) -> http.Response needs { Site, Identity, Policy, Views, Actions, sql.Db, std.sys.Clock } {
+    let table: str = matron.internal.web.decoded_param(req, 0u64) ?? ""
+    let action_name: str = matron.internal.web.decoded_param(req, 1u64) ?? ""
+    let models: Vec<Model> = Site.models()
+    let idx = match gate_model_index(models, table) {
+        .Some(i) => i,
+        .None => {
+            if gate_permit(who, Action.Read, table) is .Err(res) {
+                return res
+            }
+            return matron.internal.screens.gate_error_page(404u16, "Not found", "There is no registered model for this table.")
+        },
+    }
+    let model = models[idx]
+    if gate_permit(who, Action.Read, model.meta.table) is .Err(res) {
+        return res
+    }
+    let update: matron.internal.access.Permit = match matron.internal.access.decide(who, Action.Update, model.meta.table) {
+        .Allowed(p) => p,
+        .Denied => return matron.internal.screens.gate_error_page(403u16, "Forbidden", "You may not perform this action."),
+        .Failed => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
+    match matron.internal.access.decide_action(who.clone(), action_name.clone(), model.meta.table.clone()) {
+        .Allowed => {},
+        .Denied => return matron.internal.screens.gate_error_page(403u16, "Forbidden", "You may not perform this action."),
+        .Failed => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
+    let act: ModelAction = match matron.internal.model.action_find(model.clone(), action_name) {
+        .Some(a) => a,
+        .None => return matron.internal.screens.gate_error_page(404u16, "Not found", "There is no such action for this model."),
+    }
+    if rid == 30u32 {
+        return matron.internal.screens.screen_action_get(model, act, req, who, update)
+    }
+    matron.internal.screens.screen_action_post(model, act, req, who, update)
+}

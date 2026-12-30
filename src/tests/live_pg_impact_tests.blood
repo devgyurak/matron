@@ -1,0 +1,714 @@
+/// PostgreSQL relation catalog, delete preview and concurrency tests.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "lp_rel_parents")
+priv struct LpRelParent {
+    priv id: i64,
+    priv name: str,
+    priv code: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_rel_setnull")
+priv struct LpRelSetNull {
+    priv id: i64,
+    priv parent_id: Option<i64>,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_rel_nodes")
+priv struct LpRelNode {
+    priv id: i64,
+    priv parent_node_id: Option<i64>,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_rel_cycle_a")
+priv struct LpRelCycleA {
+    priv id: i64,
+    priv b_id: Option<i64>,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_rel_comp_parents")
+priv struct LpRelCompParent {
+    priv id: i64,
+    priv a: i64,
+    priv b: i64,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_conc_parents")
+priv struct LpConcParent {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_sc_parents")
+priv struct LpScParent {
+    priv id: i64,
+    priv a: i64,
+    priv b: i64,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_float_targets")
+priv struct LpFloatTarget {
+    priv id: f64,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_float_orders")
+priv struct LpFloatOrder {
+    priv id: i64,
+    priv target_key: f64,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_sd_parents")
+priv struct LpSdParent {
+    priv id: i64,
+    priv a: i64,
+    priv b: i64,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_f32_targets")
+priv struct LpF32Target {
+    priv id: f32,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_f32_orders")
+priv struct LpF32Order {
+    priv id: i64,
+    priv target_key: f32,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_case_parents")
+priv struct LpCaseParent {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_part_parents_p1")
+priv struct LpPartParentP1 {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_part_parents")
+priv struct LpPartParent {
+    priv id: i64,
+    priv name: str,
+}
+
+priv layer LiveRelSite: Site {
+    fn models() -> Vec<Model> {
+        let p = LpRelParent.c()
+        let s = LpRelSetNull.c()
+        let n = LpRelNode.c()
+        let ca = LpRelCycleA.c()
+        let cp = LpRelCompParent.c()
+        let cc = LpConcParent.c()
+        let scp = LpScParent.c()
+        let ft = LpFloatTarget.c()
+        let fo = LpFloatOrder.c()
+        let sdp = LpSdParent.c()
+        let f32t = LpF32Target.c()
+        let f32o = LpF32Order.c()
+        let cp2 = LpCaseParent.c()
+        let pp1 = LpPartParentP1.c()
+        let pp = LpPartParent.c()
+        [
+            matron.model<LpRelParent>(.{
+                list: [matron.col(p.id), matron.col(p.name)],
+                form: [matron.input(p.id), matron.input(p.name), matron.input(p.code)],
+            }),
+            matron.model<LpRelSetNull>(.{
+                list: [matron.col(s.id), matron.col(s.label), matron.col(s.parent_id)],
+            }),
+            matron.model<LpRelNode>(.{
+                list: [matron.col(n.id), matron.col(n.label)],
+                form: [matron.input(n.id), matron.input(n.label)],
+            }),
+            matron.model<LpRelCycleA>(.{
+                list: [matron.col(ca.id)],
+                form: [matron.input(ca.id)],
+            }),
+            matron.model<LpRelCompParent>(.{
+                list: [matron.col(cp.id), matron.col(cp.label)],
+                form: [matron.input(cp.id), matron.input(cp.label)],
+            }),
+            matron.model<LpConcParent>(.{
+                list: [matron.col(cc.id), matron.col(cc.name)],
+                form: [matron.input(cc.id), matron.input(cc.name)],
+            }),
+            matron.model<LpScParent>(.{
+                list: [matron.col(scp.id), matron.col(scp.a), matron.col(scp.b)],
+                form: [matron.input(scp.id), matron.input(scp.a), matron.input(scp.b)],
+            }),
+            matron.model<LpFloatTarget>(.{
+                list: [matron.col(ft.id), matron.col(ft.label)],
+                form: [matron.input(ft.id), matron.input(ft.label)],
+            }),
+            matron.model<LpFloatOrder>(.{
+                list: [matron.col(fo.id), matron.col(fo.target_key)],
+                form: [matron.input(fo.id), matron.foreign_key(fo.target_key, ft.id, ft.label)],
+            }),
+            matron.model<LpSdParent>(.{
+                list: [matron.col(sdp.id), matron.col(sdp.a), matron.col(sdp.b)],
+                form: [matron.input(sdp.id), matron.input(sdp.a), matron.input(sdp.b)],
+            }),
+            matron.model<LpF32Target>(.{
+                list: [matron.col(f32t.id), matron.col(f32t.label)],
+                form: [matron.input(f32t.id), matron.input(f32t.label)],
+            }),
+            matron.model<LpF32Order>(.{
+                list: [matron.col(f32o.id), matron.col(f32o.target_key)],
+                form: [matron.input(f32o.id), matron.foreign_key(f32o.target_key, f32t.id, f32t.label)],
+            }),
+            matron.model<LpCaseParent>(.{
+                list: [matron.col(cp2.id), matron.col(cp2.name)],
+                form: [matron.input(cp2.id), matron.input(cp2.name)],
+            }),
+            matron.model<LpPartParentP1>(.{
+                list: [matron.col(pp1.id), matron.col(pp1.name)],
+                form: [matron.input(pp1.id), matron.input(pp1.name)],
+            }),
+            matron.model<LpPartParent>(.{
+                list: [matron.col(pp.id), matron.col(pp.name)],
+                form: [matron.input(pp.id), matron.input(pp.name)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv fn lp_drop_all() -> str {
+    "DROP TABLE IF EXISTS lp_rel_multihop, lp_rel_cascade, lp_rel_setnull, lp_rel_setdefault, lp_rel_restrict, lp_rel_noaction, lp_rel_code_child, lp_rel_multi, lp_rel_comp_children, lp_rel_comp_parents, lp_rel_nodes, lp_rel_cycle_a, lp_rel_cycle_b, lp_rel_parents, lp_conc_children, lp_conc_parents, lp_sc_children, lp_sc_parents, lp_float_orders, lp_float_targets, lp_sd_children, lp_sd_parents, lp_f32_orders, lp_f32_targets, lp_case_children, lp_case_parents, lp_part_children, lp_part_parents_p1, lp_part_parents, matron_change_log, matron_row_versions, matron_admin_sessions, matron_admin_accounts, schema_migrations; DROP FUNCTION IF EXISTS lp_conc_sleep()"
+}
+
+priv fn lp_wait_for_delete() -> () needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    std.tasks.sleep(std.time.nanos(250_000_000u64))?
+}
+
+priv fn lp_reset_schema(url: str, schema: str) -> () needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
+    let admin_cfg: pg.Config = pg.Config.from_url(url.clone())?
+    let admin = pg.connect(admin_cfg)?
+    defer pg.Conn.close(move admin)
+    let _ = pg.Conn.exec(mut admin, "DROP SCHEMA IF EXISTS ${schema} CASCADE", [], 0u64, pg.PrepareMode.Auto)?
+    let _ = pg.Conn.exec(mut admin, "CREATE SCHEMA ${schema}", [], 0u64, pg.PrepareMode.Auto)?
+}
+
+@tag("live_pg")
+test "given PostgreSQL relations, when delete preview and execution run, then catalog actions match actual rows and logs" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_rel")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_rel"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script(lp_drop_all())?
+        sql.exec_script("CREATE TABLE lp_rel_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL); CREATE TABLE lp_rel_cascade (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES lp_rel_parents(id) ON DELETE CASCADE, note TEXT); CREATE TABLE lp_rel_multihop (id BIGINT PRIMARY KEY, cascade_id BIGINT NOT NULL REFERENCES lp_rel_cascade(id) ON DELETE CASCADE); CREATE TABLE lp_rel_setnull (id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES lp_rel_parents(id) ON DELETE SET NULL, label TEXT NOT NULL); CREATE TABLE lp_rel_setdefault (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL DEFAULT 2 REFERENCES lp_rel_parents(id) ON DELETE SET DEFAULT); CREATE TABLE lp_rel_restrict (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES lp_rel_parents(id) ON DELETE RESTRICT); CREATE TABLE lp_rel_noaction (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES lp_rel_parents(id) ON DELETE NO ACTION); CREATE TABLE lp_rel_code_child (id BIGINT PRIMARY KEY, parent_code TEXT NOT NULL REFERENCES lp_rel_parents(code) ON DELETE CASCADE); CREATE TABLE lp_rel_multi (id BIGINT PRIMARY KEY, a_id BIGINT NOT NULL REFERENCES lp_rel_parents(id) ON DELETE CASCADE, b_id BIGINT REFERENCES lp_rel_parents(id) ON DELETE SET NULL); CREATE TABLE lp_rel_comp_parents (id BIGINT PRIMARY KEY, a BIGINT NOT NULL, b BIGINT NOT NULL, label TEXT NOT NULL, UNIQUE(a, b)); CREATE TABLE lp_rel_comp_children (id BIGINT PRIMARY KEY, pa BIGINT NOT NULL, pb BIGINT NOT NULL, FOREIGN KEY (pa, pb) REFERENCES lp_rel_comp_parents(a, b) ON DELETE CASCADE); CREATE TABLE lp_rel_nodes (id BIGINT PRIMARY KEY, parent_node_id BIGINT REFERENCES lp_rel_nodes(id) ON DELETE CASCADE, label TEXT NOT NULL); CREATE TABLE lp_rel_cycle_a (id BIGINT PRIMARY KEY, b_id BIGINT); CREATE TABLE lp_rel_cycle_b (id BIGINT PRIMARY KEY, a_id BIGINT); ALTER TABLE lp_rel_cycle_a ADD CONSTRAINT lp_rel_cycle_a_b_fk FOREIGN KEY (b_id) REFERENCES lp_rel_cycle_b(id) ON DELETE CASCADE; ALTER TABLE lp_rel_cycle_b ADD CONSTRAINT lp_rel_cycle_b_a_fk FOREIGN KEY (a_id) REFERENCES lp_rel_cycle_a(id) ON DELETE CASCADE; CREATE TABLE lp_conc_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE lp_conc_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES lp_conc_parents(id) ON DELETE CASCADE)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_rel_parents (id, name, code) VALUES (1, 'Parent One', 'P1'), (2, 'Parent Two', 'P2')")?
+        sql.exec_script("INSERT INTO lp_rel_cascade (id, parent_id, note) VALUES (10, 1, 'secret cascade note'), (11, 1, 'second')")?
+        sql.exec_script("INSERT INTO lp_rel_multihop (id, cascade_id) VALUES (20, 10)")?
+        sql.exec_script("INSERT INTO lp_rel_setnull (id, parent_id, label) VALUES (30, 1, 'Keep Label')")?
+        sql.exec_script("INSERT INTO lp_rel_setdefault (id, parent_id) VALUES (40, 1)")?
+        sql.exec_script("INSERT INTO lp_rel_code_child (id, parent_code) VALUES (50, 'P1')")?
+        sql.exec_script("INSERT INTO lp_rel_multi (id, a_id, b_id) VALUES (60, 1, 1), (61, 2, 1)")?
+        sql.exec_script("INSERT INTO lp_rel_restrict (id, parent_id) VALUES (70, 2)")?
+        sql.exec_script("INSERT INTO lp_rel_noaction (id, parent_id) VALUES (71, 2)")?
+        sql.exec_script("INSERT INTO lp_rel_comp_parents (id, a, b, label) VALUES (1, 10, 20, 'Composite'), (2, 10, 21, 'Other')")?
+        sql.exec_script("INSERT INTO lp_rel_comp_children (id, pa, pb) VALUES (1, 10, 20), (2, 10, 21)")?
+        sql.exec_script("INSERT INTO lp_rel_nodes (id, parent_node_id, label) VALUES (1, NULL, 'root'), (2, 1, 'child'), (3, 2, 'grand')")?
+        sql.exec_script("INSERT INTO lp_rel_cycle_a (id, b_id) VALUES (1, NULL); INSERT INTO lp_rel_cycle_b (id, a_id) VALUES (1, 1); UPDATE lp_rel_cycle_a SET b_id = 1 WHERE id = 1")?
+        let preview = write_get("/~matron/lp_rel_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/lp_rel_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_rel_parents WHERE id = 1", [])?
+        let cascade_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_rel_cascade WHERE parent_id = 1", [])?
+        let multihop_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_rel_multihop WHERE id = 20", [])?
+        let setnull: Option<i64> = sql.scalar_opt("SELECT parent_id FROM lp_rel_setnull WHERE id = 30", [])?
+        let setdefault: i64 = sql.scalar("SELECT parent_id FROM lp_rel_setdefault WHERE id = 40", [])?
+        let code_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_rel_code_child WHERE id = 50", [])?
+        let multi_cascade: i64 = sql.scalar("SELECT COUNT(*) FROM lp_rel_multi WHERE id = 60", [])?
+        let multi_null: Option<i64> = sql.scalar_opt("SELECT b_id FROM lp_rel_multi WHERE id = 61", [])?
+        let logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log", [])?
+        let delete_logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log WHERE action = 'delete'", [])?
+        let update_logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log WHERE action = 'update' AND columns = 'parent_id' OR action = 'update' AND columns = 'b_id'", [])?
+        let leak: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log WHERE columns LIKE '%secret%' OR columns LIKE '%Keep%'", [])?
+        let block_preview = write_get("/~matron/lp_rel_parents/delete?id=2")
+        let block_html = write_body(block_preview)
+        let block_csrf = extract_hidden(block_html, "csrf_token")
+        let block_version = extract_hidden(block_html, "version")
+        let block_post = write_post_form("/~matron/lp_rel_parents/delete?id=2", "csrf_token=${block_csrf}&version=${block_version}")
+        let node_preview = write_get("/~matron/lp_rel_nodes/delete?id=1")
+        let node_html = write_body(node_preview)
+        let node_csrf = extract_hidden(node_html, "csrf_token")
+        let node_version = extract_hidden(node_html, "version")
+        let node_post = write_post_form("/~matron/lp_rel_nodes/delete?id=1", "csrf_token=${node_csrf}&version=${node_version}")
+        let node_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_rel_nodes", [])?
+        let cycle_preview = write_get("/~matron/lp_rel_cycle_a/delete?id=1")
+        let cycle_html = write_body(cycle_preview)
+        let cycle_csrf = extract_hidden(cycle_html, "csrf_token")
+        let cycle_version = extract_hidden(cycle_html, "version")
+        let cycle_post = write_post_form("/~matron/lp_rel_cycle_a/delete?id=1", "csrf_token=${cycle_csrf}&version=${cycle_version}")
+        let cycle_b_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_rel_cycle_b", [])?
+        let comp_preview = write_get("/~matron/lp_rel_comp_parents/delete?id=1")
+        let comp_html = write_body(comp_preview)
+        let comp_csrf = extract_hidden(comp_html, "csrf_token")
+        let comp_version = extract_hidden(comp_html, "version")
+        let comp_post = write_post_form("/~matron/lp_rel_comp_parents/delete?id=1", "csrf_token=${comp_csrf}&version=${comp_version}")
+        let comp_children: i64 = sql.scalar("SELECT COUNT(*) FROM lp_rel_comp_children", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("lp_rel_cascade")
+        assert html.contains("2 row(s)")
+        assert html.contains("Keep Label")
+        assert !html.contains("secret cascade note")
+        assert res.status == 303u16
+        assert parent_count == 0i64
+        assert cascade_count == 0i64
+        assert multihop_count == 0i64
+        assert setnull is .None
+        assert setdefault == 2i64
+        assert code_count == 0i64
+        assert multi_cascade == 0i64
+        assert multi_null is .None
+        assert logs == 9i64
+        assert delete_logs == 6i64
+        assert update_logs == 3i64
+        assert leak == 0i64
+        assert block_preview.status == 200u16
+        assert block_html.contains("lp_rel_restrict")
+        assert block_html.contains("lp_rel_noaction")
+        assert !block_html.contains("type=\"submit\">Delete</button>")
+        assert block_post.status == 409u16
+        assert node_post.status == 303u16
+        assert node_count == 0i64
+        assert cycle_post.status == 303u16
+        assert cycle_b_count == 0i64
+        assert comp_post.status == 303u16
+        assert comp_children == 1i64
+        sql.exec_script(lp_drop_all())?
+    }
+}
+
+@tag("live_pg")
+test "given a PostgreSQL delete in progress, when another connection inserts a child, then it is blocked until the parent is gone" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_conc")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_conc"
+    let cfg2: pg.Config = pg.Config.from_url(url)?
+    cfg2.options = "-c search_path=matron_lp_conc"
+    // When
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script(lp_drop_all())?
+        sql.exec_script("CREATE TABLE lp_conc_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE lp_conc_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES lp_conc_parents(id) ON DELETE CASCADE); CREATE OR REPLACE FUNCTION lp_conc_sleep() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(1.0); RETURN OLD; END'; CREATE TRIGGER lp_conc_delay BEFORE DELETE ON lp_conc_parents FOR EACH ROW EXECUTE FUNCTION lp_conc_sleep()")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec("INSERT INTO lp_conc_parents (id, name) VALUES (1, 'One')", [])?
+        let preview = write_get("/~matron/lp_conc_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let body: str = "csrf_token=${csrf}&version=${version}"
+        let status: u16 = 0u16
+        let insert_rejected: bool = false
+        scope {
+            let conn_b = match (try pg.connect(cfg2)) {
+                .Ok(c) => c,
+                .Err(_) => { assert false; return },
+            }
+            let task = fork { write_post_form("/~matron/lp_conc_parents/delete?id=1", body.clone()) }
+            lp_wait_for_delete() ?? ()
+            let inserted: bool = match (try pg.Conn.exec(mut conn_b, "INSERT INTO lp_conc_children (id, parent_id) VALUES (99, 1)", [], 0u64, pg.PrepareMode.Auto)) {
+                .Ok(_) => true,
+                .Err(_) => false,
+            }
+            insert_rejected = !inserted
+            pg.Conn.close(move conn_b)
+            match std.tasks.Task.join(move task) {
+                .Ok(res) => status = res.status,
+                .Err(_) => status = 0u16,
+            }
+        }
+        let parents: i64 = sql.scalar("SELECT COUNT(*) FROM lp_conc_parents", [])?
+        let children: i64 = sql.scalar("SELECT COUNT(*) FROM lp_conc_children", [])?
+        // Then
+        assert preview.status == 200u16
+        assert status == 303u16
+        assert insert_rejected
+        assert parents == 0i64
+        assert children == 0i64
+        sql.exec_script(lp_drop_all())?
+    }
+}
+
+@tag("live_pg")
+test "given a foreign key from another PostgreSQL schema, when delete previews, then it blocks" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_cross")?
+        lp_reset_schema(url.clone(), "matron_lp_other")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_cross"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_rel_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL); CREATE TABLE matron_lp_other.lp_cross_child (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES matron_lp_cross.lp_rel_parents(id) ON DELETE CASCADE)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_rel_parents (id, name, code) VALUES (1, 'One', 'P1'); INSERT INTO matron_lp_other.lp_cross_child (id, parent_id) VALUES (1, 1)")?
+        let preview = write_get("/~matron/lp_rel_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/lp_rel_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_rel_parents WHERE id = 1", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("related data could not be determined")
+        assert !html.contains("type=\"submit\">Delete</button>")
+        assert res.status == 409u16
+        assert parent_count == 1i64
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL column-list SET NULL, when delete runs, then only that column changes and is logged" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_sc")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_sc"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_sc_parents (id BIGINT PRIMARY KEY, a BIGINT NOT NULL, b BIGINT NOT NULL, UNIQUE(a, b)); CREATE TABLE lp_sc_children (id BIGINT PRIMARY KEY, a BIGINT NOT NULL, b BIGINT, FOREIGN KEY (a, b) REFERENCES lp_sc_parents(a, b) ON DELETE SET NULL (b))")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_sc_parents (id, a, b) VALUES (1, 10, 20); INSERT INTO lp_sc_children (id, a, b) VALUES (10, 10, 20)")?
+        let preview = write_get("/~matron/lp_sc_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/lp_sc_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let a: i64 = sql.scalar("SELECT a FROM lp_sc_children WHERE id = 10", [])?
+        let b: Option<i64> = sql.scalar_opt("SELECT b FROM lp_sc_children WHERE id = 10", [])?
+        let logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log WHERE table_name = 'lp_sc_children' AND action = 'update' AND row_key = '10' AND columns = 'b'", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("lp_sc_children")
+        assert html.contains("type=\"submit\">Delete</button>")
+        assert res.status == 303u16
+        assert a == 10i64
+        assert b is .None
+        assert logs == 1i64
+        sql.exec_script(lp_drop_all())?
+    }
+}
+
+@tag("live_pg")
+test "given a PostgreSQL float foreign key, when a form is saved, then typed verification accepts the key" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_f64")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_f64"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_float_targets (id DOUBLE PRECISION PRIMARY KEY, label TEXT NOT NULL); CREATE TABLE lp_float_orders (id BIGINT PRIMARY KEY, target_key DOUBLE PRECISION NOT NULL REFERENCES lp_float_targets(id))")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_float_targets (id, label) VALUES (1.0, 'One')")?
+        let form = write_get("/~matron/lp_float_orders/new")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let res = write_post_form("/~matron/lp_float_orders/new", "csrf_token=${csrf}&id=1&target_key=1.0")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_float_orders WHERE id = 1 AND target_key = 1.0", [])?
+        // Then
+        assert form.status == 200u16
+        assert html.contains("value=\"1.0\"")
+        assert html.contains("One")
+        assert res.status == 303u16
+        assert count == 1i64
+        sql.exec_script(lp_drop_all())?
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL column-list SET DEFAULT on a composite key, when delete runs, then the unlisted column keeps its value" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_sd")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_sd"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_sd_parents (id BIGINT PRIMARY KEY, a BIGINT NOT NULL, b BIGINT NOT NULL, UNIQUE(a, b)); CREATE TABLE lp_sd_children (id BIGINT PRIMARY KEY, a BIGINT NOT NULL, b BIGINT NOT NULL DEFAULT 2, FOREIGN KEY (a, b) REFERENCES lp_sd_parents(a, b) ON DELETE SET DEFAULT (b))")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_sd_parents (id, a, b) VALUES (1, 10, 20), (2, 10, 2); INSERT INTO lp_sd_children (id, a, b) VALUES (10, 10, 20)")?
+        let preview = write_get("/~matron/lp_sd_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/lp_sd_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let a: i64 = sql.scalar("SELECT a FROM lp_sd_children WHERE id = 10", [])?
+        let b: i64 = sql.scalar("SELECT b FROM lp_sd_children WHERE id = 10", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("lp_sd_children")
+        assert res.status == 303u16
+        assert a == 10i64
+        assert b == 2i64
+        sql.exec_script(lp_drop_all())?
+    }
+}
+
+@tag("live_pg")
+test "given a PostgreSQL f32 foreign key, when a form is saved, then the key is formatted and parsed as f32" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_f32")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_f32"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_f32_targets (id REAL PRIMARY KEY, label TEXT NOT NULL); CREATE TABLE lp_f32_orders (id BIGINT PRIMARY KEY, target_key REAL NOT NULL REFERENCES lp_f32_targets(id))")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_f32_targets (id, label) VALUES (0.1, 'Point One')")?
+        let form = write_get("/~matron/lp_f32_orders/new")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let res = write_post_form("/~matron/lp_f32_orders/new", "csrf_token=${csrf}&id=1&target_key=0.1")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_f32_orders WHERE id = 1", [])?
+        // Then
+        assert form.status == 200u16
+        assert html.contains("value=\"0.1\"")
+        assert html.contains("Point One")
+        assert res.status == 303u16
+        assert count == 1i64
+        sql.exec_script(lp_drop_all())?
+    }
+}
+
+@tag("live_pg")
+test "given two PostgreSQL tables differing only by case, when one is deleted, then the other is untouched" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_case")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_case"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_case_parents (id BIGINT PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE \"LP_CASE_PARENTS\" (id BIGINT PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE lp_case_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES lp_case_parents(id) ON DELETE CASCADE)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_case_parents (id, name) VALUES (1, 'lower'); INSERT INTO \"LP_CASE_PARENTS\" (id, name) VALUES (1, 'upper'); INSERT INTO lp_case_children (id, parent_id) VALUES (10, 1)")?
+        let preview = write_get("/~matron/lp_case_parents/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/lp_case_parents/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let lower_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_case_parents", [])?
+        let upper_count: i64 = sql.scalar("SELECT COUNT(*) FROM \"LP_CASE_PARENTS\"", [])?
+        let child_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_case_children", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("lp_case_children")
+        assert res.status == 303u16
+        assert lower_count == 0i64
+        assert upper_count == 1i64
+        assert child_count == 0i64
+        sql.exec_script(lp_drop_all())?
+    }
+}
+
+@tag("live_pg")
+test "given a PostgreSQL delete through a partition, when a child references the partitioned table, then the cascade is previewed and logged once" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        lp_reset_schema(url.clone(), "matron_lp_part")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_part"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LiveRelSite,
+        WriteIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_part_parents (id BIGINT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (id)) PARTITION BY RANGE (id); CREATE TABLE lp_part_parents_p1 PARTITION OF lp_part_parents FOR VALUES FROM (0) TO (100); CREATE TABLE lp_part_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES lp_part_parents(id) ON DELETE CASCADE)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO lp_part_parents (id, name) VALUES (1, 'One'); INSERT INTO lp_part_children (id, parent_id) VALUES (10, 1)")?
+        let preview = write_get("/~matron/lp_part_parents_p1/delete?id=1")
+        let html = write_body(preview)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let res = write_post_form("/~matron/lp_part_parents_p1/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let parent_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_part_parents", [])?
+        let child_count: i64 = sql.scalar("SELECT COUNT(*) FROM lp_part_children", [])?
+        let delete_logs: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log WHERE table_name = 'lp_part_children' AND action = 'delete'", [])?
+        // Then
+        assert preview.status == 200u16
+        assert html.contains("lp_part_children")
+        assert res.status == 303u16
+        assert parent_count == 0i64
+        assert child_count == 0i64
+        assert delete_logs == 1i64
+        sql.exec_script(lp_drop_all())?
+    }
+}

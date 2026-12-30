@@ -107,7 +107,7 @@ The brand goes into `MySite`, column display into the model registration.
 ```blood
 layer MySite: matron.Site {
     fn theme() -> matron.Theme {
-        matron.Theme { name: "Our Shop Admin", accent: "#2f6f4f" }
+        matron.Theme { name: "Our Shop Admin", accent: "#c52b30" }
     }
 
     fn models() -> Vec<matron.Model> {
@@ -176,7 +176,15 @@ pub service Policy {
 
 Additional conditions, such as limiting access to company IP addresses, are stacked as layers that wrap an existing strategy.
 
-`allows` cannot express permission per row. A rule like "only orders of their own branch" has to add a condition to the list query, so phase 4 adds `scope(who, table)` to `Policy`.
+`Policy.ByRole` reads the roles from `Principal`. Phase 4 adds `roles: Vec<str> = []` to it, and `Identity` fills it. The default is empty, so an existing `Identity` keeps compiling, and someone without a role is allowed nothing. `Identity.Session` stores the roles of an account, and app code or a command assigns them.
+
+`allows` cannot express permission per row. A rule like "only orders of their own branch" has to add a condition to the list query, so phase 4 adds `scope(who, table)` to `Policy`. The condition holds for every access to a row, not only for reading:
+
+- A row outside the scope appears in none of list, search, detail, foreign key choices and delete preview.
+- It cannot be updated or deleted.
+- A create or update that would leave the row outside the scope is refused.
+
+Permission per column is not part of the first version. A column that some administrators must not see is left out of the registration.
 
 ## Request flow and security principles
 
@@ -206,7 +214,7 @@ Phase 1 is useful on its own, so it is the first public release. A phase must me
 | 1. Read | List, search, pagination, detail screen; customization of brand, columns and extra areas | The example app works on SQLite and PostgreSQL, leaving out a strategy fails the build, and a script put into a custom cell does not run |
 | 2. Write | Create, update, delete, input widget replacement, CSRF protection, change log, admin accounts | A failed log write rolls the change back, and a request without a CSRF token is refused |
 | 3. Relations | Foreign key selection, enum choices, preview of what a delete affects | Before a delete, it shows the rows that would go with it and the rows that prevent it |
-| 4. Extension | Custom actions, custom pages, permission by role, permission per row, proxy authentication | Rows outside the permission appear in none of list, search and detail |
+| 4. Extension | Custom actions, custom pages, permission by role, permission per row, proxy authentication | Rows outside the permission appear in none of list, search, detail, foreign key choices and delete preview, and cannot be created, updated or deleted |
 
 Screen tests run without sockets, on `sql.sqlite.Memory` and `http.Call.Loopback`.
 
@@ -221,7 +229,7 @@ The largest risk is that Blood itself is an early pre-alpha. It promises no back
 | `sql.Table` has no foreign key information | Relation screens cannot be generated | In phase 3, read the database catalog or take configuration |
 | A custom enum looks like plain `TEXT` | A text input appears instead of choices | Take the choices at model registration |
 | The official `http` seems to have no CSRF protection | Writes are exposed to forged requests | Implement it in phase 2, with refusal tests required |
-| Forged `ProxyHeader` | Anyone who bypasses the proxy becomes an administrator | Without verification of a signed token, allow only a localhost bind |
+| Forged `ProxyHeader` | Anyone who bypasses the proxy becomes an administrator | Require a signed token on every request, including on localhost (decided on 2026-12-29); reject unsigned, duplicated or invalid headers; support only HMAC-SHA256 and Ed25519 verification available in the official packages |
 | The early customization API sets hard | Fixing default screens breaks an app's customization | Promise only area names and CSS variables as public API |
 | Similar tools appear | Nothing sets Matron apart | Keep phase 1 small and release it early |
 

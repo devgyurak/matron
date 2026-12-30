@@ -1,0 +1,45 @@
+/// Fingerprint of a delete impact, so that a confirmation covers exactly what was shown.
+namespace matron.internal.relations
+
+priv fn fp_add_str(mut out: str, label: str, value: str) {
+    out.push(label)
+    out.push(":")
+    out.push("${value.len()}")
+    out.push(":")
+    out.push(value)
+    out.push("|")
+}
+
+priv fn fp_add_row(mut out: str, label: str, row: ImpactRow, is_update: bool, columns: Vec<str>, null_columns: Vec<str>) {
+    fp_add_str(mut out, label, row.table.clone())
+    fp_add_str(mut out, "k", row.key_fp.clone())
+    for i in 0u64..row.cols.len() {
+        fp_add_str(mut out, "c", row.cols[i].clone())
+        fp_add_str(mut out, "v", matron.internal.base.db_value_fingerprint(row.vals[i].clone()))
+    }
+    if is_update {
+        for i in 0u64..columns.len() {
+            fp_add_str(mut out, "u", columns[i].clone())
+        }
+        for i in 0u64..null_columns.len() {
+            fp_add_str(mut out, "n", null_columns[i].clone())
+        }
+    }
+}
+
+priv fn impact_fingerprint(deleted: Vec<ImpactRow>, updated: Vec<ImpactUpdateRow>, blocking: Vec<ImpactBlockRow>) -> str {
+    let out: str = "impact-v1|"
+    fp_add_str(mut out, "d", "${deleted.len()}")
+    for i in 0u64..deleted.len() {
+        fp_add_row(mut out, "dr", deleted[i].clone(), false, [], [])
+    }
+    fp_add_str(mut out, "u", "${updated.len()}")
+    for i in 0u64..updated.len() {
+        fp_add_row(mut out, "ur", updated[i].row.clone(), true, updated[i].columns.clone(), updated[i].null_columns.clone())
+    }
+    fp_add_str(mut out, "b", "${blocking.len()}")
+    for i in 0u64..blocking.len() {
+        fp_add_row(mut out, "br", blocking[i].row.clone(), false, [], [])
+    }
+    matron.internal.base.sha256_hex(out)
+}
