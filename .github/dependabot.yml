@@ -1,0 +1,15 @@
+# Keeps the pinned GitHub Actions up to date. Dependabot does not know Blood; blood-release.yml watches that.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7 # A compromised release is usually found within days.
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
