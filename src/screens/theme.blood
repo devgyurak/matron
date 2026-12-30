@@ -6,42 +6,31 @@ priv fn base_style() -> html.Html {
     html"""
 <style>
 :root {
-  color-scheme: light dark;
+  --matron-scheme: light dark;
+  color-scheme: var(--matron-scheme);
   --matron-accent: #c52b30;
-  /* Black or white, whichever contrasts more with the accent: at least 4.5:1 for any colour. */
-  --matron-accent-fg: color(from var(--matron-accent) xyz-d65 calc(clamp(0, (0.1791 - y) * 1000000, 1) * 0.9505) clamp(0, (0.1791 - y) * 1000000, 1) calc(clamp(0, (0.1791 - y) * 1000000, 1) * 1.089));
-  --matron-accent-hover: color-mix(in oklab, var(--matron-accent) 86%, color(from var(--matron-accent) xyz-d65 calc(clamp(0, (y - 0.1791) * 1000000, 1) * 0.9505) clamp(0, (y - 0.1791) * 1000000, 1) calc(clamp(0, (y - 0.1791) * 1000000, 1) * 1.089)));
-  --matron-bg: #f4f7fb;
-  --matron-surface: #ffffff;
-  --matron-fg: #1e2227;
-  --matron-muted: #4e5359;
-  --matron-border: #d4dbe5;
+  --matron-bg: light-dark(#f4f7fb, #0f1216);
+  --matron-surface: light-dark(#ffffff, #15191e);
+  --matron-fg: light-dark(#1e2227, #dee2e7);
+  --matron-muted: light-dark(#4e5359, #9a9fa6);
+  --matron-border: light-dark(#d4dbe5, #2c333b);
   --matron-radius: 6px;
   --matron-font: system-ui, -apple-system, "Segoe UI", sans-serif;
   --matron-content-max: 80rem;
-  --matron-sunken: #ebeff4;
-  /* The accent, darkened when it is too light to read on a light surface. */
-  --matron-link: color(from var(--matron-accent) xyz-d65 calc(x * min(1, 0.15 / max(y, 0.001))) calc(y * min(1, 0.15 / max(y, 0.001))) calc(z * min(1, 0.15 / max(y, 0.001))));
-  --matron-danger: #a61b22;
-  --matron-danger-bg: #fdf0ef;
+  /* Not public: everything below follows from the variables above. */
+  --matron-sunken: color-mix(in oklab, var(--matron-border) 45%, var(--matron-surface));
+  --matron-control-border: color-mix(in oklab, var(--matron-fg) 55%, var(--matron-surface));
+  --matron-solid: rgb(from var(--matron-accent) r g b / 1);
+  /* Black or white, whichever contrasts more with the accent: at least 4.5:1 for any colour. */
+  --matron-solid-fg: color(from var(--matron-accent) xyz-d65 calc(clamp(0, (0.1791 - y) * 1000000, 1) * 0.9505) clamp(0, (0.1791 - y) * 1000000, 1) calc(clamp(0, (0.1791 - y) * 1000000, 1) * 1.089) / 1);
+  --matron-solid-hover: color-mix(in oklab, var(--matron-solid) 86%, color(from var(--matron-accent) xyz-d65 calc(clamp(0, (y - 0.1791) * 1000000, 1) * 0.9505) clamp(0, (y - 0.1791) * 1000000, 1) calc(clamp(0, (y - 0.1791) * 1000000, 1) * 1.089) / 1));
+  /* The accent, darkened or lightened when it is hard to read on the surface. */
+  --matron-link: light-dark(color(from var(--matron-accent) xyz-d65 calc(x * min(1, 0.15 / max(y, 0.001))) calc(y * min(1, 0.15 / max(y, 0.001))) calc(z * min(1, 0.15 / max(y, 0.001))) / 1), oklch(from var(--matron-accent) max(l, 0.74) min(c, 0.14) h / 1));
+  --matron-danger: light-dark(#a61b22, #fb9890);
+  --matron-danger-bg: color-mix(in oklab, var(--matron-danger) 8%, var(--matron-surface));
   --matron-top-bg: #15191e;
   --matron-top-fg: #dee2e7;
   --matron-top-muted: #9a9fa6;
-  --matron-control-border: #7d858f;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --matron-bg: #0f1216;
-    --matron-surface: #15191e;
-    --matron-fg: #dee2e7;
-    --matron-muted: #9a9fa6;
-    --matron-border: #2c333b;
-    --matron-sunken: #1d2126;
-    --matron-link: oklch(from var(--matron-accent) max(l, 0.74) min(c, 0.14) h);
-    --matron-danger: #fb9890;
-    --matron-danger-bg: #2a1719;
-    --matron-control-border: #69717b;
-  }
 }
 *, ::before, ::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -88,8 +77,8 @@ a:hover { text-decoration-thickness: 2px; }
 
 .matron-button, .matron-main button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.125rem; padding: 0.375rem 0.875rem; font: inherit; font-weight: 550; line-height: 1.25; text-decoration: none; white-space: nowrap; color: var(--matron-fg); background: var(--matron-surface); border: 1px solid var(--matron-control-border); border-radius: var(--matron-radius); cursor: pointer; transition: background-color 120ms ease-out; }
 .matron-button:hover, .matron-main button:hover { background: var(--matron-sunken); }
-.matron-main .matron-primary { color: var(--matron-accent-fg); background: var(--matron-accent); border-color: var(--matron-accent); }
-.matron-main .matron-primary:hover { background: var(--matron-accent-hover); }
+.matron-main .matron-primary { color: var(--matron-solid-fg); background: var(--matron-solid); border-color: var(--matron-solid); }
+.matron-main .matron-primary:hover { background: var(--matron-solid-hover); }
 .matron-main .matron-danger { color: var(--matron-danger); border-color: var(--matron-danger); }
 .matron-main .matron-danger:hover { background: var(--matron-danger-bg); }
 

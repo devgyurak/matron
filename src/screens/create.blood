@@ -35,7 +35,7 @@ pub fn screen_new_get(
         "",
         "Create",
         list_base_url(m.meta.table),
-        "",
+        .None,
         nav,
     )
 }
@@ -81,7 +81,7 @@ pub fn screen_new_post(
             "",
             "Create",
             list_base_url(m.meta.table),
-            "",
+            .None,
             nav,
         )
     }
@@ -105,7 +105,7 @@ pub fn screen_new_post(
                 "Fix the highlighted fields.",
                 "Create",
                 list_base_url(m.meta.table),
-                "",
+                .None,
                 nav,
             )
         },
@@ -149,7 +149,7 @@ pub fn screen_new_post(
                 write_failure_message(failure),
                 "Create",
                 list_base_url(m.meta.table),
-                "",
+                .None,
                 nav,
             )
         },

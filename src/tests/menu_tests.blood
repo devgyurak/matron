@@ -126,6 +126,32 @@ priv struct MenuTwin {
     priv id: i64,
 }
 
+@derive(sql.Table)
+@sql.Table(name: "menu_prices")
+priv struct MenuPrice {
+    priv id: i64,
+    priv unit_price: i64,
+    priv unit__price: i64,
+    priv full_name: str,
+}
+
+priv layer MenuPriceSite: Site {
+    fn models() -> Vec<Model> {
+        let p = MenuPrice.c()
+        [
+            matron.model<MenuPrice>(.{
+                list: [matron.col(p.id), matron.col(p.unit_price), matron.col(p.unit__price)],
+                form: [matron.input(p.unit_price), matron.input(p.unit__price), matron.input(p.full_name)],
+            }),
+        ]
+    }
+    fn theme() -> Theme {
+        Theme { extra_css: .Some(html.Css.vars(":root", [("--matron-scheme", html.Css.Value.keyword("light") ?? html.Css.Value.number(0.0))]) ?? html.Css.empty()) }
+    }
+    fn login_url() -> str { "/login" }
+    fn csrf_key() -> str { WRITE_KEY }
+}
+
 priv layer MenuTwinSite: Site {
     fn models() -> Vec<Model> {
         let i = MenuItem.c()
@@ -330,5 +356,43 @@ test "given two tables whose names read the same, when the menu renders, then it
         assert body.contains(">menu_items</a>")
         assert body.contains(">menu__items</a>")
         assert !body.contains("Menu items")
+    }
+}
+
+test "given a policy failing for create, when the start screen offers new rows, then it answers 503" {
+    // Given
+    provide { MenuSite, MenuIdentity, MenuReadElseFailPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        menu_setup()?
+        // When
+        let res = write_get("/")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given two columns whose names read the same, when the form renders, then it shows the exact names" {
+    // Given
+    provide { MenuPriceSite, MenuIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE menu_prices (id INTEGER PRIMARY KEY, unit_price INTEGER NOT NULL, unit__price INTEGER NOT NULL, full_name TEXT NOT NULL)")?
+        let _ = sql.migrate(migrations(1i64))?
+        // When
+        let body = write_body(write_get("/~matron/menu_prices/new"))
+        // Then
+        assert body.contains(">unit_price</span>")
+        assert body.contains(">unit__price</span>")
+        assert body.contains(">Full name</span>")
+        assert !body.contains("Unit price")
+    }
+}
+
+test "given an app that fixes the colour scheme, when a screen renders, then its style carries the choice" {
+    // Given
+    provide { MenuPriceSite, MenuIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE menu_prices (id INTEGER PRIMARY KEY, unit_price INTEGER NOT NULL, unit__price INTEGER NOT NULL, full_name TEXT NOT NULL)")?
+        let _ = sql.migrate(migrations(1i64))?
+        // When
+        let body = write_body(write_get("/"))
+        // Then
+        assert body.contains("--matron-scheme:light") || body.contains("--matron-scheme: light;")
     }
 }

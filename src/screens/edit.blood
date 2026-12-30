@@ -69,7 +69,7 @@ pub fn screen_edit_get(
         "",
         "Save",
         detail_url(m.meta.table, raw_id),
-        raw_id,
+        .Some(raw_id.clone()),
         nav,
     )
 }
@@ -157,7 +157,7 @@ pub fn screen_edit_post(
             "",
             "Save",
             detail_url(m.meta.table, raw_id),
-            raw_id,
+            .Some(raw_id.clone()),
             nav,
         )
     }
@@ -181,7 +181,7 @@ pub fn screen_edit_post(
                 "Fix the highlighted fields.",
                 "Save",
                 detail_url(m.meta.table, raw_id),
-                raw_id,
+                .Some(raw_id.clone()),
                 nav,
             )
         },
@@ -225,7 +225,7 @@ pub fn screen_edit_post(
                 write_failure_message(failure),
                 "Save",
                 detail_url(m.meta.table, raw_id),
-                raw_id,
+                .Some(raw_id.clone()),
                 nav,
             )
         },

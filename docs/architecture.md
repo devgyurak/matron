@@ -623,17 +623,19 @@ key.
   bundle containing the HTTP app layer, `Views.Default`, `Actions.Default` and `Pages.Default`;
   custom `Views`/`Actions`/`Pages` layers wrap them with their `needs` and `..` and are listed
   beside `matron.App` in `provide`.
-- CSS variables for apps: `--matron-accent`, `--matron-bg`, `--matron-surface`, `--matron-fg`,
+- CSS variables for apps: `--matron-scheme`, `--matron-accent`, `--matron-bg`, `--matron-surface`, `--matron-fg`,
   `--matron-muted`, `--matron-border`, `--matron-radius`, `--matron-font` and
   `--matron-content-max`. Only area names and these variables are public; the internal HTML
   structure may change.
 - The default theme (`src/screens/theme.blood`) has a light and a dark palette and follows the
-  browser's setting. An app that sets one of `--matron-bg`, `--matron-surface`, `--matron-fg`,
-  `--matron-muted` and `--matron-border` sets it for both, so it should set all five. The accent
-  needs one value: the theme derives readable link and button text colours from it.
+  browser's setting. `--matron-scheme` set to the keyword `light` or `dark` fixes one of them. An app
+  with its own `--matron-bg`, `--matron-surface`, `--matron-fg`, `--matron-muted` and
+  `--matron-border` sets all five and fixes the scheme, because each has one value for both. The
+  accent needs one value: the theme derives readable link and button text colours from it and
+  ignores its transparency there.
 - A table or column without a label is shown by its name with spaces for underscores and a capital
-  first letter (`stock_alerts` becomes "Stock alerts"). Two registered tables that would read the same
-  keep their exact names, and the delete preview always shows the exact name too.
+  first letter (`stock_alerts` becomes "Stock alerts"). Two registered tables, or two columns of
+  one table, that would read the same keep their exact names, and the delete preview always shows the exact name too.
 - Error pages use the default theme without the app's name, accent and extra CSS, because they must
   not depend on a service that may have failed.
 - `Identity` and `Policy` are app-provided services; `Policy.ReadOnly` is built in. No default

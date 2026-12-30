@@ -335,12 +335,24 @@ pub fn display_name(name: str) -> str {
     "${out[0u64..1u64].upper()}${out[1u64..out.len()]}"
 }
 
+/// The name of a column without a label. Two columns that would look the same keep the exact name.
+priv fn column_name(m: matron.Model, name: str) -> str {
+    let shown: str = display_name(name)
+    for i in 0u64..m.meta.columns.len() {
+        let other: str = m.meta.columns[i].name.clone()
+        if other != name && display_name(other) == shown {
+            return name.clone()
+        }
+    }
+    shown
+}
+
 pub fn form_label(m: matron.Model, field: matron.FormField) -> str {
     match field.label {
         .Some(label) => label.clone(),
         .None => match list_index(m, field.name) {
             .Some(li) => list_label(m, li),
-            .None => display_name(field.name),
+            .None => column_name(m, field.name),
         },
     }
 }
@@ -349,6 +361,6 @@ pub fn list_label(m: matron.Model, ci: u64) -> str {
     let c = m.list[ci]
     match c.label {
         .Some(label) => label.clone(),
-        .None => display_name(c.name),
+        .None => column_name(m, c.name),
     }
 }

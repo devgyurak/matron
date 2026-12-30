@@ -139,7 +139,7 @@ priv fn render_form_page(
     global_error: str,
     submit_label: str,
     cancel_url: str,
-    row_key: str,
+    row_key: Option<str>,
     nav: Nav,
 ) -> FormRenderOutcome needs { matron.Site, matron.Policy, sql.Db } {
     let controls: html.Html = match render_form_controls(m, who, fields, use_initial, blank_numeric, initial_values, prev_values, raw_pairs, errors) {
@@ -159,11 +159,13 @@ priv fn render_form_page(
     let list: str = table_label(m.meta.table)
     let crumbs: Vec<(str, str)> = [(list, list_base_url(m.meta.table))]
     let last: str = "New"
-    if row_key.len() > 0u64 {
-        crumbs.push((row_key.clone(), cancel_url.clone()))
+    let key: str = ""
+    if row_key is .Some(k) {
+        crumbs.push((if k.len() > 0u64 { k.clone() } else { "(empty string)" }, cancel_url.clone()))
         last = "Edit"
+        key = k.clone()
     }
-    let head: html.Html = screen_head(crumbs, last, title, row_key, html"")
+    let head: html.Html = screen_head(crumbs, last, title, key, html"")
     let content = html"""
 $head
 $error_html
@@ -251,7 +253,7 @@ priv fn form_response(
     global_error: str,
     submit_label: str,
     cancel_url: str,
-    row_key: str,
+    row_key: Option<str>,
     nav: Nav,
 ) -> http.Response needs { matron.Site, matron.Views, matron.Identity, matron.Policy, sql.Db, std.sys.Clock } {
     let theme: matron.Theme = matron.Site.theme()
