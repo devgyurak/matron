@@ -10,7 +10,7 @@
 [실행해 보기](#실행해-보기) · [내 앱에서 쓰기](#내-앱에서-쓰기) · [권한 정하기](#권한-정하기) · [데모 상점](examples/README.md) · [아키텍처](docs/architecture.md)
 
 [![CI](https://github.com/devgyurak/matron/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/devgyurak/matron/actions/workflows/ci.yml)
-[![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-c52b30)](workspace.blood)
+[![Blood 0.0.28](https://img.shields.io/badge/Blood-0.0.28-c52b30)](workspace.blood)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 </div>
@@ -28,7 +28,7 @@
 </p>
 
 > [!WARNING]
-> **Matron 0.0.1은 초기 단계의 첫 릴리스이고 API가 바뀝니다.**
+> **Matron 0.0.2는 초기 단계의 릴리스이고 API가 바뀝니다.**
 > Blood는 초기 프리알파이고, 암호화와 TLS는 보안 감사를 받지 않았습니다. localhost와 내부망에서만 쓰세요.
 
 `@derive(sql.Table)`이 붙은 구조체를 등록하면 목록, 검색, 생성, 수정, 삭제 화면이 생깁니다.
@@ -45,10 +45,10 @@ User 테이블은 필요 없습니다. 누가 요청했는지, 무엇을 할 수
 ## 실행해 보기
 
 Git과 [Blood가 지원하는 플랫폼](https://github.com/anomalyco/blood#get-started), 그리고 그 플랫폼의 C 도구가 필요합니다.
-설치 스크립트는 Blood 0.0.25(약 250 MB)를 `~/.blood`에 설치하고 `PATH`는 건드리지 않습니다.
+설치 스크립트는 그 릴리스에 고정된 버전의 Blood(약 250 MB)를 `~/.blood`에 설치하고 `PATH`는 건드리지 않습니다.
 
 ```sh
-git clone --branch v0.0.1 https://github.com/devgyurak/matron.git
+git clone --branch v0.0.2 https://github.com/devgyurak/matron.git
 cd matron
 scripts/setup_blood.sh
 scripts/blood pkg fetch
@@ -126,28 +126,28 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, sql.Error, matron.Acc
 Package {
     name: "library"
     entry: "library.main"
-    toolchain: "0.0.25"
+    toolchain: "0.0.28"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep {
             name: "matron"
-            source: .Git { url: "https://github.com/devgyurak/matron.git", tag: "v0.0.1" }
+            source: .Git { url: "https://github.com/devgyurak/matron.git", tag: "v0.0.2" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
-        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
-        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls"], caps: [.Fs] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
 }
 ```
 
-`blood` 명령이 `PATH`에 있어야 합니다. 없으면 [Blood를 설치](https://github.com/anomalyco/blood#get-started)하세요. 고정된 0.0.25는 Blood가 알아서 내려받습니다.
+`blood` 명령이 `PATH`에 있어야 합니다. 없으면 [Blood를 설치](https://github.com/anomalyco/blood#get-started)하세요. 고정된 0.0.28는 Blood가 알아서 내려받습니다.
 
 실행한 뒤 <http://127.0.0.1:8080>에서 `admin` / `try-matron`으로 로그인하세요. 첫 실행은 전체를 컴파일하느라 1분쯤 걸릴 수 있습니다.
 
@@ -206,9 +206,12 @@ missing_provider: layer `matron.AppLayer` needs `matron.Policy`, which nothing p
   </picture>
 </p>
 
-## Matron이 아닌 것
+## 앞으로의 방향
 
-ORM, 라우터, 마이그레이션 도구, CMS가 아니며 대시보드도 없습니다. 목표와 한계는 [기획서](docs/spec.md)에 있습니다.
+- **ORM:** Blood에서 자리 잡는 ORM이 한두 개 나오면 1급으로 지원합니다. ORM 없이도 계속 쓸 수 있습니다.
+- **실서비스:** Blood의 암호화와 TLS가 보안 감사를 마치면, 공개망에서 실제 사용자가 쓰는 관리자로 쓸 수 있게 합니다.
+
+목표와 현재 범위는 [기획서](docs/spec.md#goals-and-non-goals)에 있습니다.
 
 ## 개발에 참여하기
 

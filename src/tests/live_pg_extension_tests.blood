@@ -126,7 +126,7 @@ priv layer LpExtPages: Pages needs { sql.Db, Pages } {
     ..
 }
 
-priv fn lp_ext_reset_schema(url: str, schema: str) -> () needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
+priv fn lp_ext_reset_schema(url: str, schema: str) -> () needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto } fails { pg.Error } {
     let admin_cfg: pg.Config = pg.Config.from_url(url.clone())?
     let admin = pg.connect(admin_cfg)?
     defer pg.Conn.close(move admin)
@@ -146,7 +146,7 @@ test "given PostgreSQL, when a custom action moves its row out of scope, then it
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_ext_reset_schema(url.clone(), "matron_lp_ext_actions")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -158,6 +158,8 @@ test "given PostgreSQL, when a custom action moves its row out of scope, then it
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LpExtSite,
         LpExtIdentity,
@@ -206,7 +208,7 @@ test "given PostgreSQL, when a custom page runs, then SELECT works and a write q
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_ext_reset_schema(url.clone(), "matron_lp_ext_pages")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -218,6 +220,8 @@ test "given PostgreSQL, when a custom page runs, then SELECT works and a write q
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LpExtSite,
         LpExtIdentity,

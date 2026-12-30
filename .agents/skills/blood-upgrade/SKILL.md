@@ -8,7 +8,7 @@ description: Moves Matron to another Blood compiler version. Use when the user a
 An upgrade is its own change. Start from a passing gate and mix in nothing else.
 
 1. Read the release notes from the pinned version up to the target: `gh release view v<version> --repo anomalyco/blood`.
-2. Set `toolchain` in `workspace.blood`. This is the only place with the version.
+2. Set `toolchain` in `workspace.blood`. Scripts and CI read the version from there. Both READMEs repeat it for people; change them too.
 3. Read the new installer (`tools/install/install.sh` at the new tag), compare it with the old one, and put its SHA-256 into `scripts/setup_blood.sh`. Then run the script.
 4. Read `UPGRADE.md` and `api-diff.txt` in `$(scripts/blood --toolchain-dir)/share/migrations/`. If they offer a rewrite, run `scripts/blood rewrite --to <version>` and read its diff.
 5. `scripts/blood pkg lock`, then `python3 scripts/agentic/checks.py`.

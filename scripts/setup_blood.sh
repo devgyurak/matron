@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # SHA-256 of tools/install/install.sh at the pinned tag. The installer itself verifies the archive.
-installer_sha256=274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3
+installer_sha256=29e42b571c5a519500dd65a94a285d20ade25f9a953f78c935f139309b526251
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 if dir="$("$root/scripts/blood" --toolchain-dir 2>/dev/null)"; then echo "Already installed: $dir"; exit 0; fi

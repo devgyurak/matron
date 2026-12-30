@@ -54,6 +54,8 @@ test "given PostgreSQL, when list search page and detail run, then rows come bac
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LivePgSite,
         LivePgIdentity,
@@ -126,6 +128,8 @@ test "given PostgreSQL, when the change log write fails, then create update and 
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
     } {
         sql.exec_script("DROP TABLE IF EXISTS live_pg_log_items; DROP TABLE IF EXISTS matron_change_log; DROP TABLE IF EXISTS matron_row_versions; CREATE TABLE live_pg_log_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, note TEXT); CREATE TABLE matron_change_log (at BIGINT NOT NULL CHECK (at < 0), actor_id TEXT NOT NULL, actor_label TEXT NOT NULL, action TEXT NOT NULL, table_name TEXT NOT NULL, row_key TEXT NOT NULL, columns TEXT NOT NULL); CREATE TABLE matron_row_versions (table_name TEXT NOT NULL, row_key TEXT NOT NULL, revision BIGINT NOT NULL, PRIMARY KEY (table_name, row_key))")?

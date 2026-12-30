@@ -6,7 +6,8 @@ What the [spec](spec.md) does not decide. The user can overturn any row.
 
 | Question | Matters from |
 | --- | --- |
-| Trademark and domain of the name | First public release |
+| Trademark and domain of the name | Now: 0.0.1 is public since 2026-12-30 |
+| How first-class ORM support fits the rule that Matron depends only on `sql`, `http` and `html`, for example as a package of its own | The first ORM worth supporting |
 
 ## Made
 
@@ -17,7 +18,8 @@ What the [spec](spec.md) does not decide. The user can overturn any row.
 | Screens are rendered on the server only, without JavaScript | The user decided it on 2026-12-29. Links and forms cover phase 1, and the browser can be told to block every script. Scripts in an app's extra areas do not run either. Look at it again in phase 3, for choosing a foreign key among many rows |
 | PostgreSQL is required for the first release, together with SQLite | The user decided it on 2026-12-29. Phase 1 is not done until the example app works on both |
 | The library is the root package and also the workspace member `"."` | Apps depend on the repository without naming a folder. Without the member entry, Blood 0.0.25 reported `ok: check` for a root package it had not loaded |
-| Compiler 0.0.25, pinned in `workspace.blood`, run through `scripts/blood` | Blood releases almost daily. A `blood` on PATH may be another version |
+| Compiler 0.0.28 (0.0.25 until 2026-12-30), pinned in `workspace.blood`, run through `scripts/blood` | Blood releases almost daily. A `blood` on PATH may be another version |
+| The example and the PostgreSQL tests provide `tls.Unaudited` and `crypto.Unaudited` | Since Blood 0.0.27 `sql.pg` leaves the choice to the app. These are the implementations it used before, and `tls.awslc` would add native archives to a demo |
 | Calls to `sql` and `http` only in `src/official/`; types anywhere | The spec wants official API calls in one folder. Public signatures cannot be moved there |
 | "Must not compile" is tested by `refusals/`, like in the official packages | Two goals of the spec are compile errors. Nothing else would notice when they stop being errors |
 | Test names `given ..., when ..., then ...` with marked parts | The convention of killerwhale |
@@ -147,3 +149,8 @@ What the [spec](spec.md) does not decide. The user can overturn any row.
 | Claude Code gets generated copies of the skills, not a symbolic link, and the gate refuses every symbolic link | `blood pkg lock` refuses a Git repository that contains one, so no other project could use Matron |
 | The README has a Korean translation, `README.ko.md`; every other document stays in English | The user asked for it on 2026-12-30. Blood translates its README the same way |
 | The logo is an m of two arches with a dot in `#dc1f3a`, the red of Blood's logo; the default accent stays `#c52b30` ([logo](assets/brand/README.md)) | The user chose it on 2026-12-30: the arches stand for `Identity` and `Policy`, and the red shows the relation to Blood without using its drop |
+| Releases merge `develop` into `main`, and tags go only on that merge commit | The user decided it on 2026-12-30. Apps fetch Matron by tag, so the tag is the publication |
+| ORM support and production use are postponed, not excluded | The user decided it on 2026-12-30, after the first wording of the non-goals ruled both out for good |
+| A release of Matron supports exactly one Blood version, the pinned one, and its notes name it | The user asked for the version in the notes on 2026-12-30. Blood breaks compatibility almost daily, and nothing else is tested |
+| A workflow opens an issue for a newer Blood; it does not try the upgrade | Dependabot does not know Blood, and the pinned hash of the installer needs a person who has read the new one |
+| Actions are pinned to commits, and Dependabot waits a week before it offers an update | The tags of `trivy-action` were moved to malicious code in March 2026 |
