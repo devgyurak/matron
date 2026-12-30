@@ -18,8 +18,8 @@ if [ "$(printf '%s\n' "$pinned" "$latest" | sort -V | tail -n 1)" = "$pinned" ];
   exit 0
 fi
 
-title="Blood $latest is out, Matron pins $pinned"
-body="Blood [$latest](https://github.com/anomalyco/blood/releases/tag/v$latest) is newer than the pinned $pinned. Read the notes of every version in between.
+title="Blood $latest is out"
+body="Blood [$latest](https://github.com/anomalyco/blood/releases/tag/v$latest) is newer than $pinned, which Matron pins. Read the notes of every version in between.
 
 The skill \`blood-upgrade\` has the steps. An upgrade is a pull request of its own, and apps that use Matron need the same version."
 
@@ -32,7 +32,7 @@ if cut -f3 <<< "$issues" | grep -qxF "$title"; then
   exit 0
 fi
 open="$(awk -F'\t' '$2 == "OPEN" { print $1; exit }' <<< "$issues")"
-echo "$title"
+echo "$title, Matron pins $pinned"
 if [ -n "$open" ]; then
   run gh issue edit "$open" --title "$title" --body "$body"
 else

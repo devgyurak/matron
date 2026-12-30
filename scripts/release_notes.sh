@@ -12,8 +12,10 @@ blood="$(sed -nE 's/^[[:space:]]*toolchain:[[:space:]]*"([0-9.]+)".*/\1/p' works
 [ -n "$blood" ] || { echo "workspace.blood pins no toolchain" >&2; exit 1; }
 [ "$tag" = "v$version" ] || { echo "The tag is $tag, but package.blood says $version" >&2; exit 1; }
 for readme in README.md README.ko.md; do
-  for text in "tag: \"$tag\"" "toolchain: \"$blood\""; do
-    grep -qF "$text" "$readme" || { echo "$readme does not say $text" >&2; exit 1; }
+  for text in "tag: \"$tag\"" "toolchain: \"$blood\"" "--branch $tag"; do
+    # Every mention counts: one that is right must not hide another that is stale.
+    found="$(grep -oE -- "${text%% *} [^ ]+" "$readme" | sort -u || true)"
+    [ "$found" = "$text" ] || { echo "$readme must say only '$text', but says: ${found:-nothing}" >&2; exit 1; }
   done
 done
 

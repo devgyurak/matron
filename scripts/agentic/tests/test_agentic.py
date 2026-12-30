@@ -361,7 +361,7 @@ class Releases(Project):
         return re.search(r'toolchain:\s*"([\d.]+)"', (self.root / "workspace.blood").read_text(encoding="utf-8")).group(1)
 
     def test_a_newer_blood_opens_one_issue(self):
-        title = f"Blood 99.0.10 is out, Matron pins {self.pinned()}"
+        title = "Blood 99.0.10 is out"
         self.assertIn(f"issue create --title {title}", self.watch("99.0.10")[2])
         self.assertIn(f"issue edit 7 --title {title}", self.watch("99.0.10", "7\tOPEN\tBlood 99.0.9 is out\n")[2])
         for state in ("OPEN", "CLOSED"):
@@ -377,8 +377,24 @@ class Releases(Project):
         code, out = run(["scripts/release_notes.sh", f"v{version}"], cwd=self.root)
         self.assertEqual((code, f"Supported Blood version: {self.pinned()}." in out), (0, True), out)
         self.assertEqual(run(["scripts/release_notes.sh", "v99.0.0"], cwd=self.root)[0], 1)
-        self.write("README.ko.md", "")
-        self.assertEqual(run(["scripts/release_notes.sh", f"v{version}"], cwd=self.root)[0], 1)
+        korean = (self.root / "README.ko.md").read_text(encoding="utf-8")
+        for stale in ("", korean.replace(f'tag: "v{version}"', 'tag: "v0.0.0"') + f'<!-- tag: "v{version}" -->',
+                      korean.replace(f"--branch v{version}", "--branch develop")):
+            self.write("README.ko.md", stale)
+            self.assertEqual(run(["scripts/release_notes.sh", f"v{version}"], cwd=self.root)[0], 1)
+
+    def test_only_a_release_merge_on_main_may_be_tagged(self):
+        def commit(*args):
+            git("-c", "user.name=t", "-c", "user.email=t@t.invalid", *args, cwd=self.root)
+            return git("rev-parse", "HEAD", cwd=self.root)
+        git("checkout", "-q", "-b", "main", cwd=self.root)
+        first = commit("commit", "-q", "--allow-empty", "-m", "first")
+        git("checkout", "-q", "-b", "develop", cwd=self.root)
+        bump = commit("commit", "-q", "--allow-empty", "-m", "bump")
+        git("checkout", "-q", "main", cwd=self.root)
+        merge = commit("merge", "-q", "--no-ff", "-m", "release", "develop")
+        for sha, expected in ((merge, 0), (bump, 1), (first, 1)):
+            self.assertEqual(run(["scripts/release_commit.sh", sha, "main"], cwd=self.root)[0], expected)
 
 
 class Review(Project):
