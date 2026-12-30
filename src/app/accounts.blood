@@ -1,0 +1,87 @@
+/// Admin accounts, their passwords, sessions and roles. Apps call these.
+namespace matron
+
+/// Failure of the first-account helper. The message never carries a password or hash.
+@derive(Eq, Show)
+pub struct AccountError {
+    pub message: str = "",
+}
+
+/// Create one admin account for `Identity.Session`. Run it from app code or a command; there is
+/// no web signup page and no default account.
+pub fn create_admin_account(username: str, password: str) needs { sql.Db, std.sys.Random } fails { AccountError } {
+    if !matron.internal.session.username_valid(username) || password.len() == 0u64 || password.len() > 1024u64 {
+        fail AccountError { message: "invalid username or password length" }
+    }
+    let salt: str = match matron.internal.base.random_hex(16u64) {
+        .Some(s) => s,
+        .None => fail AccountError { message: "could not create account" },
+    }
+    let hash: str = match matron.internal.session.password_hash_hex(password, salt) {
+        .Some(h) => h,
+        .None => fail AccountError { message: "could not create account" },
+    }
+    let acct = matron.internal.base.NewAccount { username: username.clone(), label: username.clone(), salt, hash }
+    match matron.internal.db.account_create(acct) {
+        .Ok(_) => {},
+        .Err(matron.internal.base.WriteFailure.Unique) => fail AccountError { message: "username already exists" },
+        .Err(_) => fail AccountError { message: "could not create account" },
+    }
+}
+
+/// Set a new password for an existing admin account and delete all of its active sessions in one
+/// transaction. Run it from app code or a command; there is no web password screen. In-process
+/// failed-login counters are not cleared by a password change; they expire with the login window
+/// or a process restart.
+pub fn change_admin_password(username: str, password: str) needs { sql.Db, std.sys.Random } fails { AccountError } {
+    if !matron.internal.session.username_valid(username) || password.len() == 0u64 || password.len() > 1024u64 {
+        fail AccountError { message: "invalid username or password length" }
+    }
+    let salt: str = match matron.internal.base.random_hex(16u64) {
+        .Some(s) => s,
+        .None => fail AccountError { message: "could not change password" },
+    }
+    let hash: str = match matron.internal.session.password_hash_hex(password, salt) {
+        .Some(h) => h,
+        .None => fail AccountError { message: "could not change password" },
+    }
+    let acct = matron.internal.base.NewAccount { username: username.clone(), label: username.clone(), salt, hash }
+    match matron.internal.db.account_set_password(acct) {
+        .Ok(1i64) => {},
+        .Ok(_) => fail AccountError { message: "account does not exist" },
+        .Err(_) => fail AccountError { message: "could not change password" },
+    }
+}
+
+/// Delete every active session of one admin account. Call it after changing or removing an account;
+/// a changed password hash or removed account also invalidates sessions on the next request.
+pub fn revoke_admin_sessions(username: str) needs { sql.Db } fails { AuthError } {
+    match matron.internal.db.session_delete_user(username) {
+        .Ok(_) => {},
+        .Err(_) => fail AuthError { message: "session store unavailable" },
+    }
+}
+
+/// Grant one role to an existing admin account. Roles are read again on every request, so the
+/// change applies from the next request without touching existing sessions.
+pub fn assign_admin_role(username: str, role: str) needs { sql.Db } fails { AccountError } {
+    if !matron.internal.session.username_valid(username) || !matron.internal.session.username_valid(role) {
+        fail AccountError { message: "invalid username or role" }
+    }
+    match matron.internal.db.admin_role_assign(username, role) {
+        .Ok(_) => {},
+        .Err(matron.internal.base.WriteFailure.NotFound) => fail AccountError { message: "account does not exist" },
+        .Err(_) => fail AccountError { message: "could not assign role" },
+    }
+}
+
+/// Revoke one role from an admin account. The next request reads the remaining roles.
+pub fn revoke_admin_role(username: str, role: str) needs { sql.Db } fails { AccountError } {
+    if !matron.internal.session.username_valid(username) || !matron.internal.session.username_valid(role) {
+        fail AccountError { message: "invalid username or role" }
+    }
+    match matron.internal.db.admin_role_revoke(username, role) {
+        .Ok(_) => {},
+        .Err(_) => fail AccountError { message: "could not revoke role" },
+    }
+}

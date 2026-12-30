@@ -1,0 +1,64 @@
+/// Primary keys from the request, and which actions reach a row.
+namespace matron.internal.records
+
+pub fn parse_pk_value(sql_type: str, raw: str) -> Option<matron.internal.base.DbValue> {
+    if sql_type.contains("BLOB") || sql_type.contains("BYTEA") {
+        return .None
+    }
+    if sql_type.contains("BOOL") {
+        if raw == "true" || raw == "1" { return .Some(.Bool(true)) }
+        if raw == "false" || raw == "0" { return .Some(.Bool(false)) }
+        return .None
+    }
+    if sql_type.contains("INT") {
+        let n: i64 = try {
+            std.num.parse_i64(raw)?
+        } catch {
+            std.Malformed { .. } => return .None,
+            std.Overflow { .. } => return .None,
+        }
+        return .Some(.Int(n))
+    }
+    if sql_type.contains("REAL") || sql_type.contains("DOUBLE") || sql_type.contains("FLOAT") || sql_type.contains("NUMERIC") {
+        let f: f64 = try {
+            std.num.parse_f64(raw)?
+        } catch {
+            std.Malformed { .. } => return .None,
+        }
+        return .Some(.Real(f))
+    }
+    .Some(.Text(raw.clone()))
+}
+
+@derive(Copy, Eq, Show)
+priv enum DetailScopeResult {
+    Allowed,
+    Denied,
+    PolicyFailed,
+    DbFailed,
+}
+
+pub fn detail_pk_in_action_scope(
+    who: matron.Principal,
+    action: matron.Action,
+    table: str,
+    pk_name: str,
+    pk_val: matron.internal.base.DbValue,
+) -> DetailScopeResult needs { matron.Policy, sql.Db } {
+    let scope: matron.internal.access.TableScope = match matron.internal.access.policy_scope_action(who, action, table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return .PolicyFailed,
+    }
+    match matron.internal.rows.detail_row(table, scope, [pk_name.clone()], pk_name, pk_val.clone()) {
+        .Ok(.Some(_)) => .Allowed,
+        .Ok(.None) => .Denied,
+        .Err(_) => .DbFailed,
+    }
+}
+
+pub fn row_pk_value(m: matron.Model, raw_id: str) -> Option<matron.internal.base.DbValue> {
+    let .Some(pk_name) = m.meta.pk else { return .None }
+    let .Some(pk_idx) = matron.internal.model.column_index(m, pk_name) else { return .None }
+    let sql_type: str = m.meta.columns[pk_idx].sql_type.clone()
+    parse_pk_value(sql_type, raw_id)
+}

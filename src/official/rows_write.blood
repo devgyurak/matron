@@ -1,0 +1,731 @@
+/// Transactions that create, update or delete one row of an app table or run a custom action on it.
+namespace matron.internal.rows
+
+priv fn tx_row_outside_scope(
+    tx: sql.Tx,
+    table: str,
+    pk_col: str,
+    move pk_val: matron.internal.base.DbValue,
+    scope: matron.internal.access.TableScope,
+) -> Result<bool, sql.Error> needs { sql.Db } {
+    let b = sql.begin(8u64, 192u64)
+    b.lit("SELECT ")
+    b.push_ident(pk_col)
+    b.lit(" FROM ")
+    b.push_ident(table)
+    b.lit(" WHERE ")
+    b.push_ident(pk_col)
+    b.lit(" = ")
+    b.push_val(matron.internal.db.param_of(pk_val))
+    if !push_outside_scope_and(mut b, scope) {
+        return .Ok(false)
+    }
+    b.lit(" LIMIT 1")
+    let rows = matron.internal.db.tx_run_rows(tx, b.finish())?
+    .Ok(rows.len() > 0u64)
+}
+
+pub fn write_create(
+    table: str,
+    scope: matron.internal.access.TableScope,
+    insert_cols: [str],
+    insert_vals: Vec<matron.internal.base.DbValue>,
+    pk_col: str,
+    draft: matron.internal.base.ChangeLogDraft,
+    log_columns: str,
+) -> Result<matron.internal.base.WriteResult, matron.internal.base.WriteFailure> needs { sql.Db } {
+    let b = sql.begin(8u64 + insert_cols.len() * 2u64, 128u64)
+    b.lit("INSERT INTO ")
+    b.push_ident(table)
+    b.lit(" (")
+    for i in 0u64..insert_cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.push_ident(insert_cols[i])
+    }
+    b.lit(") VALUES (")
+    for i in 0u64..insert_cols.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.push_val(matron.internal.db.param_of(insert_vals[i].clone()))
+    }
+    b.lit(") RETURNING ")
+    b.push_ident(pk_col)
+    let q = b.finish()
+    let out: matron.internal.base.WriteResult = try {
+        sql.tx_write(|mut tx: sql.Tx| -> matron.internal.base.WriteResult {
+            let rows = matron.internal.db.tx_run_returning(tx, q.clone())?
+            if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+                fail matron.internal.base.WriteFailure.Database
+            }
+            let returned: matron.internal.base.DbValue = rows[0].vals[0].clone()
+            let key: str = match matron.internal.base.db_value_text(returned.clone()) {
+                .Some(text) => text,
+                .None => fail matron.internal.base.WriteFailure.Database,
+            }
+            let check = sql.begin(8u64, 192u64)
+            check.lit("SELECT ")
+            check.push_ident(pk_col)
+            check.lit(" FROM ")
+            check.push_ident(table)
+            check.lit(" WHERE ")
+            check.push_ident(pk_col)
+            check.lit(" = ")
+            check.push_val(matron.internal.db.param_of(returned.clone()))
+            push_scope_and(mut check, scope.clone())
+            check.lit(" LIMIT 2")
+            let verify_rows = matron.internal.db.tx_run_rows(tx, check.finish())?
+            if verify_rows.len() != 1u64 || verify_rows[0].vals.len() != 1u64 {
+                match tx_row_outside_scope(tx, table.clone(), pk_col.clone(), returned.clone(), scope.clone()) {
+                    .Ok(true) => fail matron.internal.base.WriteFailure.Forbidden,
+                    .Ok(false) | .Err(_) => fail matron.internal.base.WriteFailure.Database,
+                }
+            }
+            let stored_key: str = match matron.internal.base.db_value_text(verify_rows[0].vals[0].clone()) {
+                .Some(text) => text,
+                .None => fail matron.internal.base.WriteFailure.Database,
+            }
+            if stored_key != key {
+                fail matron.internal.base.WriteFailure.Database
+            }
+            let revision = match matron.internal.db.tx_row_revision(tx, table, key) {
+                .Ok(n) => n,
+                .Err(_) => fail matron.internal.base.WriteFailure.Database,
+            }
+            let _ = match matron.internal.db.tx_bump_row_revision(tx, table, key, revision) {
+                .Ok(n) => n,
+                .Err(_) => fail matron.internal.base.WriteFailure.Database,
+            }
+            let log_q = matron.internal.db.build_log_insert(draft, key, log_columns)
+            let logged = try {
+                sql.Tx.exec(tx, log_q)?
+            } catch {
+                _ => fail matron.internal.base.WriteFailure.Database,
+            }
+            if logged != 1i64 {
+                fail matron.internal.base.WriteFailure.Database
+            }
+            matron.internal.base.WriteResult { row_key: key.clone(), changed: log_columns.clone() }
+        })?
+    } catch {
+        matron.internal.base.WriteFailure.Unique => return .Err(matron.internal.base.WriteFailure.Unique),
+        matron.internal.base.WriteFailure.ForeignKey => return .Err(matron.internal.base.WriteFailure.ForeignKey),
+        matron.internal.base.WriteFailure.Constraint => return .Err(matron.internal.base.WriteFailure.Constraint),
+        matron.internal.base.WriteFailure.NotFound => return .Err(matron.internal.base.WriteFailure.NotFound),
+        matron.internal.base.WriteFailure.Conflict => return .Err(matron.internal.base.WriteFailure.Conflict),
+        matron.internal.base.WriteFailure.Forbidden => return .Err(matron.internal.base.WriteFailure.Forbidden),
+        matron.internal.base.WriteFailure.Related => return .Err(matron.internal.base.WriteFailure.Related),
+        matron.internal.base.WriteFailure.Database => return .Err(matron.internal.base.WriteFailure.Database),
+        sql.Error.UniqueViolation => return .Err(matron.internal.base.WriteFailure.Unique),
+        sql.Error.ForeignKeyViolation => return .Err(matron.internal.base.WriteFailure.ForeignKey),
+        sql.Error.Constraint => return .Err(matron.internal.base.WriteFailure.Constraint),
+        sql.Error.Decode => return .Err(matron.internal.base.WriteFailure.Constraint),
+        sql.Error.NotFound => return .Err(matron.internal.base.WriteFailure.NotFound),
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.Syntax { .. }
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal => return .Err(matron.internal.base.WriteFailure.Database),
+    }
+    .Ok(out)
+}
+
+pub fn write_update(
+    table: str,
+    scope: matron.internal.access.TableScope,
+    all_cols: [str],
+    pk_col: str,
+    pk_val: matron.internal.base.DbValue,
+    update_cols: [str],
+    update_vals: Vec<matron.internal.base.DbValue>,
+    version_key: str,
+    expected_version: str,
+    draft: matron.internal.base.ChangeLogDraft,
+) -> Result<matron.internal.base.WriteResult, matron.internal.base.WriteFailure> needs { sql.Db } {
+    let sel = sql.begin(8u64, 180u64)
+    sel.lit("SELECT ")
+    for i in 0u64..all_cols.len() {
+        if i > 0u64 {
+            sel.lit(", ")
+        }
+        sel.push_ident(all_cols[i])
+    }
+    sel.lit(" FROM ")
+    sel.push_ident(table)
+    sel.lit(" WHERE ")
+    sel.push_ident(pk_col)
+    sel.lit(" = ")
+    sel.push_val(matron.internal.db.param_of(pk_val.clone()))
+    push_scope_and(mut sel, scope.clone())
+    sel.lit(" LIMIT 2")
+    if sql.Db.dialect() is sql.Dialect.Postgres {
+        sel.lit(" FOR UPDATE")
+    }
+    let sel_q = sel.finish()
+    let out: matron.internal.base.WriteResult = try {
+        sql.tx_write(|mut tx: sql.Tx| -> matron.internal.base.WriteResult {
+            let rows = matron.internal.db.tx_run_rows(tx, sel_q.clone())?
+            if rows.len() == 0u64 {
+                fail matron.internal.base.WriteFailure.NotFound
+            }
+            if rows.len() > 1u64 {
+                fail matron.internal.base.WriteFailure.Conflict
+            }
+            let stored_key: str = match matron.internal.db.row_pk_text(all_cols, pk_col, rows[0].clone()) {
+                .Some(text) => text,
+                .None => fail matron.internal.base.WriteFailure.Database,
+            }
+            let revision = matron.internal.db.tx_row_revision(tx, table, stored_key)?
+            let current: str = matron.internal.base.row_version_token(
+                version_key,
+                table,
+                stored_key,
+                revision,
+                all_cols,
+                rows[0].clone(),
+            )
+            if !matron.internal.base.ct_eq_str(current, expected_version) {
+                fail matron.internal.base.WriteFailure.Conflict
+            }
+            let set_cols: Vec<str> = []
+            let set_vals: Vec<matron.internal.base.DbValue> = []
+            let changed: str = ""
+            for j in 0u64..update_cols.len() {
+                let col: str = update_cols[j]
+                let new_val: matron.internal.base.DbValue = update_vals[j].clone()
+                let found: bool = false
+                for k in 0u64..all_cols.len() {
+                    if all_cols[k] == col {
+                        found = true
+                        if !matron.internal.base.db_values_equal(rows[0].vals[k], new_val) {
+                            if changed.len() > 0u64 {
+                                changed.push(",")
+                            }
+                            changed.push(col)
+                            set_cols.push(col.clone())
+                            set_vals.push(new_val.clone())
+                        }
+                    }
+                }
+                if !found {
+                    fail matron.internal.base.WriteFailure.Database
+                }
+            }
+            if set_cols.len() == 0u64 {
+                return matron.internal.base.WriteResult { row_key: stored_key, changed: "" }
+            }
+            let blocked: bool = if matron.internal.db.is_postgres() {
+                match tx_pg_incoming_update_fk_modifies(tx, table.clone(), set_cols.clone()) {
+                    .Ok(v) => v,
+                    .Err(_) => fail matron.internal.base.WriteFailure.Database,
+                }
+            } else {
+                let no_names: Vec<str> = []
+                let cat: matron.internal.db.Catalog = match matron.internal.db.catalog_load(tx, no_names) {
+                    .Ok(c) => c,
+                    .Err(_) => fail matron.internal.base.WriteFailure.Database,
+                }
+                fk_update_modifies_rows(cat, table.clone(), set_cols.clone())
+            }
+            if blocked {
+                fail matron.internal.base.WriteFailure.Related
+            }
+            let up = sql.begin(12u64 + set_cols.len() * 2u64, 180u64)
+            up.lit("UPDATE ")
+            up.push_ident(table)
+            up.lit(" SET ")
+            for i in 0u64..set_cols.len() {
+                if i > 0u64 {
+                    up.lit(", ")
+                }
+                up.push_ident(set_cols[i])
+                up.lit(" = ")
+                up.push_val(matron.internal.db.param_of(set_vals[i].clone()))
+            }
+            up.lit(" WHERE ")
+            up.push_ident(pk_col)
+            up.lit(" = ")
+            up.push_val(matron.internal.db.param_of(pk_val.clone()))
+            push_scope_and(mut up, scope.clone())
+            let affected = sql.Tx.exec(tx, up.finish())?
+            if affected != 1i64 {
+                fail matron.internal.base.WriteFailure.Database
+            }
+            let check = sql.begin(8u64, 192u64)
+            check.lit("SELECT ")
+            check.push_ident(pk_col)
+            check.lit(" FROM ")
+            check.push_ident(table)
+            check.lit(" WHERE ")
+            check.push_ident(pk_col)
+            check.lit(" = ")
+            check.push_val(matron.internal.db.param_of(pk_val.clone()))
+            push_scope_and(mut check, scope.clone())
+            check.lit(" LIMIT 2")
+            let verify_rows = matron.internal.db.tx_run_rows(tx, check.finish())?
+            if verify_rows.len() != 1u64 || verify_rows[0].vals.len() != 1u64 {
+                match tx_row_outside_scope(tx, table.clone(), pk_col.clone(), pk_val.clone(), scope.clone()) {
+                    .Ok(true) => fail matron.internal.base.WriteFailure.Forbidden,
+                    .Ok(false) | .Err(_) => fail matron.internal.base.WriteFailure.Database,
+                }
+            }
+            let verify_key: str = match matron.internal.base.db_value_text(verify_rows[0].vals[0].clone()) {
+                .Some(text) => text,
+                .None => fail matron.internal.base.WriteFailure.Database,
+            }
+            if verify_key != stored_key {
+                fail matron.internal.base.WriteFailure.Database
+            }
+            let _ = match matron.internal.db.tx_bump_row_revision(tx, table, stored_key, revision) {
+                .Ok(n) => n,
+                .Err(_) => fail matron.internal.base.WriteFailure.Database,
+            }
+            let log_q = matron.internal.db.build_log_insert(draft, stored_key, changed)
+            let logged = try {
+                sql.Tx.exec(tx, log_q)?
+            } catch {
+                _ => fail matron.internal.base.WriteFailure.Database,
+            }
+            if logged != 1i64 {
+                fail matron.internal.base.WriteFailure.Database
+            }
+            matron.internal.base.WriteResult { row_key: stored_key, changed }
+        })?
+    } catch {
+        matron.internal.base.WriteFailure.Unique => return .Err(matron.internal.base.WriteFailure.Unique),
+        matron.internal.base.WriteFailure.ForeignKey => return .Err(matron.internal.base.WriteFailure.ForeignKey),
+        matron.internal.base.WriteFailure.Constraint => return .Err(matron.internal.base.WriteFailure.Constraint),
+        matron.internal.base.WriteFailure.NotFound => return .Err(matron.internal.base.WriteFailure.NotFound),
+        matron.internal.base.WriteFailure.Conflict => return .Err(matron.internal.base.WriteFailure.Conflict),
+        matron.internal.base.WriteFailure.Forbidden => return .Err(matron.internal.base.WriteFailure.Forbidden),
+        matron.internal.base.WriteFailure.Related => return .Err(matron.internal.base.WriteFailure.Related),
+        matron.internal.base.WriteFailure.Database => return .Err(matron.internal.base.WriteFailure.Database),
+        sql.Error.UniqueViolation => return .Err(matron.internal.base.WriteFailure.Unique),
+        sql.Error.ForeignKeyViolation => return .Err(matron.internal.base.WriteFailure.ForeignKey),
+        sql.Error.Constraint => return .Err(matron.internal.base.WriteFailure.Constraint),
+        sql.Error.Decode => return .Err(matron.internal.base.WriteFailure.Constraint),
+        sql.Error.NotFound => return .Err(matron.internal.base.WriteFailure.NotFound),
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.Syntax { .. }
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal => return .Err(matron.internal.base.WriteFailure.Database),
+    }
+    .Ok(out)
+}
+
+pub fn write_delete(
+    table: str,
+    scope: matron.internal.access.TableScope,
+    all_cols: [str],
+    pk_col: str,
+    pk_val: matron.internal.base.DbValue,
+    version_key: str,
+    expected_version: str,
+    draft: matron.internal.base.ChangeLogDraft,
+) -> Result<matron.internal.base.WriteResult, matron.internal.base.WriteFailure> needs { sql.Db } {
+    let sel = sql.begin(8u64, 180u64)
+    sel.lit("SELECT ")
+    for i in 0u64..all_cols.len() {
+        if i > 0u64 {
+            sel.lit(", ")
+        }
+        sel.push_ident(all_cols[i])
+    }
+    sel.lit(" FROM ")
+    sel.push_ident(table)
+    sel.lit(" WHERE ")
+    sel.push_ident(pk_col)
+    sel.lit(" = ")
+    sel.push_val(matron.internal.db.param_of(pk_val.clone()))
+    push_scope_and(mut sel, scope.clone())
+    sel.lit(" LIMIT 2")
+    if sql.Db.dialect() is sql.Dialect.Postgres {
+        sel.lit(" FOR UPDATE")
+    }
+    let sel_q = sel.finish()
+    let del = sql.begin(8u64, 160u64)
+    del.lit("DELETE FROM ")
+    del.push_ident(table)
+    del.lit(" WHERE ")
+    del.push_ident(pk_col)
+    del.lit(" = ")
+    del.push_val(matron.internal.db.param_of(pk_val.clone()))
+    push_scope_and(mut del, scope)
+    let del_q = del.finish()
+    let out: matron.internal.base.WriteResult = try {
+        sql.tx_write(|mut tx: sql.Tx| -> matron.internal.base.WriteResult {
+            let rows = matron.internal.db.tx_run_rows(tx, sel_q.clone())?
+            if rows.len() == 0u64 {
+                fail matron.internal.base.WriteFailure.NotFound
+            }
+            if rows.len() > 1u64 {
+                fail matron.internal.base.WriteFailure.Conflict
+            }
+            let stored_key: str = match matron.internal.db.row_pk_text(all_cols, pk_col, rows[0].clone()) {
+                .Some(text) => text,
+                .None => fail matron.internal.base.WriteFailure.Database,
+            }
+            let revision = matron.internal.db.tx_row_revision(tx, table, stored_key)?
+            let current: str = matron.internal.base.row_version_token(
+                version_key,
+                table,
+                stored_key,
+                revision,
+                all_cols,
+                rows[0].clone(),
+            )
+            if !matron.internal.base.ct_eq_str(current, expected_version) {
+                fail matron.internal.base.WriteFailure.Conflict
+            }
+            let affected = sql.Tx.exec(tx, del_q.clone())?
+            if affected != 1i64 {
+                fail matron.internal.base.WriteFailure.Database
+            }
+            let _ = match matron.internal.db.tx_bump_row_revision(tx, table, stored_key, revision) {
+                .Ok(n) => n,
+                .Err(_) => fail matron.internal.base.WriteFailure.Database,
+            }
+            let log_q = matron.internal.db.build_log_insert(draft, stored_key, "")
+            let logged = try {
+                sql.Tx.exec(tx, log_q)?
+            } catch {
+                _ => fail matron.internal.base.WriteFailure.Database,
+            }
+            if logged != 1i64 {
+                fail matron.internal.base.WriteFailure.Database
+            }
+            matron.internal.base.WriteResult { row_key: stored_key, changed: "" }
+        })?
+    } catch {
+        matron.internal.base.WriteFailure.Unique => return .Err(matron.internal.base.WriteFailure.Unique),
+        matron.internal.base.WriteFailure.ForeignKey => return .Err(matron.internal.base.WriteFailure.ForeignKey),
+        matron.internal.base.WriteFailure.Constraint => return .Err(matron.internal.base.WriteFailure.Constraint),
+        matron.internal.base.WriteFailure.NotFound => return .Err(matron.internal.base.WriteFailure.NotFound),
+        matron.internal.base.WriteFailure.Conflict => return .Err(matron.internal.base.WriteFailure.Conflict),
+        matron.internal.base.WriteFailure.Forbidden => return .Err(matron.internal.base.WriteFailure.Forbidden),
+        matron.internal.base.WriteFailure.Related => return .Err(matron.internal.base.WriteFailure.Related),
+        matron.internal.base.WriteFailure.Database => return .Err(matron.internal.base.WriteFailure.Database),
+        sql.Error.UniqueViolation => return .Err(matron.internal.base.WriteFailure.Unique),
+        sql.Error.ForeignKeyViolation => return .Err(matron.internal.base.WriteFailure.ForeignKey),
+        sql.Error.Constraint => return .Err(matron.internal.base.WriteFailure.Constraint),
+        sql.Error.Decode => return .Err(matron.internal.base.WriteFailure.Constraint),
+        sql.Error.NotFound => return .Err(matron.internal.base.WriteFailure.NotFound),
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.Syntax { .. }
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal => return .Err(matron.internal.base.WriteFailure.Database),
+    }
+    .Ok(out)
+}
+
+/// PostgreSQL incoming `ON UPDATE` foreign keys for the relation resolved by unqualified `table`
+/// through `search_path`. Each row has the referenced parent column name and a generated flag.
+priv fn tx_pg_incoming_update_fk_modifies(
+    tx: sql.Tx,
+    table: str,
+    cols: Vec<str>,
+) -> Result<bool, matron.internal.base.DbFailure> needs { sql.Db } {
+    let rq = sql.begin(2u64, 180u64)
+    rq.lit("SELECT COALESCE((to_regclass(quote_ident(")
+    rq.push_val(sql.Val.Text(table.clone()))
+    rq.lit(")))::oid::bigint, 0)")
+    let rrows = match matron.internal.db.tx_run_rows(tx, rq.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    if rrows.len() != 1u64 || rrows[0].vals.len() != 1u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    match rrows[0].vals[0] {
+        .Int(oid) => if oid <= 0i64 {
+            return .Err(matron.internal.base.DbFailure {})
+        },
+        _ => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let b = sql.begin(4u64, 560u64)
+    b.lit("SELECT pa.attname, CASE WHEN pa.attgenerated <> '' THEN 1 ELSE 0 END FROM pg_constraint con JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS u(child_attnum, parent_attnum, ord) ON true JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.parent_attnum WHERE con.contype = 'f' AND con.confrelid = to_regclass(quote_ident(")
+    b.push_val(sql.Val.Text(table.clone()))
+    b.lit(")) AND con.confupdtype IN ('c','n','d')")
+    let rows = match matron.internal.db.tx_run_rows(tx, b.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    for i in 0u64..rows.len() {
+        if rows[i].vals.len() != 2u64 {
+            return .Err(matron.internal.base.DbFailure {})
+        }
+        let name: str = match rows[i].vals[0].clone() {
+            .Text(s) => s,
+            _ => return .Err(matron.internal.base.DbFailure {}),
+        }
+        let generated: bool = matron.internal.base.db_true_value(rows[i].vals[1].clone())
+        if generated {
+            return .Ok(true)
+        }
+        if cols.contains(name) {
+            return .Ok(true)
+        }
+    }
+    .Ok(false)
+}
+
+@derive(Eq, Show)
+priv struct ActionTxNotFound {}
+
+@derive(Eq, Show)
+priv struct ActionTxConflict {}
+
+@derive(Eq, Show)
+priv struct ActionTxForbidden {}
+
+@derive(Eq, Show)
+priv struct ActionTxRejected {
+    priv message: str,
+}
+
+@derive(Eq, Show)
+priv struct ActionTxDbFail {}
+
+/// Run one custom action on one row inside Matron's transaction. Scope, version, action handler,
+/// revision bump and change-log insert all share the transaction; any failure rolls everything
+/// back.
+pub fn action_transaction(
+    who: matron.Principal,
+    m: matron.Model,
+    action_name: str,
+    move pk_val: matron.internal.base.DbValue,
+    submitted_version: str,
+    scope: matron.internal.access.TableScope,
+    csrf_key: str,
+    now_ns: i64,
+) -> ActionExecOutcome needs { matron.Actions, sql.Db } {
+    let .Some(pk_name) = m.meta.pk else { return .DbFailed }
+    let pk_check: matron.internal.base.DbValue = pk_val.clone()
+    let all_cols: Vec<str> = matron.internal.model.columns_csv(m.clone())
+    let sel = sql.begin(10u64 + all_cols.len() * 2u64, 280u64)
+    sel.lit("SELECT ")
+    for i in 0u64..all_cols.len() {
+        if i > 0u64 {
+            sel.lit(", ")
+        }
+        sel.push_ident(all_cols[i])
+    }
+    sel.lit(" FROM ")
+    sel.push_ident(m.meta.table)
+    sel.lit(" WHERE ")
+    sel.push_ident(pk_name.clone())
+    sel.lit(" = ")
+    sel.push_val(matron.internal.db.param_of(pk_val))
+    push_scope_and(mut sel, scope)
+    sel.lit(" LIMIT 2")
+    if matron.internal.db.is_postgres() {
+        sel.lit(" FOR UPDATE")
+    }
+    let sel_q = sel.finish()
+    let table: str = m.meta.table.clone()
+    let who_c: matron.Principal = who.clone()
+    let action_c: str = action_name.clone()
+    let version_c: str = submitted_version.clone()
+    let key_c: str = csrf_key.clone()
+    let pk_name_c: str = pk_name.clone()
+    let scope_c: matron.internal.access.TableScope = scope.clone()
+    let result: ActionExecOutcome = try {
+        let out: ActionExecOutcome = sql.tx_write(|mut tx: sql.Tx| -> ActionExecOutcome {
+            let rows = matron.internal.db.tx_run_rows(tx, sel_q.clone())?
+            if rows.len() == 0u64 {
+                fail ActionTxNotFound {}
+            }
+            if rows.len() > 1u64 {
+                fail ActionTxConflict {}
+            }
+            let stored_key: str = match matron.internal.db.row_pk_text(all_cols, pk_name, rows[0].clone()) {
+                .Some(text) => text,
+                .None => fail ActionTxDbFail {},
+            }
+            let revision: i64 = match matron.internal.db.tx_row_revision(tx, table.clone(), stored_key.clone()) {
+                .Ok(n) => n,
+                .Err(_) => fail ActionTxDbFail {},
+            }
+            let current: str = matron.internal.base.row_version_token(
+                key_c,
+                table.clone(),
+                stored_key.clone(),
+                revision,
+                all_cols,
+                rows[0].clone(),
+            )
+            if !matron.internal.base.ct_eq_str(current, version_c) {
+                fail ActionTxConflict {}
+            }
+            match matron.Actions.run(action_c, table.clone(), stored_key.clone(), who_c.clone(), mut tx) {
+                .Ok(_) => {},
+                .Err(err) => fail ActionTxRejected { message: err.message.clone() },
+            }
+            let exists_q = sql.begin(8u64, 192u64)
+            exists_q.lit("SELECT 1 FROM ")
+            exists_q.push_ident(table.clone())
+            exists_q.lit(" WHERE ")
+            exists_q.push_ident(pk_name_c.clone())
+            exists_q.lit(" = ")
+            exists_q.push_val(matron.internal.db.param_of(pk_check.clone()))
+            exists_q.lit(" LIMIT 1")
+            let exists_rows = matron.internal.db.tx_run_rows(tx, exists_q.finish())?
+            if exists_rows.len() != 1u64 {
+                fail ActionTxRejected { message: "action handler must keep its target row" }
+            }
+            let scoped_q = sql.begin(8u64, 192u64)
+            scoped_q.lit("SELECT 1 FROM ")
+            scoped_q.push_ident(table.clone())
+            scoped_q.lit(" WHERE ")
+            scoped_q.push_ident(pk_name_c.clone())
+            scoped_q.lit(" = ")
+            scoped_q.push_val(matron.internal.db.param_of(pk_check.clone()))
+            push_scope_and(mut scoped_q, scope_c.clone())
+            scoped_q.lit(" LIMIT 1")
+            let scoped_rows = matron.internal.db.tx_run_rows(tx, scoped_q.finish())?
+            if scoped_rows.len() != 1u64 {
+                fail ActionTxForbidden {}
+            }
+            let _ = match matron.internal.db.tx_bump_row_revision(tx, table.clone(), stored_key.clone(), revision) {
+                .Ok(n) => n,
+                .Err(_) => fail ActionTxDbFail {},
+            }
+            let draft = matron.internal.base.ChangeLogDraft {
+                at: now_ns,
+                actor_id: who_c.id.clone(),
+                actor_label: who_c.label.clone(),
+                action: "action:${action_name}",
+                table_name: table.clone(),
+            }
+            let log_q = matron.internal.db.build_log_insert(draft, stored_key.clone(), "")
+            let logged = sql.Tx.exec(tx, log_q)?
+            if logged != 1i64 {
+                fail ActionTxDbFail {}
+            }
+            ActionExecOutcome.Done(stored_key)
+        })?
+        out
+    } catch {
+        ActionTxNotFound { .. } => ActionExecOutcome.NotFound,
+        ActionTxConflict { .. } => ActionExecOutcome.Conflict,
+        ActionTxForbidden { .. } => ActionExecOutcome.Forbidden,
+        ActionTxRejected { message } => ActionExecOutcome.ActionFailed(message),
+        ActionTxDbFail { .. } => ActionExecOutcome.DbFailed,
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.UniqueViolation
+        | sql.Error.ForeignKeyViolation
+        | sql.Error.Constraint
+        | sql.Error.Syntax { .. }
+        | sql.Error.NotFound
+        | sql.Error.Decode
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal => ActionExecOutcome.DbFailed,
+    }
+    result
+}
+
+/// Whether changing any of `cols` on `table` would make the database modify related rows through
+/// an `ON UPDATE` action. Such edits are refused until related-row authorization and logging can
+/// run in the same transaction.
+priv fn fk_update_modifies_rows(cat: matron.internal.db.Catalog, table: str, cols: Vec<str>) -> bool needs { sql.Db } {
+    if cols.len() == 0u64 {
+        return false
+    }
+    for fi in 0u64..cat.fks.len() {
+        let fk: matron.internal.db.ForeignKey = cat.fks[fi].clone()
+        let modifies: bool = fk.on_update is .Cascade || fk.on_update is .SetNull || fk.on_update is .SetDefault
+        if !modifies {
+            continue
+        }
+        let same_table: bool = if matron.internal.db.is_postgres() {
+            fk.parent_table == table
+        } else {
+            matron.internal.db.catalog_name_eq(fk.parent_table, table)
+        }
+        if !same_table {
+            continue
+        }
+        let generated_cols: Vec<str> = []
+        for ti in 0u64..cat.tables.len() {
+            let same_meta: bool = if matron.internal.db.is_postgres() {
+                cat.tables[ti].name == table
+            } else {
+                matron.internal.db.catalog_name_eq(cat.tables[ti].name, table)
+            }
+            if same_meta {
+                for ci in 0u64..cat.tables[ti].columns.len() {
+                    if cat.tables[ti].columns[ci].generated {
+                        generated_cols.push(cat.tables[ti].columns[ci].name.clone())
+                    }
+                }
+            }
+        }
+        for pi in 0u64..fk.parent_cols.len() {
+            for ci in 0u64..cols.len() {
+                let same_col: bool = if matron.internal.db.is_postgres() {
+                    fk.parent_cols[pi] == cols[ci]
+                } else {
+                    matron.internal.db.catalog_name_eq(fk.parent_cols[pi], cols[ci])
+                }
+                if same_col {
+                    return true
+                }
+            }
+            for gi in 0u64..generated_cols.len() {
+                let same_col: bool = if matron.internal.db.is_postgres() {
+                    fk.parent_cols[pi] == generated_cols[gi]
+                } else {
+                    matron.internal.db.catalog_name_eq(fk.parent_cols[pi], generated_cols[gi])
+                }
+                if same_col {
+                    return true
+                }
+            }
+        }
+    }
+    for ui in 0u64..cat.unresolved_fks.len() {
+        let u: matron.internal.db.UnresolvedFk = cat.unresolved_fks[ui].clone()
+        if !u.parent_in_catalog {
+            continue
+        }
+        let same_table: bool = if matron.internal.db.is_postgres() {
+            u.parent_table == table
+        } else {
+            matron.internal.db.catalog_name_eq(u.parent_table, table)
+        }
+        if same_table {
+            match u.on_update {
+                .Some(.NoAction) | .Some(.Restrict) => {},
+                _ => return true,
+            }
+        }
+    }
+    false
+}
+
+/// Result of a custom action transaction.
+priv enum ActionExecOutcome {
+    Done(str),
+    NotFound,
+    Conflict,
+    Forbidden,
+    ActionFailed(str),
+    DbFailed,
+}

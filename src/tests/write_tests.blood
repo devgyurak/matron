@@ -1,0 +1,1843 @@
+/// Create, edit and delete screen tests.
+namespace matron
+
+priv const WRITE_KEY: str = "0123456789abcdef0123456789abcdef"
+
+@derive(sql.Table)
+@sql.Table(name: "write_products")
+priv struct WriteItem {
+    priv id: i64,
+    priv name: str,
+    priv note: Option<str>,
+    priv price: f64,
+    priv active: bool,
+}
+
+@derive(Copy, sql.Table)
+@sql.Table(name: "write_children")
+priv struct WriteChild {
+    priv id: i64,
+    priv parent_id: i64,
+}
+
+@derive(sql.Row)
+priv struct WriteLogRow {
+    priv actor_id: str,
+    priv action: str,
+    priv table_name: str,
+    priv row_key: str,
+    priv columns: str,
+}
+
+priv layer WriteSite: Site {
+    fn models() -> Vec<Model> {
+        let p = WriteItem.c()
+        [
+            matron.model<WriteItem>(.{
+                list: [
+                    matron.col(p.id),
+                    matron.col(p.name),
+                    matron.col(p.note),
+                    matron.col(p.price),
+                ],
+                search: [matron.col(p.name)],
+                form: [
+                    matron.input(p.id),
+                    matron.input(p.name),
+                    matron.input(p.note),
+                    matron.input(p.price),
+                    matron.input(p.active),
+                ],
+                page_size: 5u64,
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer WriteNoFormSite: Site {
+    fn models() -> Vec<Model> {
+        let p = WriteItem.c()
+        [
+            matron.model<WriteItem>(.{
+                list: [matron.col(p.id), matron.col(p.name)],
+                search: [matron.col(p.name)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer WriteNoKeySite: Site {
+    fn models() -> Vec<Model> {
+        let p = WriteItem.c()
+        [
+            matron.model<WriteItem>(.{
+                list: [matron.col(p.id), matron.col(p.name)],
+                form: [matron.input(p.id), matron.input(p.name), matron.input(p.note), matron.input(p.price), matron.input(p.active)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer WriteWidgetSite: Site {
+    fn models() -> Vec<Model> {
+        let p = WriteItem.c()
+        [
+            matron.model<WriteItem>(.{
+                list: [matron.col(p.id), matron.col(p.name), matron.col(p.price)],
+                form: [
+                    matron.input(p.id),
+                    matron.input(p.name),
+                    matron.input(p.note),
+                    matron.widget(p.price, { name, value => html"<input type=\"number\" step=\"0.01\" name=\"$name\" value=\"$value\" data-widget=\"price\">" }),
+                    matron.input(p.active),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer WriteSmallFormSite: Site {
+    fn models() -> Vec<Model> {
+        let p = WriteItem.c()
+        [
+            matron.model<WriteItem>(.{
+                list: [matron.col(p.id), matron.col(p.name)],
+                form: [matron.input(p.id), matron.input(p.name), matron.input(p.note), matron.input(p.price), matron.input(p.active)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+    fn max_form_bytes() -> u64 { 512u64 }
+}
+
+priv layer WriteChildSite: Site {
+    fn models() -> Vec<Model> {
+        let c = WriteChild.c()
+        [
+            matron.model<WriteChild>(.{
+                list: [matron.col(c.id), matron.col(c.parent_id)],
+                form: [matron.input(c.id), matron.input(c.parent_id)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer WriteIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "alice", label: "Alice" })
+    }
+}
+
+priv layer WriteNoIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .None
+    }
+}
+
+priv layer WriteFailIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> fails { AuthError } {
+        fail AuthError { message: "identity down" }
+    }
+}
+
+priv layer WriteFailPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool fails { AuthError } {
+        fail AuthError { message: "policy down" }
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer WriteUpdateOnlyPolicy: Policy {
+    fn allows(_who: Principal, action: Action, _table: str) -> bool {
+        action is .Update
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer WriteBitsPolicy(move bits: u64): Policy {
+    fn allows(_who: Principal, action: Action, _table: str) -> bool {
+        match action {
+            .Read => (bits & 1u64) != 0u64,
+            .Create => (bits & 2u64) != 0u64,
+            .Update => (bits & 4u64) != 0u64,
+            .Delete => (bits & 8u64) != 0u64,
+        }
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer WriteCustomNoteSite: Site {
+    fn models() -> Vec<Model> {
+        let p = WriteItem.c()
+        [
+            matron.model<WriteItem>(.{
+                list: [matron.col(p.id), matron.col(p.name), matron.col(p.note)],
+                search: [matron.col(p.name)],
+                form: [
+                    matron.input(p.id),
+                    matron.input(p.name),
+                    matron.widget(p.note, { name, value => match value {
+                        .Some(v) => html"<input type=\"text\" name=\"$name\" value=\"$v\">",
+                        .None => html"<input type=\"text\" name=\"$name\" value=\"\">",
+                    } }),
+                    matron.input(p.price),
+                    matron.input(p.active),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "write_auto_items")
+priv struct WriteAutoItem {
+    priv id: i64,
+    priv name: str,
+}
+
+priv layer WriteAutoSite: Site {
+    fn models() -> Vec<Model> {
+        let a = WriteAutoItem.c()
+        [
+            matron.model<WriteAutoItem>(.{
+                list: [matron.col(a.id), matron.col(a.name)],
+                form: [matron.input(a.name)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "write_codes")
+priv struct WriteCode {
+    @sql.Table(pk: true) priv code: str,
+    priv name: str,
+}
+
+priv layer WriteCodeSite: Site {
+    fn models() -> Vec<Model> {
+        let c = WriteCode.c()
+        [
+            matron.model<WriteCode>(.{
+                list: [matron.col(c.code), matron.col(c.name)],
+                form: [matron.input(c.code), matron.input(c.name)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "write_qtys")
+priv struct WriteQty {
+    priv id: i64,
+    priv qty: i64,
+    priv name: str,
+}
+
+priv layer WriteQtySite: Site {
+    fn models() -> Vec<Model> {
+        let q = WriteQty.c()
+        [
+            matron.model<WriteQty>(.{
+                list: [matron.col(q.id), matron.col(q.qty), matron.col(q.name)],
+                form: [
+                    matron.input(q.id),
+                    matron.widget(q.qty, { name, value => html"<input type=\"number\" name=\"$name\" value=\"$value\">" }),
+                    matron.input(q.name),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "write_f32s")
+priv struct WriteF32 {
+    priv id: i64,
+    priv price: f32,
+    priv name: str,
+}
+
+priv layer WriteF32Site: Site {
+    fn models() -> Vec<Model> {
+        let p = WriteF32.c()
+        [
+            matron.model<WriteF32>(.{
+                list: [matron.col(p.id), matron.col(p.price), matron.col(p.name)],
+                form: [
+                    matron.input(p.id),
+                    matron.widget(p.price, { name, value => html"<input type=\"number\" name=\"$name\" value=\"$value\">" }),
+                    matron.input(p.name),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer WriteF32DefaultSite: Site {
+    fn models() -> Vec<Model> {
+        let p = WriteF32.c()
+        [
+            matron.model<WriteF32>(.{
+                list: [matron.col(p.id), matron.col(p.price), matron.col(p.name)],
+                form: [matron.input(p.id), matron.input(p.price), matron.input(p.name)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "write_flags")
+priv struct WriteFlag {
+    priv id: i64,
+    priv seen: Option<bool>,
+    priv name: str,
+}
+
+priv layer WriteFlagSite: Site {
+    fn models() -> Vec<Model> {
+        let f = WriteFlag.c()
+        [
+            matron.model<WriteFlag>(.{
+                list: [matron.col(f.id), matron.col(f.seen), matron.col(f.name)],
+                form: [
+                    matron.input(f.id),
+                    matron.widget(f.seen, { name, value => match value {
+                        .Some(true) => html"<input type=\"checkbox\" name=\"$name\" value=\"1\" checked>",
+                        _ => html"<input type=\"checkbox\" name=\"$name\" value=\"1\">",
+                    } }),
+                    matron.input(f.name),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer WriteFailActionPolicy(move fail_action: u32): Policy {
+    fn allows(_who: Principal, action: Action, _table: str) -> bool fails { AuthError } {
+        let code: u32 = match action {
+            .Read => 0u32,
+            .Create => 1u32,
+            .Update => 2u32,
+            .Delete => 3u32,
+        }
+        if code == fail_action {
+            fail AuthError { message: "policy unavailable" }
+        }
+        true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv fn write_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL)")?
+    sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
+    let _ = sql.migrate(migrations(1i64))?
+}
+
+priv fn write_seed_item() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', 1.0, 1)", [])?
+}
+
+priv fn write_get(path: str) -> http.TestRes needs { App } {
+    http.call_req(http.TestReq.get(path))
+}
+
+priv fn write_post_form(path: str, body: str) -> http.TestRes needs { App } {
+    http.call_req(
+        http.TestReq.post(path)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body_text(body),
+    )
+}
+
+priv fn write_body(res: http.TestRes) -> str {
+    res.body_text() ?? ""
+}
+
+priv fn extract_hidden(body: str, name: str) -> str {
+    let marker: str = "name=\"${name}\" value=\""
+    let start: u64 = match (try std.text.find(body, marker)) {
+        .Ok(pos) => pos + marker.len(),
+        .Err(_) => return "",
+    }
+    let end: u64 = match (try std.text.find_from(body, "\"", start)) {
+        .Ok(pos) => pos,
+        .Err(_) => return "",
+    }
+    body[start..end].clone()
+}
+
+priv fn write_logs() -> Vec<WriteLogRow> needs { sql.Db } fails { sql.Error } {
+    sql.query_as<WriteLogRow>(
+        "SELECT actor_id, action, table_name, row_key, columns FROM matron_change_log ORDER BY at ASC",
+        [],
+    )?
+}
+
+priv fn write_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar("SELECT COUNT(*) FROM write_products", [])?
+}
+
+test "given a fresh form, when a valid create is posted, then the row and log are written and the browser is sent to detail" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=10&name=Widget&note=Hello&price=12.5&active=1")
+        let name: str = sql.scalar("SELECT name FROM write_products WHERE id = 10", [])?
+        let logs = write_logs()?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 303u16
+        assert res.header("location") == Option<view str>.Some("/write_products/10")
+        assert name == "Widget"
+        assert logs.len() == 1u64
+        assert logs[0].actor_id == "alice"
+        assert logs[0].action == "create"
+        assert logs[0].table_name == "write_products"
+        assert logs[0].row_key == "10"
+        assert logs[0].columns == "id,name,note,price,active"
+        assert !logs[0].columns.contains("Widget")
+    }
+}
+
+test "given a form with an invalid field, when it is posted, then it is 400 and the entered values stay" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=10&name=Keep&note=Hi&price=not-a-number")
+        let body = write_body(res)
+        let count = write_count()?
+        // Then
+        assert res.status == 400u16
+        assert body.contains(">\nKeep</textarea>")
+        assert body.contains("value=\"not-a-number\"")
+        assert body.contains("Invalid value")
+        assert count == 0i64
+    }
+}
+
+test "given an empty optional field and unchecked boolean, when create succeeds, then NULL and false are stored" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=2&name=Bare&note=&price=0")
+        let note: Option<str> = sql.scalar_opt("SELECT note FROM write_products WHERE id = 2", [])?
+        let active: bool = sql.scalar("SELECT active FROM write_products WHERE id = 2", [])?
+        // Then
+        assert res.status == 303u16
+        assert note is .None
+        assert !active
+    }
+}
+
+test "given a missing required field, when create is posted, then it is rejected without a row" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=3&note=n&price=1")
+        let count = write_count()?
+        // Then
+        assert res.status == 400u16
+        assert count == 0i64
+    }
+}
+
+test "given an extra field, when create is posted, then it is rejected before writing" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=4&name=Extra&note=n&price=1&secret=1")
+        let count = write_count()?
+        // Then
+        assert res.status == 400u16
+        assert count == 0i64
+    }
+}
+
+test "given no CSRF token, when create is posted, then it is 403 and the database is unchanged" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let res = write_post_form("/~matron/write_products/new", "id=5&name=NoToken&note=n&price=1")
+        let count = write_count()?
+        // Then
+        assert res.status == 403u16
+        assert count == 0i64
+    }
+}
+
+test "given a wrong or another user's CSRF token, when create is posted, then it is 403 and the database is unchanged" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let bob = Principal { id: "bob", label: "Bob" }
+        let bob_token = matron.internal.session.csrf_token_for(WRITE_KEY, bob, matron.internal.base.now_wall_u64())
+        // When
+        let wrong = write_post_form("/~matron/write_products/new", "csrf_token=wrong&id=5&name=Wrong&note=n&price=1")
+        let other = write_post_form("/~matron/write_products/new", "csrf_token=${bob_token}&id=6&name=Other&note=n&price=1")
+        let count = write_count()?
+        // Then
+        assert wrong.status == 403u16
+        assert other.status == 403u16
+        assert count == 0i64
+    }
+}
+
+test "given an expired CSRF token, when create is posted, then it is 403 and the database is unchanged" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        std.sys.Clock.Test.advance(std.time.nanos(CSRF_TOKEN_TTL_NS + 1u64))
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=7&name=OldToken&note=n&price=1")
+        let count = write_count()?
+        // Then
+        assert res.status == 403u16
+        assert count == 0i64
+    }
+}
+
+test "given a new form, when it renders, then default widgets follow the column types" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let form = write_get("/~matron/write_products/new")
+        let body = write_body(form)
+        // Then
+        assert form.status == 200u16
+        assert body.contains("type=\"checkbox\"")
+        assert body.contains("type=\"number\"")
+        assert body.contains("name=\"csrf_token\"")
+        assert !body.contains("value=\"0\"")
+    }
+}
+
+test "given a row, when a valid edit is posted, then the row changes and only changed columns are logged" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=&price=2.5")
+        let name: str = sql.scalar("SELECT name FROM write_products WHERE id = 1", [])?
+        let note: Option<str> = sql.scalar_opt("SELECT note FROM write_products WHERE id = 1", [])?
+        let active: bool = sql.scalar("SELECT active FROM write_products WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 303u16
+        assert res.header("location") == Option<view str>.Some("/write_products/1")
+        assert name == "New"
+        assert note is .None
+        assert !active
+        assert logs.len() == 1u64
+        assert logs[0].action == "update"
+        assert logs[0].columns == "name,note,price,active"
+    }
+}
+
+test "given an edited row, when the old form is posted again, then it conflicts and does not overwrite" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let first_body = "csrf_token=${csrf}&version=${version}&name=First&note=n&price=1&active=1"
+        let _ = write_post_form("/~matron/write_products/edit?id=1", first_body)
+        // When
+        let second = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Second&note=n&price=1&active=1")
+        let name: str = sql.scalar("SELECT name FROM write_products WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert second.status == 409u16
+        assert name == "First"
+        assert logs.len() == 1u64
+    }
+}
+
+test "given an invalid edit, when posted, then it is 400 and the row is unchanged" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Stays&note=n&price=bad")
+        let body = write_body(res)
+        let name: str = sql.scalar("SELECT name FROM write_products WHERE id = 1", [])?
+        // Then
+        assert res.status == 400u16
+        assert body.contains(">\nStays</textarea>")
+        assert body.contains("value=\"bad\"")
+        assert name == "Old"
+    }
+}
+
+test "given a unique violation, when create is posted, then it is a readable 400 not a 500" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=2&name=Old&note=n&price=1")
+        let body = write_body(res)
+        // Then
+        assert res.status == 400u16
+        assert body.contains("already exists")
+    }
+}
+
+test "given a foreign key violation, when child create is posted, then it is a readable 400 not a 500" {
+    // Given
+    provide { WriteChildSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_children/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_children/new", "csrf_token=${csrf}&id=1&parent_id=999")
+        let body = write_body(res)
+        // Then
+        assert res.status == 400u16
+        assert body.contains("related row")
+    }
+}
+
+test "given a row, when delete is confirmed, then the row is removed and the log records the key" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let confirm = write_get("/~matron/write_products/delete?id=1")
+        let html = write_body(confirm)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let count = write_count()?
+        let logs = write_logs()?
+        // Then
+        assert confirm.status == 200u16
+        assert res.status == 303u16
+        assert res.header("location") == Option<view str>.Some("/write_products")
+        assert count == 0i64
+        assert logs.len() == 1u64
+        assert logs[0].action == "delete"
+        assert logs[0].row_key == "1"
+        assert logs[0].columns == ""
+    }
+}
+
+test "given a referenced row, when delete is posted, then it is a readable 409 not a 500" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        sql.exec("INSERT INTO write_children (id, parent_id) VALUES (1, 1)", [])?
+        let confirm = write_get("/~matron/write_products/delete?id=1")
+        let html = write_body(confirm)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        let body = write_body(res)
+        // Then
+        assert res.status == 409u16
+        assert body.contains("related row")
+        assert write_count()? == 1i64
+    }
+}
+
+test "given a full policy, when list and detail render, then write links are visible" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        // When
+        let list = write_get("/write_products")
+        let detail = write_get("/write_products/1")
+        let list_body = write_body(list)
+        let detail_body = write_body(detail)
+        // Then
+        assert list_body.contains("/~matron/write_products/new")
+        assert detail_body.contains("/~matron/write_products/edit?id=1")
+        assert detail_body.contains("/~matron/write_products/delete?id=1")
+    }
+}
+
+test "given a read-only policy, when write links and requests are used, then they are hidden and 403" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = matron.internal.session.csrf_token_for(WRITE_KEY, alice, matron.internal.base.now_wall_u64())
+        // When
+        let list = write_get("/write_products")
+        let detail = write_get("/write_products/1")
+        let post = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=2&name=Denied&note=n&price=1")
+        // Then
+        assert list.status == 200u16
+        assert !write_body(list).contains("/~matron/write_products/new")
+        assert !write_body(detail).contains("/~matron/write_products/edit")
+        assert !write_body(detail).contains("/~matron/write_products/delete")
+        assert post.status == 403u16
+        assert write_count()? == 1i64
+    }
+}
+
+test "given a model with no form, when a full policy posts a write, then it is 403" {
+    // Given
+    provide { WriteNoFormSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = matron.internal.session.csrf_token_for(WRITE_KEY, alice, matron.internal.base.now_wall_u64())
+        // When
+        let list = write_get("/write_products")
+        let post = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=2&name=NoForm&note=n&price=1")
+        // Then
+        assert list.status == 200u16
+        assert !write_body(list).contains("/~matron/write_products/new")
+        assert post.status == 403u16
+        assert write_count()? == 1i64
+    }
+}
+
+test "given no identity, when a write screen is requested, then it redirects to login" {
+    // Given
+    provide { WriteSite, WriteNoIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let get_res = write_get("/~matron/write_products/new")
+        let post_res = write_post_form("/~matron/write_products/new", "id=2&name=Anon&note=n&price=1")
+        // Then
+        assert get_res.status == 302u16
+        assert post_res.status == 302u16
+        assert write_count()? == 0i64
+    }
+}
+
+test "given identity fails, when a write screen is requested, then it is 503" {
+    // Given
+    provide { WriteSite, WriteFailIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let res = write_get("/~matron/write_products/new")
+        // Then
+        assert res.status == 503u16
+        assert write_count()? == 0i64
+    }
+}
+
+test "given policy fails, when a write screen is requested, then it is 503" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteFailPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let res = write_get("/~matron/write_products/new")
+        // Then
+        assert res.status == 503u16
+        assert write_count()? == 0i64
+    }
+}
+
+test "given a form model without the change log table, when routes compile, then startup refuses and does not create it" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL)")?
+        // When
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => {
+                reason.contains("matron_change_log") && !matron.internal.db.table_has_columns(CHANGE_LOG_TABLE, ["at", "actor_id", "actor_label", "action", "table_name", "row_key", "columns"])
+            },
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given a form model without a CSRF key, when routes compile, then startup refuses" {
+    // Given
+    provide { WriteNoKeySite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains("csrf_key"),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given a custom widget, when the form renders and a value is posted, then the widget is used and the value is saved" {
+    // Given
+    provide { WriteWidgetSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let body = write_body(form)
+        let csrf = extract_hidden(body, "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=20&name=Custom&note=n&price=12.5&active=1")
+        let price: f64 = sql.scalar("SELECT price FROM write_products WHERE id = 20", [])?
+        // Then
+        assert body.contains("data-widget=\"price\"")
+        assert res.status == 303u16
+        assert price == 12.5f64
+    }
+}
+
+test "given a script in a form value, when validation fails, then the re-rendered form escapes it" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=10&name=<script>alert(1)</script>&note=n&price=bad&active=1")
+        let body = write_body(res)
+        // Then
+        assert res.status == 400u16
+        assert body.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+        assert !body.contains("<script>alert(1)</script>")
+    }
+}
+
+test "given a bad edit request without CSRF, when the row id is missing, then it is 403 before the row is looked up" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        // When
+        let edit = write_post_form("/~matron/write_products/edit", "name=NoToken")
+        let del = write_post_form("/~matron/write_products/delete", "x=1")
+        // Then
+        assert edit.status == 403u16
+        assert del.status == 403u16
+        assert write_count()? == 1i64
+    }
+}
+
+test "given a read-only policy, when edit and delete are requested, then they are 403 and the row stays" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = matron.internal.session.csrf_token_for(WRITE_KEY, alice, matron.internal.base.now_wall_u64())
+        // When
+        let edit_get = write_get("/~matron/write_products/edit?id=1")
+        let delete_get = write_get("/~matron/write_products/delete?id=1")
+        let edit_post = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=x&name=Denied&note=n&price=1")
+        let delete_post = write_post_form("/~matron/write_products/delete?id=1", "csrf_token=${csrf}&version=0000000000000000000000000000000000000000000000000000000000000000")
+        // Then
+        assert edit_get.status == 403u16
+        assert delete_get.status == 403u16
+        assert edit_post.status == 403u16
+        assert delete_post.status == 403u16
+        assert write_count()? == 1i64
+    }
+}
+
+test "given a policy that fails, when create is posted, then it is 503 and nothing is written" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteFailPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let res = write_post_form("/~matron/write_products/new", "id=5&name=NoToken&note=n&price=1")
+        // Then
+        assert res.status == 503u16
+        assert write_count()? == 0i64
+    }
+}
+
+test "given ticked boolean unchanged, when only price changes, then the boolean is not logged" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Old&note=n&price=2.0&active=1")
+        let logs = write_logs()?
+        // Then
+        assert res.status == 303u16
+        assert logs.len() == 1u64
+        assert logs[0].columns == "price"
+    }
+}
+
+test "given a value with line breaks, when it is rendered and saved, then textarea keeps the text and CRLF becomes LF" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=30&name=Line1%0D%0ALine2&note=First%0ASecond&price=1&active=1")
+        let name: str = sql.scalar("SELECT name FROM write_products WHERE id = 30", [])?
+        let edit = write_get("/~matron/write_products/edit?id=30")
+        let edit_body = write_body(edit)
+        // Then
+        assert res.status == 303u16
+        assert name == "Line1\nLine2"
+        assert edit_body.contains("<textarea name=\"name\" rows=\"3\">\nLine1\nLine2</textarea>")
+        assert !edit_body.contains("Line1%0D")
+    }
+}
+
+test "given an existing empty string, when the edit form is saved unchanged, then the empty string stays and is not NULL" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', '', 1.0, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let marker = html.contains("name=\"note__matron_empty\" value=\"1\" checked")
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Old&note=&note__matron_empty=1&price=1&active=1")
+        let note: Option<str> = sql.scalar_opt("SELECT note FROM write_products WHERE id = 1", [])?
+        // Then
+        assert marker
+        assert res.status == 303u16
+        let kept: bool = match note {
+            .Some(v) => v.len() == 0u64,
+            .None => false,
+        }
+        assert kept
+    }
+}
+
+test "given a non-canonical row id, when edit opens and saves, then the row version still matches" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let form = write_get("/~matron/write_products/edit?id=01")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=01", "csrf_token=${csrf}&version=${version}&name=Canon&note=n&price=1&active=1")
+        let name: str = sql.scalar("SELECT name FROM write_products WHERE id = 1", [])?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 303u16
+        assert name == "Canon"
+    }
+}
+
+test "given a changed row, when an old delete confirmation is posted, then it conflicts and the row stays" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let confirm = write_get("/~matron/write_products/delete?id=1")
+        let html = write_body(confirm)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let _ = sql.exec("UPDATE write_products SET name = 'Changed' WHERE id = 1", [])?
+        // When
+        let res = write_post_form("/~matron/write_products/delete?id=1", "csrf_token=${csrf}&version=${version}")
+        // Then
+        assert res.status == 409u16
+        assert write_count()? == 1i64
+    }
+}
+
+test "given a policy that allows Update but not Read, when edit is requested, then it is 403" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteUpdateOnlyPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = matron.internal.session.csrf_token_for(WRITE_KEY, alice, matron.internal.base.now_wall_u64())
+        // When
+        let get_res = write_get("/~matron/write_products/edit?id=1")
+        let post_res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=0000000000000000000000000000000000000000000000000000000000000000&name=No&note=n&price=1")
+        // Then
+        assert get_res.status == 403u16
+        assert post_res.status == 403u16
+    }
+}
+
+test "given a numeric integer column, when edit changes only text, then the exact number is kept and not logged" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price NUMERIC NOT NULL, active BOOLEAN NOT NULL)")?
+        sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', 9007199254740993, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=n&active=1")
+        let price: i64 = sql.scalar("SELECT price FROM write_products WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert res.status == 303u16
+        assert price == 9007199254740993i64
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+test "given stored CRLF text and a leading newline, when only price changes, then the text keeps its exact bytes" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'x' || char(13) || char(10) || 'y', char(10) || 'start', 1.0, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=x%0D%0Ay&note=%0Astart&price=2.0&active=1")
+        let name: str = sql.scalar("SELECT name FROM write_products WHERE id = 1", [])?
+        let note: str = sql.scalar("SELECT note FROM write_products WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert html.contains("\n\nstart</textarea>")
+        assert res.status == 303u16
+        assert name == "x\r\ny"
+        assert note == "\nstart"
+        assert logs.len() == 1u64
+        assert logs[0].columns == "price"
+    }
+}
+
+test "given a binary value in an optional text column, when edit saves another field, then the binary value is read-only and kept" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', x'ff00', 1.0, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&price=1&active=1")
+        let kind: str = sql.scalar("SELECT typeof(note) FROM write_products WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert html.contains("not editable")
+        assert !html.contains("name=\"note\"")
+        assert res.status == 303u16
+        assert kind == "blob"
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+test "given a custom text widget on an empty string, when the form saves unchanged, then the empty string stays" {
+    // Given
+    provide { WriteCustomNoteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', '', 1.0, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Old&note=&note__matron_empty=1&price=1&active=1")
+        let note: Option<str> = sql.scalar_opt("SELECT note FROM write_products WHERE id = 1", [])?
+        // Then
+        assert html.contains("name=\"note__matron_empty\" value=\"1\" checked")
+        assert res.status == 303u16
+        let kept: bool = match note {
+            .Some(v) => v.len() == 0u64,
+            .None => false,
+        }
+        assert kept
+    }
+}
+
+test "given a policy missing Create but allowing Update and Delete, when create is requested, then it is 403" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteBitsPolicy(13u64), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = matron.internal.session.csrf_token_for(WRITE_KEY, alice, matron.internal.base.now_wall_u64())
+        // When
+        let get_res = write_get("/~matron/write_products/new")
+        let post_res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=9&name=No&note=n&price=1&active=1")
+        // Then
+        assert get_res.status == 403u16
+        assert post_res.status == 403u16
+        assert write_count()? == 0i64
+    }
+}
+
+test "given a policy missing Update but allowing Create and Delete, when edit is requested, then it is 403" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteBitsPolicy(11u64), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = matron.internal.session.csrf_token_for(WRITE_KEY, alice, matron.internal.base.now_wall_u64())
+        // When
+        let get_res = write_get("/~matron/write_products/edit?id=1")
+        let post_res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=0000000000000000000000000000000000000000000000000000000000000000&name=No&note=n&price=1&active=1")
+        // Then
+        assert get_res.status == 403u16
+        assert post_res.status == 403u16
+    }
+}
+
+test "given a policy missing Delete but allowing Create and Update, when delete is requested, then it is 403" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteBitsPolicy(7u64), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = matron.internal.session.csrf_token_for(WRITE_KEY, alice, matron.internal.base.now_wall_u64())
+        // When
+        let get_res = write_get("/~matron/write_products/delete?id=1")
+        let post_res = write_post_form("/~matron/write_products/delete?id=1", "csrf_token=${csrf}&version=0000000000000000000000000000000000000000000000000000000000000000")
+        // Then
+        assert get_res.status == 403u16
+        assert post_res.status == 403u16
+        assert write_count()? == 1i64
+    }
+}
+
+test "given an existing empty string, when new text is saved while the empty marker stays checked, then the new text wins" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', '', 1.0, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=Old&note=Hello&note__matron_empty=1&price=1&active=1")
+        let note: Option<str> = sql.scalar_opt("SELECT note FROM write_products WHERE id = 1", [])?
+        // Then
+        assert res.status == 303u16
+        assert note == Option<str>.Some("Hello")
+    }
+}
+
+test "given a row replaced through delete and create, when the old delete confirmation is posted, then it conflicts" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let confirm = write_get("/~matron/write_products/delete?id=1")
+        let confirm_html = write_body(confirm)
+        let csrf = extract_hidden(confirm_html, "csrf_token")
+        let old_version = extract_hidden(confirm_html, "version")
+        let _ = write_post_form("/~matron/write_products/delete?id=1", "csrf_token=${csrf}&version=${old_version}")
+        let new_form = write_get("/~matron/write_products/new")
+        let new_csrf = extract_hidden(write_body(new_form), "csrf_token")
+        let _ = write_post_form("/~matron/write_products/new", "csrf_token=${new_csrf}&id=1&name=Replacement&note=n&price=1&active=1")
+        // When
+        let stale = write_post_form("/~matron/write_products/delete?id=1", "csrf_token=${csrf}&version=${old_version}")
+        // Then
+        assert stale.status == 409u16
+        assert write_count()? == 1i64
+    }
+}
+
+test "given a form without the primary key, when create is posted, then the database assigns the key and the row is logged" {
+    // Given
+    provide { WriteAutoSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE write_auto_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)")?
+        let _ = sql.migrate(migrations(1i64))?
+        let form = write_get("/~matron/write_auto_items/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_auto_items/new", "csrf_token=${csrf}&name=Assigned")
+        let id: i64 = sql.scalar("SELECT id FROM write_auto_items WHERE name = 'Assigned'", [])?
+        let entries = write_logs()?
+        // Then
+        assert form.status == 200u16
+        assert res.status == 303u16
+        assert res.header("location") == Option<view str>.Some("/write_auto_items/1")
+        assert id == 1i64
+        assert entries.len() == 1u64
+        assert entries[0].row_key == "1"
+        assert entries[0].columns == "name"
+    }
+}
+
+test "given a custom numeric widget on stored decimal text, when only the name changes, then the exact stored text stays" {
+    // Given
+    provide { WriteWidgetSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price TEXT NOT NULL, active BOOLEAN NOT NULL)")?
+        sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', '12345678901234567.89', 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let shown_price = extract_hidden(html, "price")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=n&price=${shown_price}&active=1")
+        let price: str = sql.scalar("SELECT price FROM write_products WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert res.status == 303u16
+        assert price == "12345678901234567.89"
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+test "given a stored boolean integer other than zero or one, when only the name changes, then the stored integer stays" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', 1.0, 5)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=n&price=1&active=1")
+        let active: i64 = sql.scalar("SELECT active FROM write_products WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert res.status == 303u16
+        assert active == 5i64
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+test "given a case insensitive text primary key, when delete uses different case, then the log keeps the stored key" {
+    // Given
+    provide { WriteCodeSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_codes (code TEXT PRIMARY KEY COLLATE NOCASE, name TEXT NOT NULL)")?
+        sql.exec("INSERT INTO write_codes (code, name) VALUES ('abc', 'Stored')", [])?
+        let confirm = write_get("/~matron/write_codes/delete?id=ABC")
+        let html = write_body(confirm)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_codes/delete?id=ABC", "csrf_token=${csrf}&version=${version}")
+        let logs = write_logs()?
+        // Then
+        assert confirm.status == 200u16
+        assert res.status == 303u16
+        assert logs.len() == 1u64
+        assert logs[0].row_key == "abc"
+    }
+}
+
+test "given a custom integer widget on non-canonical stored text, when only the name changes, then the stored text stays" {
+    // Given
+    provide { WriteQtySite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_qtys (id BIGINT PRIMARY KEY, qty TEXT NOT NULL, name TEXT NOT NULL)")?
+        sql.exec("INSERT INTO write_qtys (id, qty, name) VALUES (1, '001', 'Old')", [])?
+        let form = write_get("/~matron/write_qtys/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let shown_qty = extract_hidden(html, "qty")
+        // When
+        let res = write_post_form("/~matron/write_qtys/edit?id=1", "csrf_token=${csrf}&version=${version}&qty=${shown_qty}&name=New")
+        let qty: str = sql.scalar("SELECT qty FROM write_qtys WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert res.status == 303u16
+        assert qty == "001"
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+test "given no CSRF token and a malformed other field, when create is posted, then it is 403 before fields decode" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let res = write_post_form("/~matron/write_products/new", "bad=%zz")
+        // Then
+        assert res.status == 403u16
+        assert write_count()? == 0i64
+    }
+}
+
+test "given stored high precision decimal text, when a different value is submitted, then it is rejected and the stored text stays" {
+    // Given
+    provide { WriteWidgetSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price TEXT NOT NULL, active BOOLEAN NOT NULL)")?
+        sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', '12345678901234567.89', 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=n&price=12345678901234567.10&active=1")
+        let price: str = sql.scalar("SELECT price FROM write_products WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert res.status == 400u16
+        assert price == "12345678901234567.89"
+        assert logs.len() == 0u64
+    }
+}
+
+test "given a custom f32 widget, when only the name changes, then the stored f32 value is not rewritten" {
+    // Given
+    provide { WriteF32Site, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_f32s (id BIGINT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, name TEXT NOT NULL)")?
+        sql.exec("INSERT INTO write_f32s (id, price, name) VALUES (1, 123456.789, 'Old')", [])?
+        let form = write_get("/~matron/write_f32s/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let shown_price = extract_hidden(html, "price")
+        // When
+        let res = write_post_form("/~matron/write_f32s/edit?id=1", "csrf_token=${csrf}&version=${version}&price=${shown_price}&name=New")
+        let price: f64 = sql.scalar("SELECT price FROM write_f32s WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert res.status == 303u16
+        assert price == 123456.789f64
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+test "given an f32 value that would round, when create is posted, then it is rejected without a row" {
+    // Given
+    provide { WriteF32Site, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_f32s (id BIGINT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, name TEXT NOT NULL)")?
+        let form = write_get("/~matron/write_f32s/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_f32s/new", "csrf_token=${csrf}&id=1&price=16777217&name=Round")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM write_f32s", [])?
+        // Then
+        assert res.status == 400u16
+        assert count == 0i64
+    }
+}
+
+test "given a stored NULL in a non-optional numeric column, when the default edit form saves only the name, then the NULL stays NULL" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION, active BOOLEAN NOT NULL)")?
+        sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', NULL, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=n&active=1")
+        let price: Option<f64> = sql.scalar_opt("SELECT price FROM write_products WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert form.status == 200u16
+        assert html.contains("not editable")
+        assert !html.contains("name=\"price\"")
+        assert res.status == 303u16
+        assert price is .None
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+test "given a stored NULL in a non-optional numeric column with a custom widget, when the form saves the name, then NULL stays" {
+    // Given
+    provide { WriteWidgetSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price DOUBLE PRECISION, active BOOLEAN NOT NULL)")?
+        sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', NULL, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=n&active=1")
+        let price: Option<f64> = sql.scalar_opt("SELECT price FROM write_products WHERE id = 1", [])?
+        // Then
+        assert html.contains("not editable")
+        assert !html.contains("data-widget=\"price\"")
+        assert res.status == 303u16
+        assert price is .None
+    }
+}
+
+test "given an oversized form body, when create is posted, then Matron returns 413 with security headers" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let body = "csrf_token=x&id=1&name=${std.text.repeat("a", 70000u64)}"
+        // When
+        let res = write_post_form("/~matron/write_products/new", body)
+        // Then
+        assert res.status == 413u16
+        assert res.has_header("content-security-policy")
+    }
+}
+
+test "given a custom checkbox boolean value on, when it is parsed, then it is true" {
+    // Given
+    // When
+    let parsed = matron.internal.base.parse_bool_text("on")
+    // Then
+    assert parsed is .Some(true)
+}
+
+test "given an edit at A changed to B and back to A, when the first form is posted, then it conflicts" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let form1 = write_get("/~matron/write_products/edit?id=1")
+        let html1 = write_body(form1)
+        let csrf1 = extract_hidden(html1, "csrf_token")
+        let version1 = extract_hidden(html1, "version")
+        let form2 = write_get("/~matron/write_products/edit?id=1")
+        let html2 = write_body(form2)
+        let csrf2 = extract_hidden(html2, "csrf_token")
+        let version2 = extract_hidden(html2, "version")
+        let _ = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf2}&version=${version2}&name=Mid&note=n&price=1&active=1")
+        let form3 = write_get("/~matron/write_products/edit?id=1")
+        let html3 = write_body(form3)
+        let csrf3 = extract_hidden(html3, "csrf_token")
+        let version3 = extract_hidden(html3, "version")
+        let _ = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf3}&version=${version3}&name=Old&note=n&price=1&active=1")
+        // When
+        let stale = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf1}&version=${version1}&name=Stale&note=n&price=1&active=1")
+        let name: str = sql.scalar("SELECT name FROM write_products WHERE id = 1", [])?
+        // Then
+        assert stale.status == 409u16
+        assert name == "Old"
+    }
+}
+
+test "given a model with a missing row revision table, when routes compile, then startup refuses naming it" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE matron_change_log (at BIGINT NOT NULL, actor_id TEXT NOT NULL, actor_label TEXT NOT NULL, action TEXT NOT NULL, table_name TEXT NOT NULL, row_key TEXT NOT NULL, columns TEXT NOT NULL)")?
+        // When
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains(ROW_VERSIONS_TABLE),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given a small configured form limit, when a larger body is posted, then it is 413 with security headers" {
+    // Given
+    provide { WriteSmallFormSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let body = "csrf_token=x&id=1&name=Big&note=${std.text.repeat("a", 600u64)}&price=1&active=1"
+        // When
+        let res = write_post_form("/~matron/write_products/new", body)
+        // Then
+        assert res.status == 413u16
+        assert res.has_header("content-security-policy")
+    }
+}
+
+test "given the default f32 widget, when a form is created and edited, then the displayed f32 text round-trips unchanged" {
+    // Given
+    provide { WriteF32DefaultSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_f32s (id BIGINT PRIMARY KEY, price DOUBLE PRECISION NOT NULL, name TEXT NOT NULL)")?
+        let form = write_get("/~matron/write_f32s/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let created = write_post_form("/~matron/write_f32s/new", "csrf_token=${csrf}&id=1&price=0.1&name=One")
+        let edit = write_get("/~matron/write_f32s/edit?id=1")
+        let html = write_body(edit)
+        let edit_csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let saved = write_post_form("/~matron/write_f32s/edit?id=1", "csrf_token=${edit_csrf}&version=${version}&price=0.1&name=Two")
+        let logs = write_logs()?
+        // Then
+        assert created.status == 303u16
+        let detail = write_get("/write_f32s/1")
+        let detail_body = write_body(detail)
+        assert html.contains("value=\"0.1\"")
+        assert !html.contains("0.10000000149011612")
+        assert detail_body.contains("0.1")
+        assert !detail_body.contains("0.10000000149011612")
+        assert saved.status == 303u16
+        assert logs.len() == 2u64
+        assert logs[1].columns == "name"
+    }
+}
+
+test "given exact f64 values with 15 significant digits, when create is posted, then they are accepted" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let a = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=1&name=A&note=n&price=0.123456789012345&active=1")
+        let b = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=2&name=B&note=n&price=0.000000000000001&active=1")
+        let c = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=3&name=C&note=n&price=100000000000000000000&active=1")
+        // Then
+        assert a.status == 303u16
+        assert b.status == 303u16
+        assert c.status == 303u16
+    }
+}
+
+test "given a stale edit with a high precision price, when only the name is posted, then it conflicts instead of failing validation" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', 0.30000000000000004, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let _ = sql.exec("UPDATE write_products SET price = 5.0 WHERE id = 1", [])?
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=n&price=0.30000000000000004&active=1")
+        // Then
+        assert res.status == 409u16
+    }
+}
+
+test "given a stale edit whose read-only blob was replaced by text, when the form is posted, then it conflicts" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', x'ff00', 1.0, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let _ = sql.exec("UPDATE write_products SET note = 'changed' WHERE id = 1", [])?
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&price=1&active=1")
+        // Then
+        assert res.status == 409u16
+    }
+}
+
+test "given a custom widget field unchanged and another invalid field, when edit fails validation, then the custom widget renders again" {
+    // Given
+    provide { WriteWidgetSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT, price TEXT NOT NULL, active BOOLEAN NOT NULL)")?
+        sql.exec_script("CREATE TABLE write_children (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES write_products(id))")?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', 'n', '0.30000000000000004', 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        let shown_price = extract_hidden(html, "price")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&note=n&price=${shown_price}&active=1")
+        let body = write_body(res)
+        // Then
+        assert res.status == 400u16
+        assert body.contains("data-widget=\"price\"")
+    }
+}
+
+test "given an f64 value with more than 15 significant digits, when it is submitted, then it is rejected with a digit message" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let form = write_get("/~matron/write_products/new")
+        let csrf = extract_hidden(write_body(form), "csrf_token")
+        // When
+        let res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=1&name=Pi&note=n&price=3.141592653589793&active=1")
+        let body = write_body(res)
+        let count = write_count()?
+        // Then
+        assert res.status == 400u16
+        assert body.contains("At most 15 significant digits")
+        assert count == 0i64
+    }
+}
+
+test "given a read-only stored value, when a client posts a value for it, then the save is refused" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        sql.exec("INSERT INTO write_products (id, name, note, price, active) VALUES (1, 'Old', x'ff00', 1.0, 1)", [])?
+        let form = write_get("/~matron/write_products/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_products/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New&note=typed&price=1&active=1")
+        let kind: str = sql.scalar("SELECT typeof(note) FROM write_products WHERE id = 1", [])?
+        // Then
+        assert res.status == 400u16
+        assert kind == "blob"
+    }
+}
+
+test "given a policy with Create but not Read, when create is requested, then GET and POST are 403" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteBitsPolicy(2u64), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = matron.internal.session.csrf_token_for(WRITE_KEY, alice, matron.internal.base.now_wall_u64())
+        // When
+        let get_res = write_get("/~matron/write_products/new")
+        let post_res = write_post_form("/~matron/write_products/new", "csrf_token=${csrf}&id=9&name=No&note=n&price=1&active=1")
+        // Then
+        assert get_res.status == 403u16
+        assert post_res.status == 403u16
+        assert write_count()? == 0i64
+    }
+}
+
+test "given a policy with Delete but not Read, when delete is requested, then GET and POST are 403" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteBitsPolicy(8u64), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        let alice = Principal { id: "alice", label: "Alice" }
+        let csrf = matron.internal.session.csrf_token_for(WRITE_KEY, alice, matron.internal.base.now_wall_u64())
+        // When
+        let get_res = write_get("/~matron/write_products/delete?id=1")
+        let post_res = write_post_form("/~matron/write_products/delete?id=1", "csrf_token=${csrf}&version=${std.text.repeat("0", 64u64)}")
+        // Then
+        assert get_res.status == 403u16
+        assert post_res.status == 403u16
+        assert write_count()? == 1i64
+    }
+}
+
+test "given a change log table with missing columns, when routes compile, then startup refuses naming it" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE matron_change_log (at BIGINT NOT NULL)")?
+        // When
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains(CHANGE_LOG_TABLE),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given a row revision table with missing columns, when routes compile, then startup refuses naming it" {
+    // Given
+    provide { WriteSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE matron_change_log (at BIGINT NOT NULL, actor_id TEXT NOT NULL, actor_label TEXT NOT NULL, action TEXT NOT NULL, table_name TEXT NOT NULL, row_key TEXT NOT NULL, columns TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE matron_row_versions (table_name TEXT NOT NULL, row_key TEXT NOT NULL)")?
+        // When
+        let refused: bool = try {
+            let _ = http.compile_app()?
+            false
+        } catch {
+            http.RouteConflict.InvalidPattern { reason, .. } => reason.contains(ROW_VERSIONS_TABLE),
+            _ => ?,
+        }
+        // Then
+        assert refused
+    }
+}
+
+test "given a stored false in an Option bool with a custom checkbox, when only the name changes, then false stays false and is not logged" {
+    // Given
+    provide { WriteFlagSite, WriteIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("CREATE TABLE write_flags (id BIGINT PRIMARY KEY, seen BOOLEAN, name TEXT NOT NULL)")?
+        sql.exec("INSERT INTO write_flags (id, seen, name) VALUES (1, 0, 'Old')", [])?
+        let form = write_get("/~matron/write_flags/edit?id=1")
+        let html = write_body(form)
+        let csrf = extract_hidden(html, "csrf_token")
+        let version = extract_hidden(html, "version")
+        // When
+        let res = write_post_form("/~matron/write_flags/edit?id=1", "csrf_token=${csrf}&version=${version}&name=New")
+        let seen: Option<bool> = sql.scalar_opt("SELECT seen FROM write_flags WHERE id = 1", [])?
+        let logs = write_logs()?
+        // Then
+        assert res.status == 303u16
+        assert seen == Option<bool>.Some(false)
+        assert logs.len() == 1u64
+        assert logs[0].columns == "name"
+    }
+}
+
+test "given a policy that fails for Create, when the list renders its button checks, then it is 503" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteFailActionPolicy(1u32), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        // When
+        let res = write_get("/write_products")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given a policy that fails for Update, when detail renders its button checks, then it is 503" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteFailActionPolicy(2u32), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        // When
+        let res = write_get("/write_products/1")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given a policy that fails for Delete, when detail renders its button checks, then it is 503" {
+    // Given
+    provide { WriteSite, WriteIdentity, WriteFailActionPolicy(3u32), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        write_setup()?
+        write_seed_item()?
+        // When
+        let res = write_get("/write_products/1")
+        // Then
+        assert res.status == 503u16
+    }
+}

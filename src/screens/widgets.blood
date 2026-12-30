@@ -1,0 +1,339 @@
+/// Form widgets.
+namespace matron.internal.screens
+
+priv struct SelectOption {
+    priv key: str,
+    priv label: str,
+    priv selected: bool,
+}
+
+/// Build a select element with the official context-aware HTML buffer. Interpolating an
+/// `Html` fragment inside `<select>` is refused by the `html` package, so options are built
+/// element by element here.
+priv fn render_select(name: str, options: Vec<SelectOption>) -> html.Html {
+    let b = html.Buffer.new()
+    html.Buffer.element_with(mut b, "select", { t => t.attr("name", name.clone()) }, { b2 =>
+        for i in 0u64..options.len() {
+            let opt = options[i]
+            html.Buffer.element_with(mut b2, "option", { t =>
+                t.attr("value", opt.key.clone())
+                t.flag("selected", opt.selected)
+            }, { b3 =>
+                html.Buffer.text(mut b3, opt.label.clone())
+            })
+        }
+    })
+    html.Buffer.finish(b)
+}
+
+priv fn render_enum_select(
+    name: str,
+    spec: matron.internal.base.EnumChoiceSpec,
+    selected_key: str,
+    null_selected: bool,
+    add_unknown: bool,
+) -> html.Html {
+    let opts: Vec<SelectOption> = []
+    if spec.optional {
+        opts.push(SelectOption { key: "", label: "NULL", selected: null_selected })
+    } else {
+        opts.push(SelectOption { key: "", label: "Select...", selected: selected_key.len() == 0u64 })
+    }
+    let matched: bool = false
+    for i in 0u64..spec.items.len() {
+        let item = spec.items[i]
+        let is_selected: bool = item.key == selected_key
+        if is_selected {
+            matched = true
+        }
+        opts.push(SelectOption { key: item.key.clone(), label: item.label.clone(), selected: is_selected })
+    }
+    if add_unknown && selected_key.len() > 0u64 && !matched {
+        let extra_label: str = if selected_key == matron.internal.base.ENUM_EMPTY_VALUE_KEY {
+            "(empty string)"
+        } else {
+            selected_key.clone()
+        }
+        opts.push(SelectOption { key: selected_key.clone(), label: extra_label, selected: true })
+    }
+    render_select(name, opts)
+}
+
+priv fn render_enum_widget(name: str, spec: matron.internal.base.EnumChoiceSpec, v: matron.internal.base.DbValue) -> html.Html {
+    let is_null: bool = v is .Null
+    let selected_key: str = matron.internal.records.enum_selected_key(spec.clone(), v)
+    let null_selected: bool = spec.optional && is_null
+    render_enum_select(name, spec, selected_key, null_selected, true)
+}
+
+priv fn render_enum_widget_raw(name: str, spec: matron.internal.base.EnumChoiceSpec, present: bool, raw: str) -> html.Html {
+    let empty: bool = !present || raw.len() == 0u64
+    let null_selected: bool = spec.optional && empty
+    render_enum_select(name, spec, raw, null_selected, true)
+}
+
+priv fn render_bool_widget(name: str, checked: bool) -> html.Html {
+    if checked {
+        html"<input type=\"checkbox\" name=\"$name\" value=\"1\" checked>"
+    } else {
+        html"<input type=\"checkbox\" name=\"$name\" value=\"1\">"
+    }
+}
+
+priv fn render_opt_bool_widget(name: str, state: Option<bool>) -> html.Html {
+    match state {
+        .None => html"<select name=\"$name\"><option value=\"\" selected>NULL</option><option value=\"true\">true</option><option value=\"false\">false</option></select>",
+        .Some(true) => html"<select name=\"$name\"><option value=\"\">NULL</option><option value=\"true\" selected>true</option><option value=\"false\">false</option></select>",
+        .Some(false) => html"<select name=\"$name\"><option value=\"\">NULL</option><option value=\"true\">true</option><option value=\"false\" selected>false</option></select>",
+    }
+}
+
+priv fn render_text_widget(kind: matron.internal.base.InputType, name: str, text: str) -> html.Html {
+    match kind {
+        .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 | .OptI8 | .OptI16 | .OptI32 | .OptI64
+        | .OptU8 | .OptU16 | .OptU32 | .OptU64 => html"<input type=\"number\" step=\"1\" name=\"$name\" value=\"$text\">",
+        .F32 | .F64 | .OptF32 | .OptF64 => html"<input type=\"number\" step=\"any\" name=\"$name\" value=\"$text\">",
+        .Str | .OptStr => html"<textarea name=\"$name\" rows=\"3\">\n$text</textarea>",
+        _ => html"<input type=\"text\" name=\"$name\" value=\"$text\">",
+    }
+}
+
+priv fn render_opt_str_widget(name: str, text: str, marker_checked: bool) -> html.Html {
+    let marker_name: str = matron.internal.records.empty_text_marker_name(name)
+    if marker_checked {
+        html"<textarea name=\"$name\" rows=\"3\">\n$text</textarea><label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\" checked> empty string</label>"
+    } else {
+        html"<textarea name=\"$name\" rows=\"3\">\n$text</textarea><label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\"> empty string</label>"
+    }
+}
+
+priv fn render_readonly_value(v: matron.internal.base.DbValue) -> html.Html {
+    let text: str = match matron.internal.base.db_value_text(v.clone()) {
+        .Some(s) => s,
+        .None => "Unsupported value",
+    }
+    html"<span class=\"matron-readonly\">$text</span> <span class=\"matron-muted\">(not editable)</span>"
+}
+
+priv fn render_empty_marker(name: str, checked: bool) -> html.Html {
+    let marker_name: str = matron.internal.records.empty_text_marker_name(name)
+    if checked {
+        html"<label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\" checked> empty string</label>"
+    } else {
+        html"<label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\"> empty string</label>"
+    }
+}
+
+priv fn render_widget_custom(
+    move renderer: matron.internal.model.WidgetRenderer,
+    name: str,
+    v: matron.internal.base.DbValue,
+) -> Option<html.Html> {
+    match move renderer {
+        .Bool(f) => match v {
+            .Bool(x) => .Some(f(name, x).clone()),
+            .Int(i) => .Some(f(name, i != 0i64).clone()),
+            _ => .None,
+        },
+        .I8(f) => match matron.internal.base.FromDb.from_db<i8>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .I16(f) => match matron.internal.base.FromDb.from_db<i16>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .I32(f) => match matron.internal.base.FromDb.from_db<i32>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .I64(f) => match matron.internal.base.FromDb.from_db<i64>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .U8(f) => match matron.internal.base.FromDb.from_db<u8>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .U16(f) => match matron.internal.base.FromDb.from_db<u16>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .U32(f) => match matron.internal.base.FromDb.from_db<u32>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .U64(f) => match matron.internal.base.FromDb.from_db<u64>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .F32(f) => match matron.internal.base.FromDb.from_db<f32>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .F64(f) => match matron.internal.base.FromDb.from_db<f64>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .Str(f) => match matron.internal.base.FromDb.from_db<str>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .OptBool(f) => match v {
+            .Null => .Some(f(name, Option<bool>.None).clone()),
+            .Bool(x) => .Some(f(name, .Some(x)).clone()),
+            .Int(i) => .Some(f(name, .Some(i != 0i64)).clone()),
+            _ => .None,
+        },
+        .OptI8(f) => match matron.internal.base.FromDb.from_db<Option<i8>>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .OptI16(f) => match matron.internal.base.FromDb.from_db<Option<i16>>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .OptI32(f) => match matron.internal.base.FromDb.from_db<Option<i32>>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .OptI64(f) => match matron.internal.base.FromDb.from_db<Option<i64>>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .OptU8(f) => match matron.internal.base.FromDb.from_db<Option<u8>>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .OptU16(f) => match matron.internal.base.FromDb.from_db<Option<u16>>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .OptU32(f) => match matron.internal.base.FromDb.from_db<Option<u32>>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .OptU64(f) => match matron.internal.base.FromDb.from_db<Option<u64>>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .OptF32(f) => match matron.internal.base.FromDb.from_db<Option<f32>>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .OptF64(f) => match matron.internal.base.FromDb.from_db<Option<f64>>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+        .OptStr(f) => match matron.internal.base.FromDb.from_db<Option<str>>(v) {
+            .Some(x) => .Some(f(name, x).clone()),
+            .None => .None,
+        },
+    }
+}
+
+priv fn render_widget_value(field: matron.FormField, v: matron.internal.base.DbValue) -> html.Html {
+    match field.choice.clone() {
+        .Enum(spec) => {
+            if !matron.internal.records.form_field_value_supported(field.clone(), v.clone()) {
+                return render_readonly_value(v)
+            }
+            return render_enum_widget(field.name, spec, v)
+        },
+        .ForeignKey(_) => {},
+        .None => {},
+    }
+    if !matron.internal.records.form_field_value_supported(field.clone(), v.clone()) {
+        return render_readonly_value(v)
+    }
+    if field.renderer is .Some(r) {
+        let widget: html.Html = match render_widget_custom(r, field.name, v) {
+            .Some(w) => w,
+            .None => return render_readonly_value(v),
+        }
+        if field.input is .OptStr {
+            let checked: bool = match v {
+                .Text(s) => s.len() == 0u64,
+                _ => false,
+            }
+            let marker_html: html.Html = render_empty_marker(field.name, checked)
+            return html"$widget$marker_html"
+        }
+        return widget
+    }
+    match field.input {
+        .Bool => match v {
+            .Bool(b) => render_bool_widget(field.name, b),
+            .Int(i) => render_bool_widget(field.name, i != 0i64),
+            _ => render_bool_widget(field.name, false),
+        },
+        .OptBool => match v {
+            .Null => render_opt_bool_widget(field.name, Option<bool>.None),
+            .Bool(b) => render_opt_bool_widget(field.name, .Some(b)),
+            .Int(i) => render_opt_bool_widget(field.name, .Some(i != 0i64)),
+            _ => render_opt_bool_widget(field.name, Option<bool>.None),
+        },
+        .F32 | .OptF32 => {
+            let text: str = match matron.internal.base.FromDb.from_db<f32>(v.clone()) {
+                .Some(x) => matron.internal.base.f32_text(x),
+                .None => "",
+            }
+            render_text_widget(field.input, field.name, text)
+        },
+        .OptStr => {
+            let text: str = match v {
+                .Text(s) => s.clone(),
+                _ => "",
+            }
+            let empty_marker: bool = match v {
+                .Text(s) => s.len() == 0u64,
+                _ => false,
+            }
+            render_opt_str_widget(field.name, text, empty_marker)
+        },
+        _ => {
+            let text: str = matron.internal.base.db_value_text(v.clone()) ?? ""
+            render_text_widget(field.input, field.name, text)
+        },
+    }
+}
+
+priv fn render_widget_raw(field: matron.FormField, present: bool, raw: str, empty_marker: bool) -> html.Html {
+    match field.choice.clone() {
+        .Enum(spec) => return render_enum_widget_raw(field.name, spec, present, raw),
+        .ForeignKey(_) => return render_fk_unavailable_widget(field.name, field.choice.clone(), present, raw),
+        .None => {},
+    }
+    if field.renderer is .Some(r) {
+        match matron.internal.records.parse_field(field, present, raw, empty_marker) {
+            .Ok(v) => match render_widget_custom(r, field.name, v) {
+                .Some(widget) => {
+                    if field.input is .OptStr {
+                        let marker_html: html.Html = render_empty_marker(field.name, empty_marker)
+                        return html"$widget$marker_html"
+                    }
+                    return widget
+                },
+                .None => return html"<span class=\"matron-readonly\">Unsupported value</span>",
+            },
+            .Err(_) => {},
+        }
+    }
+    match field.input {
+        .Bool => render_bool_widget(field.name, present && (raw == "1" || raw == "true" || raw == "TRUE")),
+        .OptBool => {
+            let state: Option<bool> = if !present || raw.len() == 0u64 {
+                Option<bool>.None
+            } else if raw == "true" || raw == "1" || raw == "TRUE" {
+                .Some(true)
+            } else if raw == "false" || raw == "0" || raw == "FALSE" {
+                .Some(false)
+            } else {
+                Option<bool>.None
+            }
+            render_opt_bool_widget(field.name, state)
+        },
+        .OptStr => render_opt_str_widget(field.name, raw, empty_marker),
+        _ => render_text_widget(field.input, field.name, raw),
+    }
+}

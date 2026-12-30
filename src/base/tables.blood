@@ -1,0 +1,17 @@
+/// Names of the tables Matron owns.
+namespace matron.internal.base
+
+/// Name of the Matron table behind `matron.CHANGE_LOG_TABLE`.
+pub const CHANGE_LOG_TABLE_NAME: str = "matron_change_log"
+
+/// Name of the Matron table behind `matron.ADMIN_ACCOUNTS_TABLE`.
+pub const ADMIN_ACCOUNTS_TABLE_NAME: str = "matron_admin_accounts"
+
+/// Name of the Matron table behind `matron.ADMIN_SESSIONS_TABLE`.
+pub const ADMIN_SESSIONS_TABLE_NAME: str = "matron_admin_sessions"
+
+/// Name of the Matron table behind `matron.ROW_VERSIONS_TABLE`.
+pub const ROW_VERSIONS_TABLE_NAME: str = "matron_row_versions"
+
+/// Name of the Matron table behind `matron.ADMIN_ROLES_TABLE`.
+pub const ADMIN_ROLES_TABLE_NAME: str = "matron_admin_roles"

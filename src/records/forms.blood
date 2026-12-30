@@ -1,0 +1,291 @@
+/// Reads form fields of a model and compares them with a row.
+namespace matron.internal.records
+
+pub fn field_has_empty_marker(f: matron.FormField) -> bool {
+    match f.choice.clone() {
+        .None => f.input is .OptStr,
+        _ => false,
+    }
+}
+
+pub fn empty_text_marker_name(field_name: str) -> str {
+    "${field_name}${matron.internal.base.EMPTY_TEXT_MARKER_SUFFIX}"
+}
+
+pub fn field_default_value(field: matron.FormField) -> matron.internal.base.DbValue {
+    match field.choice.clone() {
+        .Enum(spec) => {
+            if spec.optional || spec.items.len() == 0u64 {
+                .Null
+            } else {
+                spec.items[0].value.clone()
+            }
+        },
+        .ForeignKey(_) => .Null,
+        .None => default_db_value(field.input),
+    }
+}
+
+priv fn enum_stored_key(v: matron.internal.base.DbValue) -> str {
+    match v {
+        .Text(s) => if s.len() == 0u64 { matron.internal.base.ENUM_EMPTY_VALUE_KEY.clone() } else { s.clone() },
+        .Null => "",
+        other => matron.internal.base.db_value_text(other.clone()) ?? "",
+    }
+}
+
+priv fn enum_find_choice(spec: matron.internal.base.EnumChoiceSpec, raw: str) -> Option<matron.internal.base.DbValue> {
+    for i in 0u64..spec.items.len() {
+        if spec.items[i].key == raw {
+            return .Some(spec.items[i].value.clone())
+        }
+    }
+    .None
+}
+
+priv fn parse_enum_choice(
+    spec: matron.internal.base.EnumChoiceSpec,
+    present: bool,
+    raw: str,
+) -> Result<matron.internal.base.DbValue, matron.internal.base.FieldInvalid> {
+    if !present {
+        return .Err(matron.internal.base.FieldInvalid {})
+    }
+    if spec.optional && raw.len() == 0u64 {
+        return .Ok(.Null)
+    }
+    if raw.len() == 0u64 {
+        return .Err(matron.internal.base.FieldInvalid {})
+    }
+    match enum_find_choice(spec, raw) {
+        .Some(v) => .Ok(v),
+        .None => .Err(matron.internal.base.FieldInvalid {}),
+    }
+}
+
+pub fn enum_selected_key(spec: matron.internal.base.EnumChoiceSpec, v: matron.internal.base.DbValue) -> str {
+    if v is .Null {
+        return ""
+    }
+    for i in 0u64..spec.items.len() {
+        if matron.internal.base.db_values_equal(spec.items[i].value.clone(), v) {
+            return spec.items[i].key.clone()
+        }
+    }
+    enum_stored_key(v)
+}
+
+priv fn parse_choice_rendered_key(kind: matron.internal.base.InputType, prev: matron.internal.base.DbValue, raw: str) -> bool {
+    match prev {
+        .Null => raw.len() == 0u64,
+        other => match matron.internal.base.db_value_text(other.clone()) {
+            .Some(_) => raw == matron.internal.relations.fk_key_encode(matron.internal.relations.fk_key_text(kind, other.clone())),
+            .None => false,
+        },
+    }
+}
+
+pub fn parse_field(
+    field: matron.FormField,
+    present: bool,
+    raw: str,
+    empty_marker: bool,
+) -> Result<matron.internal.base.DbValue, matron.internal.base.FieldInvalid> {
+    if field.input is .OptStr && empty_marker && raw.len() == 0u64 {
+        return .Ok(.Text(""))
+    }
+    matron.internal.base.parse_typed(field.input, present, raw)
+}
+
+priv fn form_value_supported(kind: matron.internal.base.InputType, v: matron.internal.base.DbValue) -> bool {
+    match kind {
+        .Bool => match v {
+            .Bool(_) | .Int(_) => true,
+            _ => false,
+        },
+        .OptBool => match v {
+            .Null | .Bool(_) | .Int(_) => true,
+            _ => false,
+        },
+        .Str => match v {
+            .Text(_) => true,
+            _ => false,
+        },
+        .OptStr => match v {
+            .Null | .Text(_) => true,
+            _ => false,
+        },
+        .I8 => matron.internal.base.FromDb.from_db<i8>(v).is_some(),
+        .I16 => matron.internal.base.FromDb.from_db<i16>(v).is_some(),
+        .I32 => matron.internal.base.FromDb.from_db<i32>(v).is_some(),
+        .I64 => matron.internal.base.FromDb.from_db<i64>(v).is_some(),
+        .U8 => matron.internal.base.FromDb.from_db<u8>(v).is_some(),
+        .U16 => matron.internal.base.FromDb.from_db<u16>(v).is_some(),
+        .U32 => matron.internal.base.FromDb.from_db<u32>(v).is_some(),
+        .U64 => matron.internal.base.FromDb.from_db<u64>(v).is_some(),
+        .F32 => matron.internal.base.FromDb.from_db<f32>(v).is_some(),
+        .F64 => matron.internal.base.FromDb.from_db<f64>(v).is_some(),
+        .OptI8 => match v { .Null => true, _ => matron.internal.base.FromDb.from_db<i8>(v).is_some() },
+        .OptI16 => match v { .Null => true, _ => matron.internal.base.FromDb.from_db<i16>(v).is_some() },
+        .OptI32 => match v { .Null => true, _ => matron.internal.base.FromDb.from_db<i32>(v).is_some() },
+        .OptI64 => match v { .Null => true, _ => matron.internal.base.FromDb.from_db<i64>(v).is_some() },
+        .OptU8 => match v { .Null => true, _ => matron.internal.base.FromDb.from_db<u8>(v).is_some() },
+        .OptU16 => match v { .Null => true, _ => matron.internal.base.FromDb.from_db<u16>(v).is_some() },
+        .OptU32 => match v { .Null => true, _ => matron.internal.base.FromDb.from_db<u32>(v).is_some() },
+        .OptU64 => match v { .Null => true, _ => matron.internal.base.FromDb.from_db<u64>(v).is_some() },
+        .OptF32 => match v { .Null => true, _ => matron.internal.base.FromDb.from_db<f32>(v).is_some() },
+        .OptF64 => match v { .Null => true, _ => matron.internal.base.FromDb.from_db<f64>(v).is_some() },
+    }
+}
+
+pub fn form_field_value_supported(field: matron.FormField, v: matron.internal.base.DbValue) -> bool {
+    match field.choice.clone() {
+        .Enum(spec) => match v {
+            .Null => spec.optional,
+            .Bytes(_) => false,
+            _ => true,
+        },
+        .ForeignKey(spec) => match v {
+            .Null => spec.optional,
+            .Bytes(_) => false,
+            _ => true,
+        },
+        .None => form_value_supported(field.input, v),
+    }
+}
+
+pub fn form_raw_unchanged(
+    field: matron.FormField,
+    move prev: matron.internal.base.DbValue,
+    raw: str,
+    empty_marker: bool,
+) -> bool {
+    match field.choice.clone() {
+        .Enum(_) => match prev {
+            .Null => raw.len() == 0u64,
+            other => raw == enum_stored_key(other),
+        },
+        .ForeignKey(spec) => parse_choice_rendered_key(spec.key_type, prev, raw),
+        .None => match field.input {
+            .Str => match prev {
+                .Text(s) => matron.internal.base.normalize_newlines(raw) == matron.internal.base.normalize_newlines(s),
+                _ => false,
+            },
+            .OptStr => match prev {
+                .Text(s) => if s.len() == 0u64 {
+                    empty_marker && raw.len() == 0u64
+                } else {
+                    matron.internal.base.normalize_newlines(raw) == matron.internal.base.normalize_newlines(s)
+                },
+                _ => false,
+            },
+            .Bool | .OptBool => false,
+            .F32 | .OptF32 => {
+            let previous: str = matron.internal.base.db_value_text(prev.clone()) ?? ""
+            if raw == previous {
+                true
+            } else {
+                match matron.internal.base.FromDb.from_db<f32>(prev.clone()) {
+                    .Some(before) => match matron.internal.base.FromDb.from_db<f32>(.Text(raw.clone())) {
+                        .Some(after) => {
+                            let rendered: str = matron.internal.base.f32_text(before)
+                            before.to_f64() == after.to_f64() && raw == rendered
+                        },
+                        .None => false,
+                    },
+                    .None => false,
+                }
+            }
+        },
+        .F64 | .OptF64 => {
+            let previous: str = matron.internal.base.db_value_text(prev.clone()) ?? ""
+            if raw == previous {
+                true
+            } else if field.renderer is .Some { .. } {
+                match matron.internal.base.FromDb.from_db<f64>(prev.clone()) {
+                    .Some(before) => match matron.internal.base.FromDb.from_db<f64>(.Text(raw.clone())) {
+                        .Some(after) => {
+                            let rendered: str = matron.internal.base.db_value_text(.Real(before)) ?? ""
+                            before == after && raw == rendered
+                        },
+                        .None => false,
+                    },
+                    .None => false,
+                }
+            } else {
+                false
+            }
+        },
+        .I8 | .OptI8 => match matron.internal.base.FromDb.from_db<i8>(prev.clone()) {
+            .Some(before) => match matron.internal.base.parse_i8_db(raw) {
+                .Some(.Int(after)) => before.to_i64() == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .I16 | .OptI16 => match matron.internal.base.FromDb.from_db<i16>(prev.clone()) {
+            .Some(before) => match matron.internal.base.parse_i16_db(raw) {
+                .Some(.Int(after)) => before.to_i64() == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .I32 | .OptI32 => match matron.internal.base.FromDb.from_db<i32>(prev.clone()) {
+            .Some(before) => match matron.internal.base.parse_i32_db(raw) {
+                .Some(.Int(after)) => before.to_i64() == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .I64 | .OptI64 => match matron.internal.base.FromDb.from_db<i64>(prev.clone()) {
+            .Some(before) => match matron.internal.base.parse_i64_db(raw) {
+                .Some(.Int(after)) => before == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .U8 | .OptU8 => match matron.internal.base.FromDb.from_db<u8>(prev.clone()) {
+            .Some(before) => match matron.internal.base.parse_u8_db(raw) {
+                .Some(.Int(after)) => before.to_i64() == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .U16 | .OptU16 => match matron.internal.base.FromDb.from_db<u16>(prev.clone()) {
+            .Some(before) => match matron.internal.base.parse_u16_db(raw) {
+                .Some(.Int(after)) => before.to_i64() == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .U32 | .OptU32 => match matron.internal.base.FromDb.from_db<u32>(prev.clone()) {
+            .Some(before) => match matron.internal.base.parse_u32_db(raw) {
+                .Some(.Int(after)) => before.to_i64() == after,
+                _ => false,
+            },
+            .None => false,
+        },
+        .U64 | .OptU64 => match matron.internal.base.FromDb.from_db<u64>(prev.clone()) {
+            .Some(before) => match matron.internal.base.parse_u64_db(raw) {
+                .Some(.Int(after)) => before.to_i64() == after,
+                _ => false,
+            },
+            .None => false,
+        },
+
+        }
+    }
+}
+
+priv fn default_db_value(kind: matron.internal.base.InputType) -> matron.internal.base.DbValue {
+    if matron.internal.base.input_is_optional(kind) {
+        return .Null
+    }
+    match kind {
+        .Bool => .Bool(false),
+        .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 => .Int(0i64),
+        .F32 | .F64 => .Real(0.0),
+        .Str => .Text(""),
+        _ => .Null,
+    }
+}

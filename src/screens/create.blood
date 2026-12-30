@@ -1,0 +1,149 @@
+/// Create screen.
+namespace matron.internal.screens
+
+pub fn screen_new_get(
+    m: matron.Model,
+    req: http.Request,
+    who: matron.Principal,
+) -> http.Response needs { matron.Site, matron.Views, matron.Identity, matron.Policy, sql.Db, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
+    match matron.internal.access.policy_scope_action(who.clone(), matron.Action.Create, m.meta.table.clone()) {
+        .Scoped(_) => {},
+        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
+    let _ = req
+    let fields = matron.internal.records.form_fields_for(m, false)
+    let initial = form_initial_values(fields)
+    let title: str = "New ${m.meta.table}"
+    form_response(
+        m,
+        who,
+        200u16,
+        title,
+        new_url(m.meta.table),
+        .None,
+        fields,
+        true,
+        true,
+        initial,
+        [],
+        [],
+        [],
+        "",
+        "Create",
+        list_base_url(m.meta.table),
+    )
+}
+
+pub fn screen_new_post(
+    m: matron.Model,
+    req: http.Request,
+    who: matron.Principal,
+) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
+    match menu_preflight(who.clone()) {
+        .Ok(_) => {},
+        .Err(res) => return res,
+    }
+    let csrf_key: str = matron.Site.csrf_key()
+    let pairs = match csrf_checked_form(req, who, csrf_key) {
+        .Ok(p) => p,
+        .Err(res) => return res,
+    }
+    let fields = matron.internal.records.form_fields_for(m, false)
+    let allowed = matron.internal.records.form_allowed_keys(fields, false)
+    if !matron.internal.records.form_keys_valid(pairs, allowed) {
+        return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
+    }
+    let scope: matron.internal.access.TableScope = match matron.internal.access.policy_scope_action(who.clone(), matron.Action.Create, m.meta.table.clone()) {
+        .Scoped(s) => s,
+        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
+    if matron.internal.records.form_is_search(fields.clone(), pairs.clone()) {
+        return form_response(
+            m,
+            who,
+            200u16,
+            "New ${m.meta.table}",
+            new_url(m.meta.table),
+            .None,
+            fields,
+            false,
+            false,
+            [],
+            [],
+            pairs,
+            [],
+            "",
+            "Create",
+            list_base_url(m.meta.table),
+        )
+    }
+    let validated = match matron.internal.records.validate_form(m, who, pairs.clone(), false, []) {
+        .Valid(v) => v,
+        .Invalid(errors) => {
+            return form_response(
+                m,
+                who,
+                400u16,
+                "New ${m.meta.table}",
+                new_url(m.meta.table),
+                .None,
+                fields,
+                false,
+                false,
+                [],
+                [],
+                pairs,
+                errors,
+                "Fix the highlighted fields.",
+                "Create",
+                list_base_url(m.meta.table),
+            )
+        },
+        .Forbidden => return gate_error_page(403u16, "Forbidden", "You may not choose related rows."),
+        .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        .DbFailed => return gate_error_page(500u16, "Database error", "The form could not be read."),
+    }
+    let now_ns: i64 = matron.internal.base.now_wall_ns()
+    match matron.internal.records.write_create_record(m, who, scope, validated, now_ns, csrf_key) {
+        .Ok(res) => matron.internal.web.see_other(detail_url(m.meta.table, res.row_key)),
+        .Err(failure) => {
+            if failure is .Forbidden {
+                return gate_error_page(403u16, "Forbidden", "This change is outside your permissions.")
+            }
+            if failure is .Related {
+                return gate_error_page(403u16, "Forbidden", write_failure_message(failure))
+            }
+            if failure is .NotFound {
+                return gate_error_page(404u16, "Not found", "This row does not exist.")
+            }
+            if failure is .Conflict {
+                return gate_error_page(409u16, "Conflict", write_failure_message(failure))
+            }
+            if failure is .Database {
+                return gate_error_page(500u16, "Database error", write_failure_message(failure))
+            }
+            form_response(
+                m,
+                who,
+                400u16,
+                "New ${m.meta.table}",
+                new_url(m.meta.table),
+                .None,
+                fields,
+                false,
+                false,
+                [],
+                [],
+                pairs,
+                [],
+                write_failure_message(failure),
+                "Create",
+                list_base_url(m.meta.table),
+            )
+        },
+    }
+}

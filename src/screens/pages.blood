@@ -1,0 +1,39 @@
+/// Menu of custom pages.
+namespace matron.internal.screens
+
+/// Resolve the page menu policy before any table queries so a failing page policy answers 503
+/// without database access. The rendered menu itself is built again by the screen.
+pub fn menu_preflight(
+    who: matron.Principal,
+) -> Result<(), http.Response> needs { matron.Site, matron.Policy, matron.Identity, std.sys.Clock } {
+    match nav_with_pages(who) {
+        .Ok(_) => .Ok(()),
+        .Err(res) => .Err(res),
+    }
+}
+
+/// Menu of allowed pages followed by the session controls. Policy failure is a `503` response.
+pub fn nav_with_pages(
+    who: matron.Principal,
+) -> Result<html.Html, http.Response> needs { matron.Site, matron.Policy, matron.Identity, std.sys.Clock } {
+    let links: Vec<html.Html> = []
+    let pages: Vec<matron.Page> = matron.Site.pages()
+    for i in 0u64..pages.len() {
+        let name: str = pages[i].name.clone()
+        match (try matron.Policy.allows_page(who, name.clone())) {
+            .Ok(allowed) => if allowed {
+                let label: str = pages[i].label.clone()
+                let href: str = page_url(name)
+                links.push(html"<a href=\"$href\">$label</a>")
+            },
+            .Err(_) => return .Err(gate_error_page(503u16, "Service unavailable", "Policy could not decide.")),
+        }
+    }
+    let menu: html.Html = if links.len() > 0u64 {
+        html"<nav class=\"matron-menu\">$links</nav>"
+    } else {
+        html""
+    }
+    let session: html.Html = session_nav(who)
+    .Ok(html"$menu$session")
+}

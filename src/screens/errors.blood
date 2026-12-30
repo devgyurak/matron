@@ -1,0 +1,42 @@
+/// Error pages.
+namespace matron.internal.screens
+
+pub fn gate_error_page(status: u16, title: str, message: str) -> http.Response {
+    let body = html"""
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title</title>
+</head>
+<body>
+<main>
+<h1>$title</h1>
+<p>$message</p>
+</main>
+</body>
+</html>
+"""
+    matron.internal.web.html_response(status, body)
+}
+
+pub fn gate_external_login_page(status: u16, login: str) -> http.Response {
+    let body = html"""
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in required</title>
+</head>
+<body>
+<main>
+<h1>Sign in required</h1>
+<p><a href="$login">Continue to sign in</a></p>
+</main>
+</body>
+</html>
+"""
+    matron.internal.web.html_response(status, body)
+}

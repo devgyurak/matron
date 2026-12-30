@@ -1,0 +1,447 @@
+/// Queries on the account, session and role tables.
+namespace matron.internal.db
+
+/// Compare two FK id values from `PRAGMA foreign_key_list`.
+priv fn fk_id_eq(move a: matron.internal.base.DbValue, move b: matron.internal.base.DbValue) -> bool {
+    match (a, b) {
+        (.Int(x), .Int(y)) => x == y,
+        (.Text(x), .Text(y)) => x == y,
+        (.Real(x), .Real(y)) => x == y,
+        (.Bool(x), .Bool(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Whether `matron_admin_roles` carries the cascading foreign key to accounts.
+pub fn roles_account_fk_present() -> bool needs { sql.Db } {
+    if is_postgres() {
+        let b = sql.begin(5u64, 620u64)
+        b.lit("SELECT 1 FROM pg_constraint con WHERE con.contype = 'f' AND con.conrelid = to_regclass(quote_ident(")
+        b.push_val(sql.Val.Text(matron.internal.base.ADMIN_ROLES_TABLE_NAME.clone()))
+        b.lit(")) AND con.confrelid = to_regclass(quote_ident(")
+        b.push_val(sql.Val.Text(matron.internal.base.ADMIN_ACCOUNTS_TABLE_NAME.clone()))
+        b.lit(")) AND con.confdeltype = 'c' AND con.confupdtype = 'c' AND array_length(con.conkey, 1) = 1 AND array_length(con.confkey, 1) = 1 AND (SELECT attname FROM pg_attribute WHERE attrelid = con.conrelid AND attnum = con.conkey[1]) = 'username' AND (SELECT attname FROM pg_attribute WHERE attrelid = con.confrelid AND attnum = con.confkey[1]) = 'username' LIMIT 1")
+        match run_rows(b.finish()) {
+            .Ok(rows) => return rows.len() > 0u64,
+            .Err(_) => return false,
+        }
+    }
+    let b = sql.begin(2u64, 180u64)
+    b.lit("PRAGMA foreign_key_list(")
+    b.push_ident(matron.internal.base.ADMIN_ROLES_TABLE_NAME)
+    b.lit(")")
+    match run_rows(b.finish()) {
+        .Ok(rows) => {
+            let i: u64 = 0u64
+            while i < rows.len() {
+                if rows[i].vals.len() < 7u64 {
+                    i += 1u64
+                    continue
+                }
+                let id_val: matron.internal.base.DbValue = rows[i].vals[0].clone()
+                let mut_seen: bool = false
+                let mut_k: u64 = 0u64
+                while mut_k < i {
+                    if rows[mut_k].vals.len() >= 1u64 && fk_id_eq(rows[mut_k].vals[0].clone(), id_val.clone()) {
+                        mut_seen = true
+                    }
+                    mut_k += 1u64
+                }
+                if mut_seen {
+                    i += 1u64
+                    continue
+                }
+                let mut_count: u64 = 1u64
+                let mut_j: u64 = i + 1u64
+                while mut_j < rows.len() {
+                    if rows[mut_j].vals.len() >= 1u64 && fk_id_eq(rows[mut_j].vals[0].clone(), id_val.clone()) {
+                        mut_count += 1u64
+                    }
+                    mut_j += 1u64
+                }
+                if mut_count == 1u64 {
+                    let ref_table: str = match rows[i].vals[2].clone() {
+                        .Text(s) => s,
+                        _ => "",
+                    }
+                    let from_col: str = match rows[i].vals[3].clone() {
+                        .Text(s) => s,
+                        _ => "",
+                    }
+                    let to_col: str = match rows[i].vals[4].clone() {
+                        .Text(s) => s,
+                        _ => "",
+                    }
+                    let on_update: str = match rows[i].vals[5].clone() {
+                        .Text(s) => s,
+                        _ => "",
+                    }
+                    let on_delete: str = match rows[i].vals[6].clone() {
+                        .Text(s) => s,
+                        _ => "",
+                    }
+                    if std.text.eq_ignore_ascii_case(ref_table, matron.internal.base.ADMIN_ACCOUNTS_TABLE_NAME.clone())
+                        && std.text.eq_ignore_ascii_case(from_col, "username")
+                        && std.text.eq_ignore_ascii_case(to_col, "username")
+                        && std.text.eq_ignore_ascii_case(on_delete, "CASCADE")
+                        && std.text.eq_ignore_ascii_case(on_update, "CASCADE") {
+                        return true
+                    }
+                }
+                i += 1u64
+            }
+            false
+        },
+        .Err(_) => false,
+    }
+}
+
+pub fn account_set_password(
+    acct: matron.internal.base.NewAccount,
+) -> Result<i64, matron.internal.base.WriteFailure> needs { sql.Db } {
+    let up = sql.begin(5u64, 140u64)
+    up.lit("UPDATE ")
+    up.push_ident(matron.internal.base.ADMIN_ACCOUNTS_TABLE_NAME)
+    up.lit(" SET password_salt = ")
+    up.push_val(sql.Val.Text(acct.salt.clone()))
+    up.lit(", password_hash = ")
+    up.push_val(sql.Val.Text(acct.hash.clone()))
+    up.lit(" WHERE username = ")
+    up.push_val(sql.Val.Text(acct.username.clone()))
+    let up_q = up.finish()
+    let del = sql.begin(2u64, 96u64)
+    del.lit("DELETE FROM ")
+    del.push_ident(matron.internal.base.ADMIN_SESSIONS_TABLE_NAME)
+    del.lit(" WHERE username = ")
+    del.push_val(sql.Val.Text(acct.username.clone()))
+    let del_q = del.finish()
+    let result: Result<i64, matron.internal.base.WriteFailure> = try {
+        let changed: i64 = sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            let affected = sql.Tx.exec(tx, up_q.clone())?
+            if affected == 0i64 {
+                return 0i64
+            }
+            if affected != 1i64 {
+                fail matron.internal.base.WriteFailure.Database
+            }
+            let _ = sql.Tx.exec(tx, del_q.clone())?
+            1i64
+        })?;
+        .Ok(changed)
+    } catch {
+        matron.internal.base.WriteFailure.Unique => .Err(matron.internal.base.WriteFailure.Unique),
+        matron.internal.base.WriteFailure.ForeignKey => .Err(matron.internal.base.WriteFailure.ForeignKey),
+        matron.internal.base.WriteFailure.Constraint => .Err(matron.internal.base.WriteFailure.Constraint),
+        matron.internal.base.WriteFailure.NotFound => .Err(matron.internal.base.WriteFailure.NotFound),
+        matron.internal.base.WriteFailure.Conflict => .Err(matron.internal.base.WriteFailure.Conflict),
+        matron.internal.base.WriteFailure.Forbidden => .Err(matron.internal.base.WriteFailure.Forbidden),
+        matron.internal.base.WriteFailure.Related => .Err(matron.internal.base.WriteFailure.Related),
+        matron.internal.base.WriteFailure.Database => .Err(matron.internal.base.WriteFailure.Database),
+        sql.Error.UniqueViolation => .Err(matron.internal.base.WriteFailure.Unique),
+        sql.Error.ForeignKeyViolation => .Err(matron.internal.base.WriteFailure.ForeignKey),
+        sql.Error.Constraint => .Err(matron.internal.base.WriteFailure.Constraint),
+        sql.Error.Decode => .Err(matron.internal.base.WriteFailure.Constraint),
+        sql.Error.NotFound => .Err(matron.internal.base.WriteFailure.NotFound),
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.Syntax { .. }
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal => .Err(matron.internal.base.WriteFailure.Database),
+    }
+    result
+}
+
+pub fn account_lookup(
+    username: str,
+) -> Result<Option<matron.internal.base.AccountRow>, matron.internal.base.DbFailure> needs { sql.Db } {
+    let b = sql.begin(2u64, 96u64)
+    b.lit("SELECT label, password_salt, password_hash FROM ")
+    b.push_ident(matron.internal.base.ADMIN_ACCOUNTS_TABLE_NAME)
+    b.lit(" WHERE username = ")
+    b.push_val(sql.Val.Text(username.clone()))
+    let rows = run_rows(b.finish())?
+    if rows.len() == 0u64 {
+        return .Ok(.None)
+    }
+    if rows.len() > 1u64 || rows[0].vals.len() != 3u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    let label: str = match rows[0].vals[0] {
+        .Text(s) => s.clone(),
+        _ => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let salt: str = match rows[0].vals[1] {
+        .Text(s) => s.clone(),
+        _ => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let hash: str = match rows[0].vals[2] {
+        .Text(s) => s.clone(),
+        _ => return .Err(matron.internal.base.DbFailure {}),
+    }
+    .Ok(.Some(matron.internal.base.AccountRow { label, salt, hash }))
+}
+
+pub fn session_roles(username: str) -> Result<Vec<str>, matron.internal.base.DbFailure> needs { sql.Db } {
+    let roles: Vec<str> = []
+    match table_exists_checked(matron.internal.base.ADMIN_ROLES_TABLE_NAME) {
+        .Ok(false) => return .Ok(roles),
+        .Ok(true) => {},
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let b = sql.begin(2u64, 120u64)
+    b.lit("SELECT role FROM ")
+    b.push_ident(matron.internal.base.ADMIN_ROLES_TABLE_NAME)
+    b.lit(" WHERE username = ")
+    b.push_val(sql.Val.Text(username.clone()))
+    b.lit(" ORDER BY role ASC")
+    let rows = run_rows(b.finish())?
+    for i in 0u64..rows.len() {
+        if rows[i].vals.len() != 1u64 {
+            return .Err(matron.internal.base.DbFailure {})
+        }
+        match rows[i].vals[0].clone() {
+            .Text(s) => roles.push(s),
+            _ => return .Err(matron.internal.base.DbFailure {}),
+        }
+    }
+    .Ok(roles)
+}
+
+pub fn admin_role_assign(username: str, role: str) -> Result<(), matron.internal.base.WriteFailure> needs { sql.Db } {
+    let chk = sql.begin(4u64, 140u64)
+    chk.lit("SELECT 1 FROM ")
+    chk.push_ident(matron.internal.base.ADMIN_ACCOUNTS_TABLE_NAME)
+    chk.lit(" WHERE username = ")
+    chk.push_val(sql.Val.Text(username.clone()))
+    if is_postgres() {
+        chk.lit(" FOR UPDATE")
+    } else {
+        chk.lit(" LIMIT 2")
+    }
+    let ins = sql.begin(6u64, 220u64)
+    ins.lit("INSERT INTO ")
+    ins.push_ident(matron.internal.base.ADMIN_ROLES_TABLE_NAME)
+    ins.lit(" (username, role) VALUES (")
+    ins.push_val(sql.Val.Text(username.clone()))
+    ins.lit(", ")
+    ins.push_val(sql.Val.Text(role.clone()))
+    ins.lit(") ON CONFLICT (username, role) DO NOTHING")
+    let _done: i64 = try {
+        sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            let rows = tx_run_rows(tx, chk.finish())?
+            if rows.len() == 0u64 {
+                fail matron.internal.base.WriteFailure.NotFound
+            }
+            if rows.len() > 1u64 {
+                fail matron.internal.base.WriteFailure.Database
+            }
+            let affected = sql.Tx.exec(tx, ins.finish())?
+            if affected != 0i64 && affected != 1i64 {
+                fail matron.internal.base.WriteFailure.Database
+            }
+            1i64
+        })?
+    } catch {
+        matron.internal.base.WriteFailure.Unique => return .Err(matron.internal.base.WriteFailure.Unique),
+        matron.internal.base.WriteFailure.ForeignKey => return .Err(matron.internal.base.WriteFailure.ForeignKey),
+        matron.internal.base.WriteFailure.Constraint => return .Err(matron.internal.base.WriteFailure.Constraint),
+        matron.internal.base.WriteFailure.NotFound => return .Err(matron.internal.base.WriteFailure.NotFound),
+        matron.internal.base.WriteFailure.Conflict => return .Err(matron.internal.base.WriteFailure.Conflict),
+        matron.internal.base.WriteFailure.Forbidden => return .Err(matron.internal.base.WriteFailure.Forbidden),
+        matron.internal.base.WriteFailure.Related => return .Err(matron.internal.base.WriteFailure.Related),
+        matron.internal.base.WriteFailure.Database => return .Err(matron.internal.base.WriteFailure.Database),
+        sql.Error.UniqueViolation => return .Err(matron.internal.base.WriteFailure.Unique),
+        sql.Error.ForeignKeyViolation => return .Err(matron.internal.base.WriteFailure.ForeignKey),
+        sql.Error.Constraint => return .Err(matron.internal.base.WriteFailure.Constraint),
+        sql.Error.Decode => return .Err(matron.internal.base.WriteFailure.Constraint),
+        sql.Error.NotFound => return .Err(matron.internal.base.WriteFailure.NotFound),
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.Syntax { .. }
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal => return .Err(matron.internal.base.WriteFailure.Database),
+    }
+    .Ok(())
+}
+
+pub fn admin_role_revoke(username: str, role: str) -> Result<(), matron.internal.base.WriteFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 180u64)
+    b.lit("DELETE FROM ")
+    b.push_ident(matron.internal.base.ADMIN_ROLES_TABLE_NAME)
+    b.lit(" WHERE username = ")
+    b.push_val(sql.Val.Text(username.clone()))
+    b.lit(" AND role = ")
+    b.push_val(sql.Val.Text(role.clone()))
+    match try_exec(b.finish()) {
+        .Ok(_) => .Ok(()),
+        .Err(e) => .Err(map_sql_error_patterns(e)),
+    }
+}
+
+pub fn session_lookup(
+    token_hash: str,
+    now_ns: i64,
+) -> Result<Option<matron.internal.base.SessionRow>, matron.internal.base.DbFailure> needs { sql.Db } {
+    let b = sql.begin(3u64, 180u64)
+    b.lit("SELECT s.username, a.label FROM ")
+    b.push_ident(matron.internal.base.ADMIN_SESSIONS_TABLE_NAME)
+    b.lit(" s JOIN ")
+    b.push_ident(matron.internal.base.ADMIN_ACCOUNTS_TABLE_NAME)
+    b.lit(" a ON a.username = s.username AND a.password_hash = s.credential_hash WHERE s.token_hash = ")
+    b.push_val(sql.Val.Text(token_hash.clone()))
+    b.lit(" AND s.expires_at > ")
+    b.push_val(sql.Val.Int(now_ns))
+    let rows = run_rows(b.finish())?
+    if rows.len() == 0u64 {
+        return .Ok(.None)
+    }
+    if rows.len() > 1u64 || rows[0].vals.len() != 2u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    let username: str = match rows[0].vals[0] {
+        .Text(s) => s.clone(),
+        _ => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let label: str = match rows[0].vals[1] {
+        .Text(s) => s.clone(),
+        _ => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let roles: Vec<str> = match session_roles(username.clone()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    .Ok(.Some(matron.internal.base.SessionRow { username, label, roles }))
+}
+
+pub fn session_delete(token_hash: str) -> Result<(), matron.internal.base.DbFailure> needs { sql.Db } {
+    let b = sql.begin(2u64, 96u64)
+    b.lit("DELETE FROM ")
+    b.push_ident(matron.internal.base.ADMIN_SESSIONS_TABLE_NAME)
+    b.lit(" WHERE token_hash = ")
+    b.push_val(sql.Val.Text(token_hash.clone()))
+    match try_exec(b.finish()) {
+        .Ok(_) => .Ok(()),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+pub fn session_delete_user(username: str) -> Result<(), matron.internal.base.DbFailure> needs { sql.Db } {
+    let b = sql.begin(2u64, 96u64)
+    b.lit("DELETE FROM ")
+    b.push_ident(matron.internal.base.ADMIN_SESSIONS_TABLE_NAME)
+    b.lit(" WHERE username = ")
+    b.push_val(sql.Val.Text(username.clone()))
+    match try_exec(b.finish()) {
+        .Ok(_) => .Ok(()),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+pub fn session_create(
+    username: str,
+    label: str,
+    token_hash: str,
+    expires_at: i64,
+    credential_hash: str,
+) -> Result<i64, matron.internal.base.DbFailure> needs { sql.Db } {
+    let chk = sql.begin(4u64, 120u64)
+    chk.lit("SELECT password_hash FROM ")
+    chk.push_ident(matron.internal.base.ADMIN_ACCOUNTS_TABLE_NAME)
+    chk.lit(" WHERE username = ")
+    chk.push_val(sql.Val.Text(username.clone()))
+    if sql.Db.dialect() is sql.Dialect.Postgres {
+        chk.lit(" FOR UPDATE")
+    } else {
+        chk.lit(" LIMIT 2")
+    }
+    let chk_q = chk.finish()
+    let b = sql.begin(7u64, 260u64)
+    b.lit("INSERT INTO ")
+    b.push_ident(matron.internal.base.ADMIN_SESSIONS_TABLE_NAME)
+    b.lit(" (token_hash, username, label, expires_at, credential_hash) VALUES (")
+    b.push_val(sql.Val.Text(token_hash.clone()))
+    b.lit(", ")
+    b.push_val(sql.Val.Text(username.clone()))
+    b.lit(", ")
+    b.push_val(sql.Val.Text(label.clone()))
+    b.lit(", ")
+    b.push_val(sql.Val.Int(expires_at))
+    b.lit(", ")
+    b.push_val(sql.Val.Text(credential_hash.clone()))
+    b.lit(") ON CONFLICT (username) DO UPDATE SET token_hash = excluded.token_hash, label = excluded.label, expires_at = excluded.expires_at, credential_hash = excluded.credential_hash")
+    let up_q = b.finish()
+    let result: Result<i64, matron.internal.base.DbFailure> = try {
+        let outcome: i64 = sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            let rows = tx_run_rows(tx, chk_q.clone())?
+            if rows.len() == 0u64 {
+                return 0i64
+            }
+            if rows.len() > 1u64 || rows[0].vals.len() != 1u64 {
+                fail sql.Error.Internal
+            }
+            let current: str = match rows[0].vals[0] {
+                .Text(s) => s.clone(),
+                _ => fail sql.Error.Internal,
+            }
+            if !matron.internal.base.ct_eq_str(current, credential_hash) {
+                return 0i64
+            }
+            let affected = sql.Tx.exec(tx, up_q.clone())?
+            if affected != 1i64 {
+                fail sql.Error.Internal
+            }
+            1i64
+        })?;
+        .Ok(outcome)
+    } catch {
+        _ => .Err(matron.internal.base.DbFailure {}),
+    }
+    result
+}
+
+pub fn account_create(acct: matron.internal.base.NewAccount) -> Result<(), matron.internal.base.WriteFailure> needs { sql.Db } {
+    let b = sql.begin(5u64, 140u64)
+    b.lit("INSERT INTO ")
+    b.push_ident(matron.internal.base.ADMIN_ACCOUNTS_TABLE_NAME)
+    b.lit(" (username, label, password_salt, password_hash) VALUES (")
+    b.push_val(sql.Val.Text(acct.username.clone()))
+    b.lit(", ")
+    b.push_val(sql.Val.Text(acct.label.clone()))
+    b.lit(", ")
+    b.push_val(sql.Val.Text(acct.salt.clone()))
+    b.lit(", ")
+    b.push_val(sql.Val.Text(acct.hash.clone()))
+    b.lit(")")
+    let insert_q = b.finish()
+    let del = sql.begin(4u64, 96u64)
+    del.lit("DELETE FROM ")
+    del.push_ident(matron.internal.base.ADMIN_ROLES_TABLE_NAME)
+    del.lit(" WHERE username = ")
+    del.push_val(sql.Val.Text(acct.username.clone()))
+    let del_q = del.finish()
+    let result: Result<(), matron.internal.base.WriteFailure> = try {
+        sql.tx_write(|mut tx: sql.Tx| -> Result<(), matron.internal.base.WriteFailure> {
+            match tx_table_exists_checked(tx, matron.internal.base.ADMIN_ROLES_TABLE_NAME) {
+                .Ok(true) => match (try sql.Tx.exec(tx, del_q.clone())) {
+                    .Ok(_) => {},
+                    .Err(e) => return .Err(map_sql_error_patterns(e)),
+                },
+                .Ok(false) => {},
+                .Err(_) => return .Err(matron.internal.base.WriteFailure.Database),
+            }
+            match (try sql.Tx.exec(tx, insert_q.clone())) {
+                .Ok(n) => if n == 1i64 { .Ok(()) } else { .Err(matron.internal.base.WriteFailure.Database) },
+                .Err(e) => .Err(map_sql_error_patterns(e)),
+            }
+        })?
+    } catch {
+        _ => .Err(matron.internal.base.WriteFailure.Database),
+    }
+    result
+}

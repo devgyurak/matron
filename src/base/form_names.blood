@@ -1,0 +1,10 @@
+/// Names of the form fields Matron adds beside the columns of a model.
+namespace matron.internal.base
+
+/// Form field name carrying the CSRF token.
+pub const CSRF_FIELD: str = "csrf_token"
+
+pub const EMPTY_TEXT_MARKER_SUFFIX: str = "__matron_empty"
+pub const FK_QUERY_SUFFIX: str = "__matron_q"
+pub const FK_SEARCH_SUFFIX: str = "__matron_search"
+pub const ENUM_EMPTY_VALUE_KEY: str = "__matron_enum_empty_value__"

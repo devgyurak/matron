@@ -1,0 +1,59 @@
+/// Limits, paths and defaults that apps can read.
+namespace matron
+
+/// Shortest accepted application CSRF key in bytes.
+pub const CSRF_KEY_MIN_BYTES: u64 = 32u64
+
+/// Lifetime of one CSRF token in nanoseconds (two hours).
+pub const CSRF_TOKEN_TTL_NS: u64 = 7_200_000_000_000u64
+
+/// Largest accepted form body in bytes.
+pub const MAX_FORM_BODY_BYTES: u64 = 65_536u64
+
+/// Rows shown directly in a select before switching to search.
+pub const FK_DIRECT_LIMIT: u64 = 50u64
+
+/// Most search matches shown for one foreign-key search.
+pub const FK_SEARCH_LIMIT: u64 = 50u64
+
+/// Header carrying the signed proxy token by default.
+pub const PROXY_HEADER: str = "x-matron-proxy-token"
+
+/// Clock skew allowance for `exp` and `nbf` in seconds.
+pub const PROXY_LEEWAY_SECS: u64 = 60u64
+
+/// Default rows per page.
+pub const DEFAULT_PAGE_SIZE: u64 = 20u64
+
+/// Largest accepted page size, whatever the model configures.
+pub const MAX_PAGE_SIZE: u64 = 100u64
+
+/// Largest number of rows a delete may affect before Matron refuses it.
+pub const DELETE_IMPACT_LIMIT: u64 = 100u64
+
+/// Most affected rows shown per group in the delete preview.
+pub const DELETE_PREVIEW_ROWS: u64 = 20u64
+
+/// Built-in login screen path.
+pub const LOGIN_PATH: str = "/~matron/login"
+
+/// Built-in logout form path.
+pub const LOGOUT_PATH: str = "/~matron/logout"
+
+/// Lifetime of one admin session in seconds (12 hours).
+pub const SESSION_TTL_SECS: u64 = 43_200u64
+
+/// Argon2id memory in KiB.
+pub const ARGON_MEM_KIB: u32 = 19_456u32
+
+/// Argon2id iterations.
+pub const ARGON_ITERATIONS: u32 = 2u32
+
+/// Argon2id lanes.
+pub const ARGON_PARALLELISM: u32 = 1u32
+
+/// Failed logins allowed per username inside the window.
+pub const LOGIN_MAX_ATTEMPTS: u64 = 5u64
+
+/// Login attempt window in nanoseconds (15 minutes).
+pub const LOGIN_WINDOW_NS: u64 = 900_000_000_000u64

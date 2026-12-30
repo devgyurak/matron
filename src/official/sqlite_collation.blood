@@ -1,0 +1,258 @@
+/// Finds column collations in the CREATE TABLE text of SQLite.
+namespace matron.internal.db
+
+priv fn sqlite_word_byte(b: u8) -> bool {
+    let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+    let digit = b >= '0' && b <= '9'
+    alpha || digit || b == '_' || b == '$' || b >= 128u8
+}
+
+/// Position after SQLite whitespace and comments starting at `start`.
+priv fn sqlite_skip_ws(bs: [u8], start: u64) -> u64 {
+    let i: u64 = start
+    let n: u64 = bs.len()
+    let scanning: bool = true
+    while i < n && scanning {
+        let b: u8 = bs[i]
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            i += 1u64
+        } else if b == '-' && i + 1u64 < n && bs[i + 1u64] == '-' {
+            i += 2u64
+            while i < n && bs[i] != '\n' {
+                i += 1u64
+            }
+        } else if b == '/' && i + 1u64 < n && bs[i + 1u64] == '*' {
+            i += 2u64
+            let closed: bool = false
+            while i + 1u64 < n && !closed {
+                if bs[i] == '*' && bs[i + 1u64] == '/' {
+                    i += 2u64
+                    closed = true
+                } else {
+                    i += 1u64
+                }
+            }
+            if !closed {
+                i = n
+            }
+        } else {
+            scanning = false
+        }
+    }
+    i
+}
+
+/// Position just after a quoted SQLite token that starts at `start`.
+priv fn sqlite_skip_quoted(bs: [u8], start: u64) -> u64 {
+    let open: u8 = bs[start]
+    let closing: u8 = if open == '[' { ']' } else { open }
+    let n: u64 = bs.len()
+    let i: u64 = start + 1u64
+    while i < n {
+        if bs[i] == closing {
+            if closing != ']' && i + 1u64 < n && bs[i + 1u64] == closing {
+                i += 2u64
+            } else {
+                return i + 1u64
+            }
+        } else {
+            i += 1u64
+        }
+    }
+    n
+}
+
+/// Decode the text inside a quoted SQLite token spanning `start..end`.
+priv fn sqlite_quoted_text(bs: [u8], start: u64, end: u64, quote_open: u8) -> Option<str> {
+    let closing: u8 = if quote_open == '[' { ']' } else { quote_open }
+    let text_end: u64 = if end > start && bs[end - 1u64] == closing { end - 1u64 } else { end }
+    let out = std.bytes.Bytes.with_capacity(text_end - start)
+    let i: u64 = start + 1u64
+    while i < text_end {
+        if bs[i] == closing && closing != ']' && i + 1u64 < text_end && bs[i + 1u64] == closing {
+            out.push_byte(closing)
+            i += 2u64
+        } else {
+            out.push_byte(bs[i])
+            i += 1u64
+        }
+    }
+    match (try std.bytes.to_str(out.view_of())) {
+        .Ok(text) => .Some(text),
+        .Err(_) => .None,
+    }
+}
+
+priv fn sqlite_token_at(seg: str, i: u64) -> Option<(str, u64)> {
+    let bs: [u8] = seg
+    let n: u64 = bs.len()
+    let at: u64 = sqlite_skip_ws(bs, i)
+    if at >= n {
+        return .None
+    }
+    let b: u8 = bs[at]
+    if b == '"' || b == '`' || b == '\'' || b == '[' {
+        let end: u64 = sqlite_skip_quoted(bs, at)
+        if end > n || end <= at + 1u64 {
+            return .None
+        }
+        let text: str = match sqlite_quoted_text(bs, at, end, b) {
+            .Some(t) => t,
+            .None => return .None,
+        }
+        .Some((text, end))
+    } else if sqlite_word_byte(b) {
+        let j: u64 = at
+        while j < n && sqlite_word_byte(bs[j]) {
+            j += 1u64
+        }
+        let text: str = match (try std.bytes.to_str(bs[at..j])) {
+            .Ok(s) => s,
+            .Err(_) => return .None,
+        }
+        .Some((text, j))
+    } else {
+        .None
+    }
+}
+
+/// Parse the first column name and optional `COLLATE name` from one SQLite column segment.
+/// Quoted strings, comments and parenthesized expressions are skipped so text inside them is not
+/// mistaken for the keyword.
+priv fn sqlite_segment_collation(seg: str) -> Option<(str, str)> {
+    let trimmed: str = seg.trim().clone()
+    if trimmed.len() == 0u64 {
+        return .None
+    }
+    let first_pair = match sqlite_token_at(trimmed.clone(), 0u64) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let first: str = first_pair.0.clone()
+    let upper: str = std.text.ascii_upper_str(first.clone())
+    if upper == "CONSTRAINT" || upper == "PRIMARY" || upper == "UNIQUE" || upper == "CHECK" || upper == "FOREIGN" {
+        return .None
+    }
+    let bs: [u8] = trimmed
+    let n: u64 = bs.len()
+    let i: u64 = first_pair.1
+    let depth: i64 = 0i64
+    let scanning: bool = true
+    while i < n && scanning {
+        let b: u8 = bs[i]
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' || (b == '-' && i + 1u64 < n && bs[i + 1u64] == '-') || (b == '/' && i + 1u64 < n && bs[i + 1u64] == '*') {
+            i = sqlite_skip_ws(bs, i)
+        } else if b == '\'' || b == '"' || b == '`' || b == '[' {
+            i = sqlite_skip_quoted(bs, i)
+        } else if b == '(' {
+            depth += 1i64
+            i += 1u64
+        } else if b == ')' {
+            if depth > 0i64 {
+                depth -= 1i64
+            }
+            i += 1u64
+        } else if depth == 0i64 && sqlite_word_byte(b) {
+            let word_pair = match sqlite_token_at(trimmed, i) {
+                .Some(p) => p,
+                .None => return .None,
+            }
+            let word: str = word_pair.0.clone()
+            let next_i: u64 = word_pair.1
+            if std.text.eq_ignore_ascii_case(word, "collate") {
+                match sqlite_token_at(trimmed, next_i) {
+                    .Some(cp) => if cp.0.len() > 0u64 {
+                        return .Some((first.clone(), cp.0.clone()))
+                    },
+                    .None => return .None,
+                }
+            }
+            i = next_i
+        } else {
+            i += 1u64
+        }
+    }
+    .None
+}
+
+/// SQLite column collations parsed from `sqlite_master.sql` for one table.
+pub fn tx_sqlite_table_collations(
+    tx: sql.Tx,
+    table: str,
+) -> Result<Vec<(str, str)>, matron.internal.base.DbFailure> needs { sql.Db } {
+    let q = sql.begin(2u64, 160u64)
+    q.lit("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ")
+    q.push_val(sql.Val.Text(table.clone()))
+    let rows = match tx_run_rows(tx, q.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    let sql_text: str = match rows[0].vals[0].clone() {
+        .Text(s) => s,
+        _ => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let bs: [u8] = sql_text
+    let start: i64 = -1i64
+    let i0: u64 = 0u64
+    let finding: bool = true
+    while i0 < bs.len() && finding {
+        let b: u8 = bs[i0]
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' || (b == '-' && i0 + 1u64 < bs.len() && bs[i0 + 1u64] == '-') || (b == '/' && i0 + 1u64 < bs.len() && bs[i0 + 1u64] == '*') {
+            i0 = sqlite_skip_ws(bs, i0)
+        } else if b == '\'' || b == '"' || b == '`' || b == '[' {
+            i0 = sqlite_skip_quoted(bs, i0)
+        } else if b == '(' {
+            start = i0.to_i64()
+            finding = false
+        } else {
+            i0 += 1u64
+        }
+    }
+    if start < 0i64 {
+        return .Ok([])
+    }
+    let out: Vec<(str, str)> = []
+    let depth: i64 = 1i64
+    let seg_start: u64 = start.to_u64() + 1u64
+    let end_pos: u64 = bs.len()
+    let i: u64 = seg_start
+    let scanning: bool = true
+    while i < bs.len() && scanning {
+        let b: u8 = bs[i]
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' || (b == '-' && i + 1u64 < bs.len() && bs[i + 1u64] == '-') || (b == '/' && i + 1u64 < bs.len() && bs[i + 1u64] == '*') {
+            i = sqlite_skip_ws(bs, i)
+        } else if b == '\'' || b == '"' || b == '`' || b == '[' {
+            i = sqlite_skip_quoted(bs, i)
+        } else if b == '(' {
+            depth += 1i64
+            i += 1u64
+        } else if b == ')' {
+            depth -= 1i64
+            if depth == 0i64 {
+                end_pos = i
+                scanning = false
+            } else {
+                i += 1u64
+            }
+        } else if b == ',' && depth == 1i64 {
+            match sqlite_segment_collation(sql_text[seg_start..i].clone()) {
+                .Some(pair) => out.push(pair),
+                .None => {},
+            }
+            seg_start = i + 1u64
+            i += 1u64
+        } else {
+            i += 1u64
+        }
+    }
+    if seg_start < end_pos {
+        match sqlite_segment_collation(sql_text[seg_start..end_pos].clone()) {
+            .Some(pair) => out.push(pair),
+            .None => {},
+        }
+    }
+    .Ok(out)
+}

@@ -1,10 +1,10 @@
-/// Every call to the official `http` package lives in this file.
-namespace matron
+/// Calls to the official `http` package.
+namespace matron.internal.web
 
 /// Block browser scripting and framing on every response Matron returns.
 priv const CONTENT_SECURITY_POLICY: str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'none'; connect-src 'none'; object-src 'none'; media-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
-priv fn http_secure(move res: http.Response) -> http.Response {
+priv fn secure(move res: http.Response) -> http.Response {
     let r = res.with_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
     let r = r.with_header("X-Content-Type-Options", "nosniff")
     let r = r.with_header("Referrer-Policy", "no-referrer")
@@ -13,52 +13,52 @@ priv fn http_secure(move res: http.Response) -> http.Response {
     r
 }
 
-priv fn http_html_response(status: u16, move body: html.Html) -> http.Response {
+pub fn html_response(status: u16, move body: html.Html) -> http.Response {
     let text: str = body.into_str()
     let res = http.Response.text(status, move text)
     let res = res.with_content_type("text/html; charset=utf-8")
-    http_secure(move res)
+    secure(move res)
 }
 
-priv fn http_redirect_response(location: str) -> http.Response {
+pub fn redirect_response(location: str) -> http.Response {
     let res = http.Response.empty(302u16)
     let res = res.with_header("Location", location)
-    http_secure(move res)
+    secure(move res)
 }
 
-priv fn http_add_get(mut b: http.RouterBuilder, pattern: str, id: u32) fails { http.RouteConflict } {
+pub fn add_get(mut b: http.RouterBuilder, pattern: str, id: u32) fails { http.RouteConflict } {
     b.add(http.Method.Get, pattern, id)?
 }
 
-priv fn http_add_get_encoded(mut b: http.RouterBuilder, pattern: str, id: u32) fails { http.RouteConflict } {
+pub fn add_get_encoded(mut b: http.RouterBuilder, pattern: str, id: u32) fails { http.RouteConflict } {
     b.add(http.Method.Get, pattern, id, http.RoutePolicy { encoding: http.ParamEncoding.Encoded })?
 }
 
-priv fn http_add_post(mut b: http.RouterBuilder, pattern: str, id: u32) fails { http.RouteConflict } {
+pub fn add_post(mut b: http.RouterBuilder, pattern: str, id: u32) fails { http.RouteConflict } {
     b.add(http.Method.Post, pattern, id)?
 }
 
-priv fn http_see_other(location: str) -> http.Response {
+pub fn see_other(location: str) -> http.Response {
     let res = http.Response.empty(303u16)
     let res = res.with_header("Location", location)
-    http_secure(move res)
+    secure(move res)
 }
 
-priv fn http_unmatched(mut req: http.Request) -> Option<http.Response> {
+pub fn unmatched(mut req: http.Request) -> Option<http.Response> {
     http.unmatched_response(req)
 }
 
-priv fn http_route_id(req: http.Request) -> u32 {
+pub fn route_id(req: http.Request) -> u32 {
     req.route_id()
 }
 
-priv fn http_param(req: http.Request, idx: u64) -> Option<str> {
+priv fn param(req: http.Request, idx: u64) -> Option<str> {
     req.param(idx)
 }
 
 /// One percent-decoded path parameter; `None` for a missing parameter or a malformed escape.
-priv fn http_decoded_param(req: http.Request, idx: u64) -> Option<str> {
-    let raw: str = match http_param(req, idx) {
+pub fn decoded_param(req: http.Request, idx: u64) -> Option<str> {
+    let raw: str = match param(req, idx) {
         .Some(value) => move value,
         .None => return .None,
     }
@@ -72,8 +72,8 @@ priv fn http_decoded_param(req: http.Request, idx: u64) -> Option<str> {
 }
 
 /// First decoded query value for `name`, if present.
-priv fn http_query_value(req: http.Request, name: str) -> Option<str> {
-    let pairs: Vec<(str, str)> = match http_query_pairs(req) {
+pub fn query_value(req: http.Request, name: str) -> Option<str> {
+    let pairs: Vec<(str, str)> = match query_pairs(req) {
         .Some(p) => move p,
         .None => return .None,
     }
@@ -85,22 +85,22 @@ priv fn http_query_value(req: http.Request, name: str) -> Option<str> {
     .None
 }
 
-priv fn http_host(req: http.Request) -> str {
+pub fn host(req: http.Request) -> str {
     req.header("host") ?? ""
 }
 
 @derive(Copy, Eq)
-priv enum FormReadError {
+pub enum FormReadError {
     TooLarge,
     BadType,
     Malformed,
 }
 
-priv fn http_is_hex_digit(b: u8) -> bool {
+priv fn is_hex_digit(b: u8) -> bool {
     (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
 }
 
-priv fn http_hex_value(b: u8) -> u8 {
+priv fn hex_value(b: u8) -> u8 {
     if b >= '0' && b <= '9' {
         b - '0'
     } else if b >= 'a' && b <= 'f' {
@@ -110,18 +110,18 @@ priv fn http_hex_value(b: u8) -> u8 {
     }
 }
 
-priv fn http_form_decode_component(component: str) -> Option<str> {
+priv fn form_decode_component(component: str) -> Option<str> {
     let out = std.bytes.Bytes.with_capacity(component.len())
     let bs: [u8] = component
     let i: u64 = 0u64
     while i < bs.len() {
         let b: u8 = bs[i]
         if b == '%' {
-            if i + 2u64 >= bs.len() || !http_is_hex_digit(bs[i + 1u64]) || !http_is_hex_digit(bs[i + 2u64]) {
+            if i + 2u64 >= bs.len() || !is_hex_digit(bs[i + 1u64]) || !is_hex_digit(bs[i + 2u64]) {
                 return .None
             }
-            let high: u8 = http_hex_value(bs[i + 1u64])
-            let low: u8 = http_hex_value(bs[i + 2u64])
+            let high: u8 = hex_value(bs[i + 1u64])
+            let low: u8 = hex_value(bs[i + 2u64])
             out.push_byte((high << 4u8) | low)
             i += 3u64
         } else if b == '+' {
@@ -138,11 +138,11 @@ priv fn http_form_decode_component(component: str) -> Option<str> {
     }
 }
 
-priv fn http_form_component_valid(component: str) -> bool {
-    http_form_decode_component(component) is .Some { .. }
+priv fn form_component_valid(component: str) -> bool {
+    form_decode_component(component) is .Some { .. }
 }
 
-priv fn http_form_escapes_valid(text: str) -> bool {
+priv fn form_escapes_valid(text: str) -> bool {
     let start: u64 = 0u64
     let i: u64 = 0u64
     let bs: [u8] = text
@@ -155,11 +155,11 @@ priv fn http_form_escapes_valid(text: str) -> bool {
             }
             match eq {
                 .Some(pos) => {
-                    if !http_form_component_valid(field[0..pos].clone()) || !http_form_component_valid(field[pos + 1u64..field.len()].clone()) {
+                    if !form_component_valid(field[0..pos].clone()) || !form_component_valid(field[pos + 1u64..field.len()].clone()) {
                         return false
                     }
                 },
-                .None => if !http_form_component_valid(field) { return false },
+                .None => if !form_component_valid(field) { return false },
             }
             start = i + 1u64
         }
@@ -174,13 +174,13 @@ priv fn http_form_escapes_valid(text: str) -> bool {
         .Err(_) => .None,
     }
     match eq {
-        .Some(pos) => http_form_component_valid(last[0..pos].clone()) && http_form_component_valid(last[pos + 1u64..last.len()].clone()),
-        .None => http_form_component_valid(last),
+        .Some(pos) => form_component_valid(last[0..pos].clone()) && form_component_valid(last[pos + 1u64..last.len()].clone()),
+        .None => form_component_valid(last),
     }
 }
 
 /// Read a bounded `application/x-www-form-urlencoded` body as text before decoding fields.
-priv fn http_read_form_raw(req: http.Request, limit: u64) -> Result<str, FormReadError> {
+pub fn read_form_raw(req: http.Request, limit: u64) -> Result<str, FormReadError> {
     match req.header("content-length") {
         .Some(text) => {
             let declared: u64 = try {
@@ -221,23 +221,23 @@ priv fn http_read_form_raw(req: http.Request, limit: u64) -> Result<str, FormRea
 }
 
 /// Decode and validate every field of a raw form body.
-priv fn http_decode_form(text: str) -> Result<Vec<(str, str)>, FormReadError> {
-    if !http_form_escapes_valid(text) {
+pub fn decode_form(text: str) -> Result<Vec<(str, str)>, FormReadError> {
+    if !form_escapes_valid(text) {
         return .Err(FormReadError.Malformed)
     }
     .Ok(http.Form.parse(text))
 }
 
 /// Read and parse a bounded `application/x-www-form-urlencoded` request body.
-priv fn http_read_form(req: http.Request, limit: u64) -> Result<Vec<(str, str)>, FormReadError> {
-    let text: str = match http_read_form_raw(req, limit) {
+pub fn read_form(req: http.Request, limit: u64) -> Result<Vec<(str, str)>, FormReadError> {
+    let text: str = match read_form_raw(req, limit) {
         .Ok(t) => t,
         .Err(e) => return .Err(e),
     }
-    http_decode_form(text)
+    decode_form(text)
 }
 
-priv fn http_raw_one_field(field: str, name: str) -> Option<str> {
+priv fn raw_one_field(field: str, name: str) -> Option<str> {
     if field.len() == 0u64 {
         return .None
     }
@@ -247,17 +247,17 @@ priv fn http_raw_one_field(field: str, name: str) -> Option<str> {
     }
     match eq {
         .Some(pos) => {
-            let key: str = match http_form_decode_component(field[0..pos].clone()) {
+            let key: str = match form_decode_component(field[0..pos].clone()) {
                 .Some(k) => k,
                 .None => return .None,
             }
             if key != name {
                 return .None
             }
-            http_form_decode_component(field[pos + 1u64..field.len()].clone())
+            form_decode_component(field[pos + 1u64..field.len()].clone())
         },
         .None => {
-            let key: str = match http_form_decode_component(field) {
+            let key: str = match form_decode_component(field) {
                 .Some(k) => k,
                 .None => return .None,
             }
@@ -267,29 +267,29 @@ priv fn http_raw_one_field(field: str, name: str) -> Option<str> {
 }
 
 /// Extract one decoded field from a raw form body without decoding other fields.
-priv fn http_raw_form_field(text: str, name: str) -> Option<str> {
+pub fn raw_form_field(text: str, name: str) -> Option<str> {
     let start: u64 = 0u64
     let i: u64 = 0u64
     let bs: [u8] = text
     while i < bs.len() {
         if bs[i] == '&' {
             let field: str = text[start..i].clone()
-            if http_raw_one_field(field, name) is .Some(value) {
+            if raw_one_field(field, name) is .Some(value) {
                 return .Some(value)
             }
             start = i + 1u64
         }
         i += 1u64
     }
-    http_raw_one_field(text[start..bs.len()].clone(), name)
+    raw_one_field(text[start..bs.len()].clone(), name)
 }
 
-priv fn http_form_field(pairs: Vec<(str, str)>, name: str) -> Option<str> {
+pub fn form_field(pairs: Vec<(str, str)>, name: str) -> Option<str> {
     http.Form.get_cloned(pairs.view_of(), name)
 }
 
 /// The request path as text for comparing with the app's login URL.
-priv fn http_path_text(req: http.Request) -> str {
+pub fn path_text(req: http.Request) -> str {
     let raw: [u8] = req.path()
     match (try std.bytes.to_str(raw)) {
         .Ok(s) => move s,
@@ -298,7 +298,7 @@ priv fn http_path_text(req: http.Request) -> str {
 }
 
 /// Parsed query pairs, or `None` for a malformed query.
-priv fn http_query_pairs(req: http.Request) -> Option<Vec<(str, str)>> {
+pub fn query_pairs(req: http.Request) -> Option<Vec<(str, str)>> {
     let raw: [u8] = req.query()
     let text: str = try {
         std.bytes.to_str(raw)?
@@ -315,7 +315,7 @@ priv fn http_query_pairs(req: http.Request) -> Option<Vec<(str, str)>> {
     }
 }
 
-priv fn http_method_name(req: http.Request) -> str {
+pub fn method_name(req: http.Request) -> str {
     match req.method() {
         http.Method.Get => "GET",
         http.Method.Head => "HEAD",
@@ -332,14 +332,14 @@ priv fn http_method_name(req: http.Request) -> str {
 
 /// Look up one header while detecting duplicates in the raw request head. `http.Request.header`
 /// returns only one value, so duplicate security headers are counted here.
-priv fn http_unique_header(req: http.Request, name: str) -> HeaderLookup {
+pub fn unique_header(req: http.Request, name: str) -> matron.internal.base.HeaderLookup {
     let head: http.RequestHead = http.Request.head(req.clone())
     let raw = http.Request.into_rx(req.clone())
     let bs: [u8] = raw.view_of()
     let start: u64 = head.headers.off.to_u64()
     let end: u64 = start + head.headers.len.to_u64()
     if bs.len() == 0u64 || start >= end || end > bs.len() {
-        return HeaderLookup.Absent
+        return .Absent
     }
     let i: u64 = start
     let found: bool = false
@@ -385,24 +385,24 @@ priv fn http_unique_header(req: http.Request, name: str) -> HeaderLookup {
             .Err(_) => "",
         }
         if found {
-            return HeaderLookup.Duplicate
+            return .Duplicate
         }
         found = true
         value = vstr
     }
     if found {
-        HeaderLookup.One(value)
+        .One(value)
     } else {
-        HeaderLookup.Absent
+        .Absent
     }
 }
 
 /// Apply Matron's security headers to a response produced by the HTTP layer itself.
-priv fn http_secure_existing(move res: http.Response) -> http.Response {
-    http_secure(move res)
+pub fn secure_existing(move res: http.Response) -> http.Response {
+    secure(move res)
 }
 
-priv fn http_cookie(req: http.Request, name: str) -> Option<str> {
+pub fn cookie(req: http.Request, name: str) -> Option<str> {
     let header: str = match req.header("cookie") {
         .Some(h) => h,
         .None => return .None,
@@ -410,7 +410,7 @@ priv fn http_cookie(req: http.Request, name: str) -> Option<str> {
     http.Cookie.get(header, name)
 }
 
-priv fn http_cookie_header(name: str, value: str, max_age: Option<u64>, secure: bool) -> Option<str> {
+pub fn cookie_header(name: str, value: str, max_age: Option<u64>, secure: bool) -> Option<str> {
     http.Cookie.format(name, value, http.CookieOptions {
         http_only: true,
         secure,
@@ -420,6 +420,6 @@ priv fn http_cookie_header(name: str, value: str, max_age: Option<u64>, secure: 
     })
 }
 
-priv fn http_with_cookie(move res: http.Response, cookie: str) -> http.Response {
+pub fn with_cookie(move res: http.Response, cookie: str) -> http.Response {
     res.with_added_header("Set-Cookie", cookie)
 }

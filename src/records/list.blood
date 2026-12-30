@@ -1,0 +1,52 @@
+/// Query parameters of the list screen.
+namespace matron.internal.records
+
+priv fn parse_positive_page(text: str) -> Option<u64> {
+    if text.len() == 0u64 || text.len() > 19u64 {
+        return .None
+    }
+    let bs: [u8] = text
+    for i in 0u64..bs.len() {
+        let b = bs[i]
+        if b < 48u8 || b > 57u8 {
+            return .None
+        }
+    }
+    let n: u64 = try {
+        std.num.parse_u64(text)?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if n == 0u64 { .None } else { .Some(n) }
+}
+
+priv struct ListQuery {
+    priv term: Option<str>,
+    priv page: u64,
+}
+
+pub fn parse_list_query(req: http.Request) -> Option<ListQuery> {
+    let pairs: Vec<(str, str)> = matron.internal.web.query_pairs(req) ?? return .None
+    let term: Option<str> = .None
+    let page_text: Option<str> = .None
+    for i in 0u64..pairs.len() {
+        if pairs[i].0 == "q" {
+            term = .Some(pairs[i].1.clone())
+        } else if pairs[i].0 == "page" {
+            page_text = .Some(pairs[i].1.clone())
+        }
+    }
+    let page: u64 = match page_text {
+        .None => 1u64,
+        .Some(text) => match parse_positive_page(text) {
+            .Some(n) => n,
+            .None => return .None,
+        },
+    }
+    let clean_term: Option<str> = match term {
+        .Some(q) => if q.len() == 0u64 { .None } else { .Some(move q) },
+        .None => .None,
+    }
+    .Some(ListQuery { term: clean_term, page })
+}

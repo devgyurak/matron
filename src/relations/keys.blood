@@ -1,0 +1,60 @@
+/// Encodes foreign-key values as form keys and labels.
+namespace matron.internal.relations
+
+priv const FK_KEY_PREFIX: str = "__matron_key__:"
+
+pub fn fk_key_encode(text: str) -> str {
+    if text.len() == 0u64 {
+        return "${FK_KEY_PREFIX}empty"
+    }
+    if text.starts_with(FK_KEY_PREFIX) {
+        return "${FK_KEY_PREFIX}v:${text}"
+    }
+    text.clone()
+}
+
+pub fn fk_key_decode(raw: str) -> str {
+    let empty_key: str = "${FK_KEY_PREFIX}empty"
+    if raw == empty_key {
+        return ""
+    }
+    let escaped_prefix: str = "${FK_KEY_PREFIX}v:"
+    if raw.starts_with(escaped_prefix) {
+        return raw[escaped_prefix.len()..].clone()
+    }
+    raw.clone()
+}
+
+pub fn fk_key_label(raw: str) -> str {
+    if raw == "${FK_KEY_PREFIX}empty" {
+        "(empty string)"
+    } else {
+        fk_key_decode(raw)
+    }
+}
+
+pub fn fk_query_name(name: str) -> str {
+    "${name}__matron_q"
+}
+
+pub fn fk_search_name(name: str) -> str {
+    "${name}__matron_search"
+}
+
+pub fn fk_key_text(kind: matron.internal.base.InputType, move v: matron.internal.base.DbValue) -> str {
+    if kind is .F32 {
+        match matron.internal.base.FromDb.from_db<f32>(v.clone()) {
+            .Some(x) => matron.internal.base.f32_text(x),
+            .None => matron.internal.base.db_value_text(v) ?? "",
+        }
+    } else {
+        matron.internal.base.db_value_text(v) ?? ""
+    }
+}
+
+pub fn fk_label_text(move v: matron.internal.base.DbValue) -> str {
+    match matron.internal.base.db_value_text(v) {
+        .Some(text) => text,
+        .None => "NULL",
+    }
+}

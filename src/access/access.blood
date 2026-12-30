@@ -1,0 +1,118 @@
+/// Decisions of `Policy`: whether an action is allowed and which rows it covers.
+namespace matron.internal.access
+
+/// Result of asking the `Policy` strategy.
+@derive(Copy, Eq)
+pub enum GateDecision {
+    Allowed,
+    Denied,
+    Failed,
+}
+
+pub fn gate_policy(who: matron.Principal, action: matron.Action, table: str) -> GateDecision needs { matron.Policy } {
+    try {
+        if matron.Policy.allows(who, action, table)? {
+            GateDecision.Allowed
+        } else {
+            GateDecision.Denied
+        }
+    } catch {
+        matron.AuthError { .. } => GateDecision.Failed,
+    }
+}
+
+pub fn gate_policy_action(who: matron.Principal, action: str, table: str) -> GateDecision needs { matron.Policy } {
+    try {
+        if matron.Policy.allows_action(who, action, table)? {
+            GateDecision.Allowed
+        } else {
+            GateDecision.Denied
+        }
+    } catch {
+        matron.AuthError { .. } => GateDecision.Failed,
+    }
+}
+
+/// Row condition for one application table. `condition = None` means no restriction; every
+/// application table query takes one of these so a path cannot omit scope by accident.
+pub struct TableScope {
+    pub condition: Option<sql.Query>,
+}
+
+pub fn scope_all() -> TableScope {
+    TableScope { condition: Option<sql.Query>.None }
+}
+
+priv fn scope_from_query(move q: sql.Query) -> Option<TableScope> {
+    if q.is_empty() || !q.is_ok() {
+        return .None
+    }
+    .Some(TableScope { condition: .Some(q) })
+}
+
+/// Whether Policy allows at least one registered page for this principal.
+pub fn pages_any_allowed(who: matron.Principal) -> bool needs { matron.Site, matron.Policy } fails { matron.AuthError } {
+    let pages: Vec<matron.Page> = matron.Site.pages()
+    for i in 0u64..pages.len() {
+        if matron.Policy.allows_page(who, pages[i].name.clone())? {
+            return true
+        }
+    }
+    false
+}
+
+priv enum ScopeOutcome {
+    Scoped(TableScope),
+    Failed,
+}
+
+priv fn combine_scope_queries(
+    base: Option<sql.Query>,
+    extra: Option<sql.Query>,
+) -> Option<sql.Query> {
+    match (base, extra) {
+        (.None, .None) => .None,
+        (.Some(q), .None) => .Some(q.clone()),
+        (.None, .Some(q)) => .Some(q.clone()),
+        (.Some(a), .Some(b)) => .Some(matron.internal.db.and_conditions([a.clone(), b.clone()])),
+    }
+}
+
+pub fn policy_scope_action(who: matron.Principal, action: matron.Action, table: str) -> ScopeOutcome needs { matron.Policy } {
+    try {
+        // Every action needs the Read row scope so a write response never reveals a row hidden
+        // from reading; the table-wide scope applies on top of action-specific conditions. Each
+        // predicate is validated before combining because `and_all` drops empty fragments.
+        let base: Option<sql.Query> = matron.Policy.scope(who.clone(), table.clone())?;
+        if !matron.internal.db.query_option_valid(base.clone()) {
+            return ScopeOutcome.Failed
+        }
+        let read: Option<sql.Query> = matron.Policy.scope_for(who.clone(), matron.Action.Read, table.clone())?;
+        if !matron.internal.db.query_option_valid(read.clone()) {
+            return ScopeOutcome.Failed
+        }
+        let combined = combine_scope_queries(base, read);
+        let final_q: Option<sql.Query> = if action is .Read {
+            combined
+        } else {
+            let act: Option<sql.Query> = matron.Policy.scope_for(who, action, table)?;
+            if !matron.internal.db.query_option_valid(act.clone()) {
+                return ScopeOutcome.Failed
+            }
+            combine_scope_queries(combined, act)
+        };
+        match final_q {
+            .None => ScopeOutcome.Scoped(scope_all()),
+            .Some(q) => match scope_from_query(q) {
+                .Some(scope) => ScopeOutcome.Scoped(scope),
+                .None => ScopeOutcome.Failed,
+            },
+        }
+    } catch {
+        matron.AuthError { .. } => ScopeOutcome.Failed,
+    }
+}
+
+pub fn policy_scope(who: matron.Principal, table: str) -> ScopeOutcome needs { matron.Policy } {
+    policy_scope_action(who, matron.Action.Read, table)
+}

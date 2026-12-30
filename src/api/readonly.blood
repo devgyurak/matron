@@ -1,0 +1,34 @@
+/// The read-only transaction handle for custom pages.
+namespace matron
+
+/// Read-only transaction handle passed to custom page renderers. Only SELECT query methods are
+/// exposed, and query methods reject statements whose first keyword is not SELECT.
+@derive(Copy, Eq, Show)
+pub struct ReadOnlyTx {
+    priv id: u64,
+}
+
+/// Run a SELECT query inside the page's read-only transaction and decode all rows.
+pub fn ReadOnlyTx.query_as<T: sql.Row>(tx: ReadOnlyTx, q: sql.Query) -> Vec<T> needs { sql.Db } fails { sql.Error } {
+    matron.internal.db.readonly_query_as<T>(tx.id, q)?
+}
+
+/// Run a SELECT query inside the page's read-only transaction and decode one row.
+pub fn ReadOnlyTx.query_one<T: sql.Row>(tx: ReadOnlyTx, q: sql.Query) -> T needs { sql.Db } fails { sql.Error } {
+    matron.internal.db.readonly_query_one<T>(tx.id, q)?
+}
+
+/// Run a SELECT query inside the page's read-only transaction and decode zero or one row.
+pub fn ReadOnlyTx.query_opt<T: sql.Row>(tx: ReadOnlyTx, q: sql.Query) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    matron.internal.db.readonly_query_opt<T>(tx.id, q)?
+}
+
+/// Run a SELECT query inside the page's read-only transaction and decode one scalar.
+pub fn ReadOnlyTx.scalar<T: sql.FromVal>(tx: ReadOnlyTx, q: sql.Query) -> T needs { sql.Db } fails { sql.Error } {
+    matron.internal.db.readonly_scalar<T>(tx.id, q)?
+}
+
+/// Run a SELECT query inside the page's read-only transaction and decode zero or one scalar.
+pub fn ReadOnlyTx.scalar_opt<T: sql.FromVal>(tx: ReadOnlyTx, q: sql.Query) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    matron.internal.db.readonly_scalar_opt<T>(tx.id, q)?
+}

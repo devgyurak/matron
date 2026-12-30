@@ -1,0 +1,41 @@
+/// Form fields and widgets of a model.
+namespace matron
+
+/// A writable column registered in a model's `form` list.
+pub struct FormField {
+    priv table: str,
+    priv name: str,
+    priv label: Option<str>,
+    priv input: matron.internal.base.InputType,
+    priv renderer: Option<matron.internal.model.WidgetRenderer>,
+    priv choice: matron.internal.base.FieldChoice = .None,
+    priv invalid: Option<str> = .None,
+}
+
+/// Set a readable label for a form field.
+pub fn FormField.label(move f: FormField, text: str) -> FormField {
+    FormField { label: .Some(text.clone()), ..f }
+}
+
+/// Register a form column with the default widget for its type.
+pub fn input<T: matron.internal.model.FormInput>(c: sql.Col<T>) -> FormField {
+    FormField {
+        table: matron.internal.db.col_table(c),
+        name: matron.internal.db.col_name(c),
+        label: .None,
+        input: T.input_type(),
+        renderer: .None,
+    }
+}
+
+/// Register a form column with a custom widget. The function receives the field name and the
+/// typed value, and returns the input markup; a wrong value type is a compile error.
+pub fn widget<T: matron.internal.model.WidgetValue>(c: sql.Col<T>, f: fn(str, T) -> html.Html) -> FormField {
+    FormField {
+        table: matron.internal.db.col_table(c),
+        name: matron.internal.db.col_name(c),
+        label: .None,
+        input: T.input_type(),
+        renderer: .Some(T.make_widget(f)),
+    }
+}

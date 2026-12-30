@@ -1,0 +1,333 @@
+/// Reads and validates registered models, actions and pages.
+namespace matron.internal.model
+
+priv fn action_name_valid(name: str) -> bool {
+    if name.len() == 0u64 || name.len() > 64u64 {
+        return false
+    }
+    let bs: [u8] = name
+    for i in 0u64..bs.len() {
+        let b: u8 = bs[i]
+        let alpha = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        let digit = b >= '0' && b <= '9'
+        if !(alpha || digit || b == '_' || b == '-') {
+            return false
+        }
+    }
+    true
+}
+
+pub fn page_find(pages: Vec<matron.Page>, name: str) -> Option<matron.Page> {
+    for i in 0u64..pages.len() {
+        if pages[i].name == name {
+            return .Some(pages[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn validate_pages(pages: Vec<matron.Page>) -> Option<str> {
+    for i in 0u64..pages.len() {
+        if !action_name_valid(pages[i].name.clone()) {
+            return .Some("page name `${pages[i].name}` must use only ASCII letters, digits, `_` or `-`")
+        }
+        for j in 0u64..i {
+            if pages[j].name == pages[i].name {
+                return .Some("page `${pages[i].name}` is registered twice")
+            }
+        }
+    }
+    .None
+}
+
+priv fn column_error(meta: matron.internal.base.TableMeta, c: matron.Column) -> Option<str> {
+    if c.table != meta.table {
+        return .Some("column `${c.name}` belongs to table `${c.table}`, not `${meta.table}`")
+    }
+    for i in 0u64..meta.columns.len() {
+        if meta.columns[i].name == c.name {
+            return .None
+        }
+    }
+    .Some("column `${c.name}` is not a column of table `${meta.table}`")
+}
+
+pub fn first_column_error(meta: matron.internal.base.TableMeta, cols: Vec<matron.Column>, start: Option<str>) -> Option<str> {
+    let found: Option<str> = start.clone()
+    if found is .Some { .. } {
+        return found
+    }
+    for i in 0u64..cols.len() {
+        if found is .None {
+            let err = column_error(meta, cols[i])
+            if err is .Some { .. } {
+                found = err
+            }
+        }
+    }
+    found
+}
+
+priv fn choice_field_error(f: matron.FormField) -> Option<str> {
+    if f.invalid is .Some(msg) {
+        return .Some(msg.clone())
+    }
+    match f.choice.clone() {
+        .None => .None,
+        .Enum(spec) => {
+            if spec.items.len() == 0u64 {
+                return .Some("choices for column `${f.name}` must not be empty")
+            }
+            for i in 0u64..spec.items.len() {
+                if spec.items[i].key.len() == 0u64 || spec.items[i].key == matron.internal.base.ENUM_EMPTY_VALUE_KEY {
+                    return .Some("choices for column `${f.name}` must not use an empty or reserved value")
+                }
+                for j in 0u64..i {
+                    if spec.items[j].key == spec.items[i].key {
+                        return .Some("choices for column `${f.name}` contain the same value twice")
+                    }
+                }
+            }
+            .None
+        },
+        .ForeignKey(spec) => {
+            if spec.target_table.len() == 0u64 || spec.key_col.len() == 0u64 || spec.label_col.len() == 0u64 {
+                return .Some("foreign key column `${f.name}` needs a target table, key column and display column")
+            }
+            .None
+        },
+    }
+}
+
+priv fn form_field_error(meta: matron.internal.base.TableMeta, f: matron.FormField) -> Option<str> {
+    if f.name == matron.internal.base.CSRF_FIELD || f.name == "version"
+        || std.text.ends_with(f.name, matron.internal.base.EMPTY_TEXT_MARKER_SUFFIX)
+        || std.text.ends_with(f.name, matron.internal.base.FK_QUERY_SUFFIX)
+        || std.text.ends_with(f.name, matron.internal.base.FK_SEARCH_SUFFIX) {
+        return .Some("form column name `${f.name}` is reserved")
+    }
+    if f.table != meta.table {
+        return .Some("form column `${f.name}` belongs to table `${f.table}`, not `${meta.table}`")
+    }
+    let seen: bool = false
+    for i in 0u64..meta.columns.len() {
+        if meta.columns[i].name == f.name {
+            seen = true
+        }
+    }
+    if !seen {
+        return .Some("form column `${f.name}` is not a column of table `${meta.table}`")
+    }
+    choice_field_error(f)
+}
+
+pub fn first_form_error(meta: matron.internal.base.TableMeta, fields: Vec<matron.FormField>, start: Option<str>) -> Option<str> {
+    let found: Option<str> = start.clone()
+    if found is .Some { .. } {
+        return found
+    }
+    for i in 0u64..fields.len() {
+        if found is .None {
+            let err = form_field_error(meta, fields[i])
+            if err is .Some { .. } {
+                found = err
+            }
+            for j in 0u64..i {
+                if fields[j].name == fields[i].name && found is .None {
+                    found = .Some("form column `${fields[i].name}` is registered twice")
+                }
+            }
+        }
+    }
+    found
+}
+
+pub fn form_pk_error(meta: matron.internal.base.TableMeta, start: Option<str>) -> Option<str> {
+    if start is .Some { .. } {
+        return start.clone()
+    }
+    let .Some(pk_name) = meta.pk else { return .None }
+    for i in 0u64..meta.columns.len() {
+        let col = meta.columns[i]
+        if col.name == pk_name {
+            if col.sql_type.contains("BLOB") || col.sql_type.contains("BYTEA") {
+                return .Some("model `${meta.table}` needs a text or numeric primary key for form writes")
+            }
+        }
+    }
+    .None
+}
+
+priv fn action_error(meta: matron.internal.base.TableMeta, a: matron.ModelAction) -> Option<str> {
+    if a.table != meta.table {
+        return .Some("action `${a.name}` belongs to table `${a.table}`, not `${meta.table}`")
+    }
+    if !action_name_valid(a.name.clone()) {
+        return .Some("action name `${a.name}` must use only ASCII letters, digits, `_` or `-`")
+    }
+    let .Some(pk_name) = meta.pk else {
+        return .Some("model `${meta.table}` needs a primary key for actions")
+    }
+    if a.column != pk_name {
+        return .Some("action `${a.name}` must use primary key column `${pk_name}`")
+    }
+    for i in 0u64..meta.columns.len() {
+        if meta.columns[i].name == a.column {
+            if meta.columns[i].sql_type.contains("BLOB") || meta.columns[i].sql_type.contains("BYTEA") {
+                return .Some("model `${meta.table}` needs a text or numeric primary key for actions")
+            }
+            return .None
+        }
+    }
+    .Some("action `${a.name}` refers to unknown column `${a.column}`")
+}
+
+pub fn first_action_error(
+    meta: matron.internal.base.TableMeta,
+    actions: Vec<matron.ModelAction>,
+    start: Option<str>,
+) -> Option<str> {
+    let found: Option<str> = start.clone()
+    if found is .Some { .. } {
+        return found
+    }
+    for i in 0u64..actions.len() {
+        if found is .None {
+            let err = action_error(meta, actions[i].clone())
+            if err is .Some { .. } {
+                found = err
+            }
+            for j in 0u64..i {
+                if actions[j].name == actions[i].name && found is .None {
+                    found = .Some("action `${actions[i].name}` is registered twice")
+                }
+            }
+        }
+    }
+    found
+}
+
+pub fn has_actions(m: matron.Model) -> bool {
+    m.actions.len() > 0u64
+}
+
+pub fn actions(m: matron.Model) -> Vec<matron.ModelAction> {
+    m.actions.clone()
+}
+
+pub fn action_find(m: matron.Model, name: str) -> Option<matron.ModelAction> {
+    for i in 0u64..m.actions.len() {
+        if m.actions[i].name == name {
+            return .Some(m.actions[i].clone())
+        }
+    }
+    .None
+}
+
+/// First startup validation error among the registered models, naming the offending column.
+pub fn validate_models(models: Vec<matron.Model>) -> Option<str> {
+    for i in 0u64..models.len() {
+        if models[i].invalid is .Some(msg) {
+            return .Some(msg.clone())
+        }
+    }
+    .None
+}
+
+/// Effective page size for a model, clamped to `1..=MAX_PAGE_SIZE`.
+pub fn page_size(m: matron.Model) -> u64 {
+    if m.page_size < 1u64 {
+        1u64
+    } else if m.page_size > matron.MAX_PAGE_SIZE {
+        matron.MAX_PAGE_SIZE
+    } else {
+        m.page_size
+    }
+}
+
+pub fn table_names(models: Vec<matron.Model>) -> Vec<str> {
+    let names: Vec<str> = Vec.with_capacity<str>(models.len())
+    for i in 0u64..models.len() {
+        names.push(models[i].meta.table.clone())
+    }
+    names
+}
+
+pub fn columns_csv(m: matron.Model) -> Vec<str> {
+    let names: Vec<str> = Vec.with_capacity<str>(m.meta.columns.len())
+    for i in 0u64..m.meta.columns.len() {
+        names.push(m.meta.columns[i].name.clone())
+    }
+    names
+}
+
+pub fn search_names(m: matron.Model) -> Vec<str> {
+    let names: Vec<str> = Vec.with_capacity<str>(m.search.len())
+    for i in 0u64..m.search.len() {
+        names.push(m.search[i].name.clone())
+    }
+    names
+}
+
+pub fn column_index(m: matron.Model, name: str) -> Option<u64> {
+    for i in 0u64..m.meta.columns.len() {
+        if m.meta.columns[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn list_index(m: matron.Model, name: str) -> Option<u64> {
+    for i in 0u64..m.list.len() {
+        if m.list[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn has_form(m: matron.Model) -> bool {
+    m.form.len() > 0u64
+}
+
+pub fn has_editable_form(m: matron.Model) -> bool {
+    match m.meta.pk {
+        .Some(pk) => {
+            for i in 0u64..m.form.len() {
+                if m.form[i].name != pk {
+                    return true
+                }
+            }
+            false
+        },
+        .None => m.form.len() > 0u64,
+    }
+}
+
+priv fn form_field_index(m: matron.Model, name: str) -> Option<u64> {
+    for i in 0u64..m.form.len() {
+        if m.form[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn form_label(m: matron.Model, field: matron.FormField) -> str {
+    match field.label {
+        .Some(label) => label.clone(),
+        .None => match list_index(m, field.name) {
+            .Some(li) => list_label(m, li),
+            .None => field.name.clone(),
+        },
+    }
+}
+
+pub fn list_label(m: matron.Model, ci: u64) -> str {
+    let c = m.list[ci]
+    match c.label {
+        .Some(label) => label.clone(),
+        .None => c.name.clone(),
+    }
+}
