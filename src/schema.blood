@@ -2,19 +2,19 @@
 namespace matron
 
 /// Change log table.
-pub const CHANGE_LOG_TABLE: str = "matron_change_log"
+pub const CHANGE_LOG_TABLE: str = CHANGE_LOG_TABLE_NAME
 
 /// Admin account table used by Identity.Session.
-pub const ADMIN_ACCOUNTS_TABLE: str = "matron_admin_accounts"
+pub const ADMIN_ACCOUNTS_TABLE: str = ADMIN_ACCOUNTS_TABLE_NAME
 
 /// Admin session table used by Identity.Session.
-pub const ADMIN_SESSIONS_TABLE: str = "matron_admin_sessions"
+pub const ADMIN_SESSIONS_TABLE: str = ADMIN_SESSIONS_TABLE_NAME
 
 /// Internal per-row revision table used by edit and delete version tokens.
-pub const ROW_VERSIONS_TABLE: str = "matron_row_versions"
+pub const ROW_VERSIONS_TABLE: str = ROW_VERSIONS_TABLE_NAME
 
 /// Role storage table used when Identity.Session and Policy.ByRole are combined.
-pub const ADMIN_ROLES_TABLE: str = "matron_admin_roles"
+pub const ADMIN_ROLES_TABLE: str = ADMIN_ROLES_TABLE_NAME
 
 /// Matron-owned migrations starting at `start_version`. Pass the next free version in the app's own
 /// migration sequence so `sql.migrate` never sees a new Matron version older than an applied app

@@ -1,12 +1,6 @@
 /// Server-rendered HTML screens: index, list with search and pagination, and detail.
 namespace matron
 
-priv fn css_encode(s: str) -> str {
-    let out: str = ""
-    std.url.encode_component(mut out, s)
-    out
-}
-
 priv fn list_url(table: str, term: Option<str>, page: u64) -> str {
     let out = "/"
     std.url.encode_component(mut out, table)

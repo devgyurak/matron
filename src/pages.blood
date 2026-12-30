@@ -100,7 +100,7 @@ priv fn screen_page(who: Principal, req: http.Request) -> http.Response needs { 
         .Ok(_) => {},
         .Err(res) => return res,
     }
-    let content: html.Html = match sql_page_render(page_name, who.clone()) {
+    let content: html.Html = match page_render(page_name, who.clone()) {
         .Ok(h) => h,
         .Err(_) => return gate_error_page(500u16, "Database error", "The page could not be read."),
     }
@@ -111,4 +111,14 @@ priv fn screen_page(who: Principal, req: http.Request) -> http.Response needs { 
     let theme: Theme = Site.theme()
     let title: str = found.label.clone()
     http_html_response(200u16, page_shell(theme, title, content, nav))
+}
+
+/// Render one custom page inside a read-only transaction. The page receives `ReadOnlyTx`, whose
+/// SELECT-only query methods reject writes even on SQLite (where `TxMode.ReadOnly` is deferred).
+priv fn page_render(page: str, who: Principal) -> Result<html.Html, DbFailure> needs { Pages, sql.Db } {
+    let who_c: Principal = who.clone()
+    sql_tx_read(|mut tx: sql.Tx| -> html.Html {
+        let ro: ReadOnlyTx = ReadOnlyTx { id: tx.id() }
+        Pages.render(page.clone(), who_c.clone(), mut ro)
+    })
 }

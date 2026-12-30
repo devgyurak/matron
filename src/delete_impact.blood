@@ -723,5 +723,33 @@ priv fn execute_delete_impact(
         .Scoped(s) => s,
         .Failed => return .PolicyFailed,
     }
-    sql_delete_transaction(who, m, registered_names, pk_val, submitted_version, csrf_key, now_ns, root_scope)
+    let who_c: Principal = who.clone()
+    let m_c: Model = m.clone()
+    let pk_c: DbValue = pk_val
+    let ver_c: str = submitted_version.clone()
+    let key_c: str = csrf_key.clone()
+    let names_c: Vec<str> = registered_names.clone()
+    try {
+        sql_tx_write(|mut tx: sql.Tx| -> DeleteExecOutcome {
+            match delete_impact_run(tx, who_c.clone(), m_c.clone(), names_c.clone(), pk_c.clone(), ver_c.clone(), key_c.clone(), now_ns, root_scope.clone()) {
+                .Ok(v) => v,
+                .Err(e) => fail e,
+            }
+        })?
+    } catch {
+        sql.Error.Connection
+        | sql.Error.Busy
+        | sql.Error.Timeout
+        | sql.Error.UniqueViolation
+        | sql.Error.ForeignKeyViolation
+        | sql.Error.Constraint
+        | sql.Error.Syntax { .. }
+        | sql.Error.NotFound
+        | sql.Error.Decode
+        | sql.Error.Transaction
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.Usage
+        | sql.Error.Internal
+        | DbFailure { .. } => DeleteExecOutcome.DbFailed,
+    }
 }

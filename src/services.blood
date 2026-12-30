@@ -150,13 +150,6 @@ pub service Actions {
 /// Default action handler refuses unregistered actions.
 pub layer Actions.Default: Actions {}
 
-/// Read-only transaction handle passed to custom page renderers. Only SELECT query methods are
-/// exposed, and query methods reject statements whose first keyword is not SELECT.
-@derive(Copy, Eq, Show)
-pub struct ReadOnlyTx {
-    priv id: u64,
-}
-
 /// Custom page renderers run inside Matron's read-only transaction and page permission is checked
 /// before the renderer. Page SQL is app code; renderers must apply `Policy.scope` themselves to
 /// rows they read beyond the page permission.

@@ -1108,15 +1108,6 @@ priv fn impact_updated_index(list: Vec<ImpactUpdateRow>, table: str, key_fp: str
     .None
 }
 
-priv fn impact_blocking_index(list: Vec<ImpactBlockRow>, table: str, key_fp: str) -> Option<u64> {
-    for i in 0u64..list.len() {
-        if list[i].row.table == table && list[i].row.key_fp == key_fp {
-            return .Some(i)
-        }
-    }
-    .None
-}
-
 priv fn impact_updated_remove(move list: Vec<ImpactUpdateRow>, table: str, key_fp: str) -> Vec<ImpactUpdateRow> {
     let out: Vec<ImpactUpdateRow> = []
     for i in 0u64..list.len() {

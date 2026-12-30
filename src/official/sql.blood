@@ -476,7 +476,7 @@ priv fn sql_detail_row_revision(
             }
             let rv = sql.begin(4u64, 120u64)
             rv.lit("SELECT revision FROM ")
-            rv.push_ident(ROW_VERSIONS_TABLE)
+            rv.push_ident(ROW_VERSIONS_TABLE_NAME)
             rv.lit(" WHERE table_name = ")
             rv.push_val(sql.Val.Text(table.clone()))
             rv.lit(" AND row_key = ")
@@ -629,9 +629,9 @@ priv fn sql_roles_account_fk_present() -> bool needs { sql.Db } {
     if sql_is_postgres() {
         let b = sql.begin(5u64, 620u64)
         b.lit("SELECT 1 FROM pg_constraint con WHERE con.contype = 'f' AND con.conrelid = to_regclass(quote_ident(")
-        b.push_val(sql.Val.Text(ADMIN_ROLES_TABLE.clone()))
+        b.push_val(sql.Val.Text(ADMIN_ROLES_TABLE_NAME.clone()))
         b.lit(")) AND con.confrelid = to_regclass(quote_ident(")
-        b.push_val(sql.Val.Text(ADMIN_ACCOUNTS_TABLE.clone()))
+        b.push_val(sql.Val.Text(ADMIN_ACCOUNTS_TABLE_NAME.clone()))
         b.lit(")) AND con.confdeltype = 'c' AND con.confupdtype = 'c' AND array_length(con.conkey, 1) = 1 AND array_length(con.confkey, 1) = 1 AND (SELECT attname FROM pg_attribute WHERE attrelid = con.conrelid AND attnum = con.conkey[1]) = 'username' AND (SELECT attname FROM pg_attribute WHERE attrelid = con.confrelid AND attnum = con.confkey[1]) = 'username' LIMIT 1")
         match run_rows(b.finish()) {
             .Ok(rows) => return rows.len() > 0u64,
@@ -640,7 +640,7 @@ priv fn sql_roles_account_fk_present() -> bool needs { sql.Db } {
     }
     let b = sql.begin(2u64, 180u64)
     b.lit("PRAGMA foreign_key_list(")
-    b.push_ident(ADMIN_ROLES_TABLE)
+    b.push_ident(ADMIN_ROLES_TABLE_NAME)
     b.lit(")")
     match run_rows(b.finish()) {
         .Ok(rows) => {
@@ -692,7 +692,7 @@ priv fn sql_roles_account_fk_present() -> bool needs { sql.Db } {
                         DbValue.Text(s) => s,
                         _ => "",
                     }
-                    if std.text.eq_ignore_ascii_case(ref_table, ADMIN_ACCOUNTS_TABLE.clone())
+                    if std.text.eq_ignore_ascii_case(ref_table, ADMIN_ACCOUNTS_TABLE_NAME.clone())
                         && std.text.eq_ignore_ascii_case(from_col, "username")
                         && std.text.eq_ignore_ascii_case(to_col, "username")
                         && std.text.eq_ignore_ascii_case(on_delete, "CASCADE")
@@ -728,7 +728,7 @@ priv fn sql_table_exists(table: str) -> bool needs { sql.Db } {
 priv fn tx_row_revision(tx: sql.Tx, table: str, row_key: str) -> Result<i64, sql.Error> needs { sql.Db } {
     let b = sql.begin(4u64, 120u64)
     b.lit("SELECT revision FROM ")
-    b.push_ident(ROW_VERSIONS_TABLE)
+    b.push_ident(ROW_VERSIONS_TABLE_NAME)
     b.lit(" WHERE table_name = ")
     b.push_val(sql.Val.Text(table.clone()))
     b.lit(" AND row_key = ")
@@ -751,7 +751,7 @@ priv fn tx_bump_row_revision(tx: sql.Tx, table: str, row_key: str, current: i64)
     let b = sql.begin(6u64, 180u64)
     if current == 0i64 {
         b.lit("INSERT INTO ")
-        b.push_ident(ROW_VERSIONS_TABLE)
+        b.push_ident(ROW_VERSIONS_TABLE_NAME)
         b.lit(" (table_name, row_key, revision) VALUES (")
         b.push_val(sql.Val.Text(table.clone()))
         b.lit(", ")
@@ -761,7 +761,7 @@ priv fn tx_bump_row_revision(tx: sql.Tx, table: str, row_key: str, current: i64)
         b.lit(")")
     } else {
         b.lit("UPDATE ")
-        b.push_ident(ROW_VERSIONS_TABLE)
+        b.push_ident(ROW_VERSIONS_TABLE_NAME)
         b.lit(" SET revision = ")
         b.push_val(sql.Val.Int(next))
         b.lit(" WHERE table_name = ")
@@ -784,7 +784,7 @@ priv fn tx_bump_row_revision(tx: sql.Tx, table: str, row_key: str, current: i64)
 priv fn build_log_insert(draft: ChangeLogDraft, row_key: str, columns: str) -> sql.Query {
     let b = sql.begin(2u64, 160u64)
     b.lit("INSERT INTO ")
-    b.push_ident(CHANGE_LOG_TABLE)
+    b.push_ident(CHANGE_LOG_TABLE_NAME)
     b.lit(" (at, actor_id, actor_label, action, table_name, row_key, columns) VALUES (")
     b.push_val(sql.Val.Int(draft.at))
     b.lit(", ")
@@ -1259,7 +1259,7 @@ priv fn sql_try_exec(q: sql.Query) -> Result<i64, sql.Error> needs { sql.Db } {
 priv fn sql_account_set_password(acct: NewAccount) -> Result<i64, WriteFailure> needs { sql.Db } {
     let up = sql.begin(5u64, 140u64)
     up.lit("UPDATE ")
-    up.push_ident(ADMIN_ACCOUNTS_TABLE)
+    up.push_ident(ADMIN_ACCOUNTS_TABLE_NAME)
     up.lit(" SET password_salt = ")
     up.push_val(sql.Val.Text(acct.salt.clone()))
     up.lit(", password_hash = ")
@@ -1269,7 +1269,7 @@ priv fn sql_account_set_password(acct: NewAccount) -> Result<i64, WriteFailure> 
     let up_q = up.finish()
     let del = sql.begin(2u64, 96u64)
     del.lit("DELETE FROM ")
-    del.push_ident(ADMIN_SESSIONS_TABLE)
+    del.push_ident(ADMIN_SESSIONS_TABLE_NAME)
     del.lit(" WHERE username = ")
     del.push_val(sql.Val.Text(acct.username.clone()))
     let del_q = del.finish()
@@ -1315,7 +1315,7 @@ priv fn sql_account_set_password(acct: NewAccount) -> Result<i64, WriteFailure> 
 priv fn sql_account_lookup(username: str) -> Result<Option<AccountRow>, DbFailure> needs { sql.Db } {
     let b = sql.begin(2u64, 96u64)
     b.lit("SELECT label, password_salt, password_hash FROM ")
-    b.push_ident(ADMIN_ACCOUNTS_TABLE)
+    b.push_ident(ADMIN_ACCOUNTS_TABLE_NAME)
     b.lit(" WHERE username = ")
     b.push_val(sql.Val.Text(username.clone()))
     let rows = run_rows(b.finish())?
@@ -1342,14 +1342,14 @@ priv fn sql_account_lookup(username: str) -> Result<Option<AccountRow>, DbFailur
 
 priv fn sql_session_roles(username: str) -> Result<Vec<str>, DbFailure> needs { sql.Db } {
     let roles: Vec<str> = []
-    match sql_table_exists_checked(ADMIN_ROLES_TABLE) {
+    match sql_table_exists_checked(ADMIN_ROLES_TABLE_NAME) {
         .Ok(false) => return .Ok(roles),
         .Ok(true) => {},
         .Err(_) => return .Err(DbFailure {}),
     }
     let b = sql.begin(2u64, 120u64)
     b.lit("SELECT role FROM ")
-    b.push_ident(ADMIN_ROLES_TABLE)
+    b.push_ident(ADMIN_ROLES_TABLE_NAME)
     b.lit(" WHERE username = ")
     b.push_val(sql.Val.Text(username.clone()))
     b.lit(" ORDER BY role ASC")
@@ -1369,7 +1369,7 @@ priv fn sql_session_roles(username: str) -> Result<Vec<str>, DbFailure> needs { 
 priv fn sql_admin_role_assign(username: str, role: str) -> Result<(), WriteFailure> needs { sql.Db } {
     let chk = sql.begin(4u64, 140u64)
     chk.lit("SELECT 1 FROM ")
-    chk.push_ident(ADMIN_ACCOUNTS_TABLE)
+    chk.push_ident(ADMIN_ACCOUNTS_TABLE_NAME)
     chk.lit(" WHERE username = ")
     chk.push_val(sql.Val.Text(username.clone()))
     if sql_is_postgres() {
@@ -1379,7 +1379,7 @@ priv fn sql_admin_role_assign(username: str, role: str) -> Result<(), WriteFailu
     }
     let ins = sql.begin(6u64, 220u64)
     ins.lit("INSERT INTO ")
-    ins.push_ident(ADMIN_ROLES_TABLE)
+    ins.push_ident(ADMIN_ROLES_TABLE_NAME)
     ins.lit(" (username, role) VALUES (")
     ins.push_val(sql.Val.Text(username.clone()))
     ins.lit(", ")
@@ -1429,7 +1429,7 @@ priv fn sql_admin_role_assign(username: str, role: str) -> Result<(), WriteFailu
 priv fn sql_admin_role_revoke(username: str, role: str) -> Result<(), WriteFailure> needs { sql.Db } {
     let b = sql.begin(4u64, 180u64)
     b.lit("DELETE FROM ")
-    b.push_ident(ADMIN_ROLES_TABLE)
+    b.push_ident(ADMIN_ROLES_TABLE_NAME)
     b.lit(" WHERE username = ")
     b.push_val(sql.Val.Text(username.clone()))
     b.lit(" AND role = ")
@@ -1443,9 +1443,9 @@ priv fn sql_admin_role_revoke(username: str, role: str) -> Result<(), WriteFailu
 priv fn sql_session_lookup(token_hash: str, now_ns: i64) -> Result<Option<SessionRow>, DbFailure> needs { sql.Db } {
     let b = sql.begin(3u64, 180u64)
     b.lit("SELECT s.username, a.label FROM ")
-    b.push_ident(ADMIN_SESSIONS_TABLE)
+    b.push_ident(ADMIN_SESSIONS_TABLE_NAME)
     b.lit(" s JOIN ")
-    b.push_ident(ADMIN_ACCOUNTS_TABLE)
+    b.push_ident(ADMIN_ACCOUNTS_TABLE_NAME)
     b.lit(" a ON a.username = s.username AND a.password_hash = s.credential_hash WHERE s.token_hash = ")
     b.push_val(sql.Val.Text(token_hash.clone()))
     b.lit(" AND s.expires_at > ")
@@ -1475,7 +1475,7 @@ priv fn sql_session_lookup(token_hash: str, now_ns: i64) -> Result<Option<Sessio
 priv fn sql_session_delete(token_hash: str) -> Result<(), DbFailure> needs { sql.Db } {
     let b = sql.begin(2u64, 96u64)
     b.lit("DELETE FROM ")
-    b.push_ident(ADMIN_SESSIONS_TABLE)
+    b.push_ident(ADMIN_SESSIONS_TABLE_NAME)
     b.lit(" WHERE token_hash = ")
     b.push_val(sql.Val.Text(token_hash.clone()))
     match sql_try_exec(b.finish()) {
@@ -1487,7 +1487,7 @@ priv fn sql_session_delete(token_hash: str) -> Result<(), DbFailure> needs { sql
 priv fn sql_session_delete_user(username: str) -> Result<(), DbFailure> needs { sql.Db } {
     let b = sql.begin(2u64, 96u64)
     b.lit("DELETE FROM ")
-    b.push_ident(ADMIN_SESSIONS_TABLE)
+    b.push_ident(ADMIN_SESSIONS_TABLE_NAME)
     b.lit(" WHERE username = ")
     b.push_val(sql.Val.Text(username.clone()))
     match sql_try_exec(b.finish()) {
@@ -1499,7 +1499,7 @@ priv fn sql_session_delete_user(username: str) -> Result<(), DbFailure> needs { 
 priv fn sql_session_create(username: str, label: str, token_hash: str, expires_at: i64, credential_hash: str) -> Result<i64, DbFailure> needs { sql.Db } {
     let chk = sql.begin(4u64, 120u64)
     chk.lit("SELECT password_hash FROM ")
-    chk.push_ident(ADMIN_ACCOUNTS_TABLE)
+    chk.push_ident(ADMIN_ACCOUNTS_TABLE_NAME)
     chk.lit(" WHERE username = ")
     chk.push_val(sql.Val.Text(username.clone()))
     if sql.Db.dialect() is sql.Dialect.Postgres {
@@ -1510,7 +1510,7 @@ priv fn sql_session_create(username: str, label: str, token_hash: str, expires_a
     let chk_q = chk.finish()
     let b = sql.begin(7u64, 260u64)
     b.lit("INSERT INTO ")
-    b.push_ident(ADMIN_SESSIONS_TABLE)
+    b.push_ident(ADMIN_SESSIONS_TABLE_NAME)
     b.lit(" (token_hash, username, label, expires_at, credential_hash) VALUES (")
     b.push_val(sql.Val.Text(token_hash.clone()))
     b.lit(", ")
@@ -1555,7 +1555,7 @@ priv fn sql_session_create(username: str, label: str, token_hash: str, expires_a
 priv fn sql_account_create(acct: NewAccount) -> Result<(), WriteFailure> needs { sql.Db } {
     let b = sql.begin(5u64, 140u64)
     b.lit("INSERT INTO ")
-    b.push_ident(ADMIN_ACCOUNTS_TABLE)
+    b.push_ident(ADMIN_ACCOUNTS_TABLE_NAME)
     b.lit(" (username, label, password_salt, password_hash) VALUES (")
     b.push_val(sql.Val.Text(acct.username.clone()))
     b.lit(", ")
@@ -1568,13 +1568,13 @@ priv fn sql_account_create(acct: NewAccount) -> Result<(), WriteFailure> needs {
     let insert_q = b.finish()
     let del = sql.begin(4u64, 96u64)
     del.lit("DELETE FROM ")
-    del.push_ident(ADMIN_ROLES_TABLE)
+    del.push_ident(ADMIN_ROLES_TABLE_NAME)
     del.lit(" WHERE username = ")
     del.push_val(sql.Val.Text(acct.username.clone()))
     let del_q = del.finish()
     let result: Result<(), WriteFailure> = try {
         sql.tx_write(|mut tx: sql.Tx| -> Result<(), WriteFailure> {
-            match sql_tx_table_exists_checked(tx, ADMIN_ROLES_TABLE) {
+            match sql_tx_table_exists_checked(tx, ADMIN_ROLES_TABLE_NAME) {
                 .Ok(true) => match (try sql.Tx.exec(tx, del_q.clone())) {
                     .Ok(_) => {},
                     .Err(e) => return .Err(map_sql_error_patterns(e)),
@@ -2569,7 +2569,7 @@ priv fn sql_is_select_statement(statement: str) -> bool {
     next == ' ' || next == '\t' || next == '\r' || next == '\n' || next == '('
 }
 
-priv fn sql_readonly_rows(tx: ReadOnlyTx, q: sql.Query) -> Result<sql.Rows, sql.Error> needs { sql.Db } {
+priv fn sql_readonly_rows(tx_id: u64, q: sql.Query) -> Result<sql.Rows, sql.Error> needs { sql.Db } {
     let (statement, params) = match (try q.build(sql.Db.dialect())) {
         .Ok(pair) => pair,
         .Err(e) => return .Err(e),
@@ -2577,16 +2577,16 @@ priv fn sql_readonly_rows(tx: ReadOnlyTx, q: sql.Query) -> Result<sql.Rows, sql.
     if !sql_is_select_statement(statement.clone()) {
         return .Err(sql.Error.Usage)
     }
-    match (try sql.Db.run(sql.TxScope.In(tx.id), sql.BatchKind.Query, statement, params.view_of(), 0u64)) {
+    match (try sql.Db.run(sql.TxScope.In(tx_id), sql.BatchKind.Query, statement, params.view_of(), 0u64)) {
         .Ok(.Rows { rows }) => .Ok(rows),
         .Ok(.Exec { .. }) => .Err(sql.Error.Internal),
         .Err(e) => .Err(e),
     }
 }
 
-/// Run a SELECT query inside the page's read-only transaction and decode all rows.
-pub fn ReadOnlyTx.query_as<T: sql.Row>(tx: ReadOnlyTx, q: sql.Query) -> Vec<T> needs { sql.Db } fails { sql.Error } {
-    let rows = sql_readonly_rows(tx, q)?
+/// Run a SELECT query inside the read-only transaction `tx_id` and decode all rows.
+priv fn sql_readonly_query_as<T: sql.Row>(tx_id: u64, q: sql.Query) -> Vec<T> needs { sql.Db } fails { sql.Error } {
+    let rows = sql_readonly_rows(tx_id, q)?
     let map: Vec<u32> = (try sql.resolve_columns(T.columns().view_of(), rows.columns.view_of()))?
     let map_view: [u32] = map.view_of()
     let out: Vec<T> = Vec.with_capacity<T>(rows.items.len())
@@ -2596,9 +2596,9 @@ pub fn ReadOnlyTx.query_as<T: sql.Row>(tx: ReadOnlyTx, q: sql.Query) -> Vec<T> n
     out
 }
 
-/// Run a SELECT query inside the page's read-only transaction and decode one row.
-pub fn ReadOnlyTx.query_one<T: sql.Row>(tx: ReadOnlyTx, q: sql.Query) -> T needs { sql.Db } fails { sql.Error } {
-    let rows = sql_readonly_rows(tx, q)?
+/// Run a SELECT query inside the read-only transaction `tx_id` and decode one row.
+priv fn sql_readonly_query_one<T: sql.Row>(tx_id: u64, q: sql.Query) -> T needs { sql.Db } fails { sql.Error } {
+    let rows = sql_readonly_rows(tx_id, q)?
     if rows.items.len() == 0u64 {
         fail sql.Error.NotFound
     }
@@ -2609,9 +2609,9 @@ pub fn ReadOnlyTx.query_one<T: sql.Row>(tx: ReadOnlyTx, q: sql.Query) -> T needs
     (try T.from_indexed(rows.items[0u64].clone(), map.view_of()))?
 }
 
-/// Run a SELECT query inside the page's read-only transaction and decode zero or one row.
-pub fn ReadOnlyTx.query_opt<T: sql.Row>(tx: ReadOnlyTx, q: sql.Query) -> Option<T> needs { sql.Db } fails { sql.Error } {
-    let rows = sql_readonly_rows(tx, q)?
+/// Run a SELECT query inside the read-only transaction `tx_id` and decode zero or one row.
+priv fn sql_readonly_query_opt<T: sql.Row>(tx_id: u64, q: sql.Query) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    let rows = sql_readonly_rows(tx_id, q)?
     if rows.items.len() == 0u64 {
         return Option<T>.None
     }
@@ -2622,9 +2622,9 @@ pub fn ReadOnlyTx.query_opt<T: sql.Row>(tx: ReadOnlyTx, q: sql.Query) -> Option<
     Option<T>.Some { value: (try T.from_indexed(rows.items[0u64].clone(), map.view_of()))? }
 }
 
-/// Run a SELECT query inside the page's read-only transaction and decode one scalar.
-pub fn ReadOnlyTx.scalar<T: sql.FromVal>(tx: ReadOnlyTx, q: sql.Query) -> T needs { sql.Db } fails { sql.Error } {
-    let rows = sql_readonly_rows(tx, q)?
+/// Run a SELECT query inside the read-only transaction `tx_id` and decode one scalar.
+priv fn sql_readonly_scalar<T: sql.FromVal>(tx_id: u64, q: sql.Query) -> T needs { sql.Db } fails { sql.Error } {
+    let rows = sql_readonly_rows(tx_id, q)?
     if rows.items.len() == 0u64 {
         fail sql.Error.NotFound
     }
@@ -2634,9 +2634,9 @@ pub fn ReadOnlyTx.scalar<T: sql.FromVal>(tx: ReadOnlyTx, q: sql.Query) -> T need
     (try sql.FromVal.from_val<T>(rows.items[0u64].vals[0u64].clone()))?
 }
 
-/// Run a SELECT query inside the page's read-only transaction and decode zero or one scalar.
-pub fn ReadOnlyTx.scalar_opt<T: sql.FromVal>(tx: ReadOnlyTx, q: sql.Query) -> Option<T> needs { sql.Db } fails { sql.Error } {
-    let rows = sql_readonly_rows(tx, q)?
+/// Run a SELECT query inside the read-only transaction `tx_id` and decode zero or one scalar.
+priv fn sql_readonly_scalar_opt<T: sql.FromVal>(tx_id: u64, q: sql.Query) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    let rows = sql_readonly_rows(tx_id, q)?
     if rows.items.len() == 0u64 {
         return Option<T>.None
     }
@@ -2647,22 +2647,6 @@ pub fn ReadOnlyTx.scalar_opt<T: sql.FromVal>(tx: ReadOnlyTx, q: sql.Query) -> Op
         sql.Val.Null => Option<T>.None,
         value => Option<T>.Some { value: (try sql.FromVal.from_val<T>(value))? },
     }
-}
-
-/// Render one custom page inside a read-only transaction. The page receives `ReadOnlyTx`, whose
-/// SELECT-only query methods reject writes even on SQLite (where `TxMode.ReadOnly` is deferred).
-priv fn sql_page_render(page: str, who: Principal) -> Result<html.Html, DbFailure> needs { Pages, sql.Db } {
-    let result: Result<html.Html, DbFailure> = try {
-        let who_c: Principal = who.clone()
-        let body: html.Html = sql.tx_with(sql.TxMode.ReadOnly, |mut tx: sql.Tx| -> html.Html {
-            let ro: ReadOnlyTx = ReadOnlyTx { id: tx.id() }
-            Pages.render(page.clone(), who_c.clone(), mut ro)
-        })?
-        .Ok(body)
-    } catch {
-        _ => .Err(DbFailure {}),
-    }
-    result
 }
 
 /// Run one custom action on one row inside Matron's transaction. Scope, version, action handler,
@@ -2807,46 +2791,7 @@ priv fn sql_action_transaction(
     result
 }
 
-/// Run the delete transaction for one row. Failures roll the whole transaction back.
-priv fn sql_delete_transaction(
-    who: Principal,
-    m: Model,
-    registered_names: Vec<str>,
-    move pk_val: DbValue,
-    submitted_version: str,
-    csrf_key: str,
-    now_ns: i64,
-    root_scope: TableScope,
-) -> DeleteExecOutcome needs { Policy, sql.Db } {
-    let who_c: Principal = who.clone()
-    let m_c: Model = m.clone()
-    let pk_c: DbValue = pk_val
-    let ver_c: str = submitted_version.clone()
-    let key_c: str = csrf_key.clone()
-    let names_c: Vec<str> = registered_names.clone()
-    let result: DeleteExecOutcome = try {
-        let out: DeleteExecOutcome = sql.tx_write(|mut tx: sql.Tx| -> DeleteExecOutcome {
-            match delete_impact_run(tx, who_c.clone(), m_c.clone(), names_c.clone(), pk_c.clone(), ver_c.clone(), key_c.clone(), now_ns, root_scope.clone()) {
-                .Ok(v) => v,
-                .Err(e) => fail e,
-            }
-        })?
-        out
-    } catch {
-        sql.Error.Connection
-        | sql.Error.Busy
-        | sql.Error.Timeout
-        | sql.Error.UniqueViolation
-        | sql.Error.ForeignKeyViolation
-        | sql.Error.Constraint
-        | sql.Error.Syntax { .. }
-        | sql.Error.NotFound
-        | sql.Error.Decode
-        | sql.Error.Transaction
-        | sql.Error.MigrationMismatch { .. }
-        | sql.Error.Usage
-        | sql.Error.Internal
-        | DbFailure { .. } => DeleteExecOutcome.DbFailed,
-    }
-    result
+/// Run a closure in a write transaction. Any failure rolls everything back.
+priv fn sql_tx_write<T>(body: |mut sql.Tx| -> T from { body } fails E) -> T needs { sql.Db } fails { sql.Error, E } {
+    sql.tx_write(body)?
 }

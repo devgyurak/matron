@@ -182,3 +182,18 @@ priv struct SessionRow {
     priv label: str,
     priv roles: Vec<str>,
 }
+
+/// Name of the Matron table behind `matron.CHANGE_LOG_TABLE`.
+priv const CHANGE_LOG_TABLE_NAME: str = "matron_change_log"
+
+/// Name of the Matron table behind `matron.ADMIN_ACCOUNTS_TABLE`.
+priv const ADMIN_ACCOUNTS_TABLE_NAME: str = "matron_admin_accounts"
+
+/// Name of the Matron table behind `matron.ADMIN_SESSIONS_TABLE`.
+priv const ADMIN_SESSIONS_TABLE_NAME: str = "matron_admin_sessions"
+
+/// Name of the Matron table behind `matron.ROW_VERSIONS_TABLE`.
+priv const ROW_VERSIONS_TABLE_NAME: str = "matron_row_versions"
+
+/// Name of the Matron table behind `matron.ADMIN_ROLES_TABLE`.
+priv const ADMIN_ROLES_TABLE_NAME: str = "matron_admin_roles"
