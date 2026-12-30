@@ -62,6 +62,17 @@ the Ubuntu gate job also smokes the example on SQLite with the same script. Loca
 disposable container, point the variable at it, run the same command and remove the container
 afterwards.
 
+## Other workflows
+
+| File in `.github/` | What it does |
+| --- | --- |
+| `workflows/blood-release.yml` | Looks once a day for a Blood release newer than the pinned one and keeps one open issue about it (`scripts/blood_release.sh`). Closing the issue of a version keeps it closed. The upgrade is the skill `blood-upgrade` |
+| `workflows/release.yml` | Publishes the GitHub release for a tag `v*`. It fails when the tagged commit is not a release merge on `main` (`scripts/release_commit.sh`), when the tag does not match `package.blood` and the READMEs (`scripts/release_notes.sh`), or when the CI of `main` failed for that commit. The notes start with the supported Blood version |
+| `workflows/trivy.yml` | Fails on secrets in the files, also in Markdown, tests and examples (`trivy-secret.yaml`). It also looks for vulnerable dependencies and bad configuration, but has nothing to read today: Trivy does not know the `package.lock` of Blood |
+| `dependabot.yml` | Updates the pinned GitHub Actions weekly, a week after their release. It does not update the Trivy version, which is an input in `trivy.yml` |
+
+GitHub runs schedules only from the default branch, `develop`.
+
 ## Subagents
 
 The main session does the work. A subagent starts without the context, and its report drops details, so it is used only where that separation is the point:

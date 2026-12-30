@@ -31,7 +31,7 @@ A release collects what is on `develop`:
 
 1. A pull request to `develop` raises `version` in `package.blood` and the tag in both READMEs.
 2. A pull request `release: X.Y.Z` merges `develop` into `main`. It is the only kind of pull request against `main`.
-3. The merge commit on `main` gets the tag `vX.Y.Z`. Tag nowhere else, and never move a published tag. Tag soon after step 1, because the READMEs already name the tag.
+3. The merge commit on `main` gets the tag `vX.Y.Z`. Tag nowhere else, and never move a published tag. Tag soon after step 1, because the READMEs already name the tag. The tag publishes the GitHub release, whose notes start with the supported Blood version.
 
 ## Absolute rules
 

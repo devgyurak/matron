@@ -344,6 +344,59 @@ class Hook(Project):
         self.assertNotIn("docs/new.ko.md", problems)
 
 
+class Releases(Project):
+    """The scripts behind blood-release.yml and release.yml, with a `gh` that answers from files and logs its calls."""
+
+    def watch(self, latest, issues=""):
+        self.write("latest", f"v{latest}\n")
+        self.write("issues", issues)
+        self.write("bin/gh", '#!/bin/sh\ncase "$1 $2" in\n"api "*) cat latest ;;\n"issue list") cat issues ;;\n*) echo "$@" >> calls ;;\nesac\n')
+        (self.root / "bin/gh").chmod(0o755)
+        (self.root / "calls").unlink(missing_ok=True)
+        code, out = run(["scripts/blood_release.sh"], cwd=self.root, env=clean_env(PATH=f"{self.root}/bin:{os.environ['PATH']}"))
+        calls = self.root / "calls"
+        return code, out, calls.read_text(encoding="utf-8") if calls.exists() else ""
+
+    def pinned(self):
+        return re.search(r'toolchain:\s*"([\d.]+)"', (self.root / "workspace.blood").read_text(encoding="utf-8")).group(1)
+
+    def test_a_newer_blood_opens_one_issue(self):
+        title = "Blood 99.0.10 is out"
+        self.assertIn(f"issue create --title {title}", self.watch("99.0.10")[2])
+        self.assertIn(f"issue edit 7 --title {title}", self.watch("99.0.10", "7\tOPEN\tBlood 99.0.9 is out\n")[2])
+        for state in ("OPEN", "CLOSED"):
+            self.assertEqual(self.watch("99.0.10", f"7\t{state}\t{title}\n")[::2], (0, ""))
+
+    def test_the_pinned_or_an_older_blood_opens_none(self):
+        for version in (self.pinned(), "0.0.9"):
+            self.assertEqual(self.watch(version)[::2], (0, ""))
+        self.assertEqual(self.watch("1.0.0; echo x")[::2], (1, ""))
+
+    def test_release_notes_name_the_blood_version_and_refuse_a_wrong_tag(self):
+        version = re.search(r'version:\s*"([\d.]+)"', (self.root / "package.blood").read_text(encoding="utf-8")).group(1)
+        code, out = run(["scripts/release_notes.sh", f"v{version}"], cwd=self.root)
+        self.assertEqual((code, f"Supported Blood version: {self.pinned()}." in out), (0, True), out)
+        self.assertEqual(run(["scripts/release_notes.sh", "v99.0.0"], cwd=self.root)[0], 1)
+        korean = (self.root / "README.ko.md").read_text(encoding="utf-8")
+        for stale in ("", korean.replace(f'tag: "v{version}"', 'tag: "v0.0.0"') + f'<!-- tag: "v{version}" -->',
+                      korean.replace(f"--branch v{version}", "--branch develop")):
+            self.write("README.ko.md", stale)
+            self.assertEqual(run(["scripts/release_notes.sh", f"v{version}"], cwd=self.root)[0], 1)
+
+    def test_only_a_release_merge_on_main_may_be_tagged(self):
+        def commit(*args):
+            git("-c", "user.name=t", "-c", "user.email=t@t.invalid", *args, cwd=self.root)
+            return git("rev-parse", "HEAD", cwd=self.root)
+        git("checkout", "-q", "-b", "main", cwd=self.root)
+        first = commit("commit", "-q", "--allow-empty", "-m", "first")
+        git("checkout", "-q", "-b", "develop", cwd=self.root)
+        bump = commit("commit", "-q", "--allow-empty", "-m", "bump")
+        git("checkout", "-q", "main", cwd=self.root)
+        merge = commit("merge", "-q", "--no-ff", "-m", "release", "develop")
+        for sha, expected in ((merge, 0), (bump, 1), (first, 1)):
+            self.assertEqual(run(["scripts/release_commit.sh", sha, "main"], cwd=self.root)[0], expected)
+
+
 class Review(Project):
     def test_snapshot_holds_new_files_and_leaves_the_repository_alone(self):
         script = "import sys; sys.path.insert(0, 'scripts/agentic'); import review; print(*review.snapshot(None))"

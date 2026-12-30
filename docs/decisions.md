@@ -150,3 +150,6 @@ What the [spec](spec.md) does not decide. The user can overturn any row.
 | The logo is an m of two arches with a dot in `#dc1f3a`, the red of Blood's logo; the default accent stays `#c52b30` ([logo](assets/brand/README.md)) | The user chose it on 2026-12-30: the arches stand for `Identity` and `Policy`, and the red shows the relation to Blood without using its drop |
 | Releases merge `develop` into `main`, and tags go only on that merge commit | The user decided it on 2026-12-30. Apps fetch Matron by tag, so the tag is the publication |
 | ORM support and production use are postponed, not excluded | The user decided it on 2026-12-30, after the first wording of the non-goals ruled both out for good |
+| A release of Matron supports exactly one Blood version, the pinned one, and its notes name it | The user asked for the version in the notes on 2026-12-30. Blood breaks compatibility almost daily, and nothing else is tested |
+| A workflow opens an issue for a newer Blood; it does not try the upgrade | Dependabot does not know Blood, and the pinned hash of the installer needs a person who has read the new one |
+| Actions are pinned to commits, and Dependabot waits a week before it offers an update | The tags of `trivy-action` were moved to malicious code in March 2026 |
