@@ -173,12 +173,18 @@ class SourceRules(unittest.TestCase):
 
 
 class Project(unittest.TestCase):
-    """A copy of the repository's files with its own git history."""
+    """A copy of the repository's files with its own git history.
+
+    It leaves out the tests of the package and all refusals but one. The Stop hook would run them once more in every
+    copy, which says nothing about the hook and takes longer than the time limit on a small computer."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="matron-test-")).resolve()
         self.addCleanup(shutil.rmtree, self.root)
+        refusals = sorted(n for n in files() if n.startswith("refusals/"))
         for name in files():
+            if name.startswith("src/tests/") or name in refusals[1:]:
+                continue
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, self.root / name, follow_symlinks=False)
         git("init", "-q", cwd=self.root)
