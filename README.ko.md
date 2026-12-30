@@ -28,7 +28,7 @@
 </p>
 
 > [!WARNING]
-> **Matron 0.0.1은 초기 단계의 첫 릴리스이고 API가 바뀝니다.**
+> **Matron 0.0.2는 초기 단계의 릴리스이고 API가 바뀝니다.**
 > Blood는 초기 프리알파이고, 암호화와 TLS는 보안 감사를 받지 않았습니다. localhost와 내부망에서만 쓰세요.
 
 `@derive(sql.Table)`이 붙은 구조체를 등록하면 목록, 검색, 생성, 수정, 삭제 화면이 생깁니다.
@@ -48,7 +48,7 @@ Git과 [Blood가 지원하는 플랫폼](https://github.com/anomalyco/blood#get-
 설치 스크립트는 그 릴리스에 고정된 버전의 Blood(약 250 MB)를 `~/.blood`에 설치하고 `PATH`는 건드리지 않습니다.
 
 ```sh
-git clone --branch v0.0.1 https://github.com/devgyurak/matron.git
+git clone --branch v0.0.2 https://github.com/devgyurak/matron.git
 cd matron
 scripts/setup_blood.sh
 scripts/blood pkg fetch
@@ -131,7 +131,7 @@ Package {
     deps: [
         Dep {
             name: "matron"
-            source: .Git { url: "https://github.com/devgyurak/matron.git", tag: "v0.0.1" }
+            source: .Git { url: "https://github.com/devgyurak/matron.git", tag: "v0.0.2" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
