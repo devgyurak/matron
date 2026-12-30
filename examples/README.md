@@ -149,21 +149,26 @@ instead of `1i64`.
 The app chooses the driver layer in `provide`: `sql.sqlite.Open` or `sql.pg.Open`. Matron itself
 depends only on the `sql.Db` service, so the same screens run on both.
 
-- `sql.sqlite` needs `.Clock`, `.Fs` and `.Stdio`; `sql.pg` needs `.Clock`, `.Fs`, `.Net` and
+- `sql.sqlite` needs `.Clock`, `.Fs`, `.Random` and `.Stdio`; `sql.pg` needs `.Clock`, `.Fs`, `.Net` and
   `.Random` through its `pg` dependency.
 - The dedicated example package lists the driver packages in `deps` with matching `caps`:
   `sql`, `sql.sqlite`, `sql.pg` and `pg` (for `pg.Config`), plus `matron`, `http` and `html`.
+- `sql.pg.Open` also needs a `tls.Tls` and a `crypto.Crypto` layer, which the app chooses. The
+  example provides `tls.Unaudited` and `crypto.Unaudited`, Blood's own implementations, and lists
+  `tls` and `crypto` in `deps`. An app with SQLite only needs neither.
 - Transitive dependencies need explicit workspace `grants` in `workspace.blood`. The ones this
   repository approves are:
 
   ```blood
   grants: [
-      Grant { via: ["http", "schedule"], caps: [.Clock] },
-      Grant { via: ["http", "tls"], caps: [.Fs] },
-      Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] },
-      Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] },
+      Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] },
+      Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] },
+      Grant { source: .Blood, via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Random, .Stdio] },
   ]
   ```
+
+  An app that does not list `tls` in `deps` also needs
+  `Grant { source: .Blood, via: ["http", "tls"], caps: [.Fs] }`.
 
 - An app using these packages copies the relevant grants into its own `workspace.blood` (or
   standalone `package.blood`) and runs `scripts/blood pkg lock` after changing dependencies.

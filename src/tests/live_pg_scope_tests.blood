@@ -123,7 +123,7 @@ priv layer LpScopePolicy: Policy {
     }
 }
 
-priv fn lp_scope_reset_schema(url: str, schema: str) -> () needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
+priv fn lp_scope_reset_schema(url: str, schema: str) -> () needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto } fails { pg.Error } {
     let admin_cfg: pg.Config = pg.Config.from_url(url.clone())?
     let admin = pg.connect(admin_cfg)?
     defer pg.Conn.close(move admin)
@@ -156,7 +156,7 @@ test "given PostgreSQL scope, when list search detail and missing rows are reque
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_scope_reset_schema(url.clone(), "matron_lp_scope_list")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -168,6 +168,8 @@ test "given PostgreSQL scope, when list search detail and missing rows are reque
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LpScopeSite,
         LpScopeIdentity,
@@ -204,7 +206,7 @@ test "given PostgreSQL scope, when create and update results leave the scope, th
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_scope_reset_schema(url.clone(), "matron_lp_scope_write")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -216,6 +218,8 @@ test "given PostgreSQL scope, when create and update results leave the scope, th
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LpScopeSite,
         LpScopeIdentity,
@@ -249,7 +253,7 @@ test "given PostgreSQL scope, when out-of-scope edit and delete are requested, t
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_scope_reset_schema(url.clone(), "matron_lp_scope_hidden")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -261,6 +265,8 @@ test "given PostgreSQL scope, when out-of-scope edit and delete are requested, t
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LpScopeSite,
         LpScopeIdentity,
@@ -296,7 +302,7 @@ test "given PostgreSQL scope, when a related child is outside scope, then delete
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_scope_reset_schema(url.clone(), "matron_lp_scope_related")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -308,6 +314,8 @@ test "given PostgreSQL scope, when a related child is outside scope, then delete
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LpScopeSite,
         LpScopeIdentity,
@@ -341,7 +349,7 @@ test "given PostgreSQL scope, when only in-scope related children exist, then de
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_scope_reset_schema(url.clone(), "matron_lp_scope_cascade")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -353,6 +361,8 @@ test "given PostgreSQL scope, when only in-scope related children exist, then de
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LpScopeSite,
         LpScopeIdentity,
@@ -386,7 +396,7 @@ test "given PostgreSQL scope, when foreign-key choices and validation run, then 
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_scope_reset_schema(url.clone(), "matron_lp_scope_fk")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -398,6 +408,8 @@ test "given PostgreSQL scope, when foreign-key choices and validation run, then 
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LpScopeSite,
         LpScopeIdentity,
@@ -429,7 +441,7 @@ test "given PostgreSQL scope, when a foreign-key search runs, then other rows ar
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_scope_reset_schema(url.clone(), "matron_lp_scope_search")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -441,6 +453,8 @@ test "given PostgreSQL scope, when a foreign-key search runs, then other rows ar
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LpScopeSite,
         LpScopeIdentity,
@@ -472,7 +486,7 @@ test "given PostgreSQL scope, when an update cascades to an out-of-scope child, 
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_scope_reset_schema(url.clone(), "matron_lp_scope_ext1")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -484,6 +498,8 @@ test "given PostgreSQL scope, when an update cascades to an out-of-scope child, 
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LpScopeSite,
         LpScopeIdentity,
@@ -514,7 +530,7 @@ test "given PostgreSQL scope, when set null would move a child out of update sco
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_scope_reset_schema(url.clone(), "matron_lp_scope_ext2")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -526,6 +542,8 @@ test "given PostgreSQL scope, when set null would move a child out of update sco
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LpScopeSite,
         LpScopeIdentity,
@@ -555,7 +573,7 @@ test "given PostgreSQL column with an explicit collation, when the catalog loads
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_scope_reset_schema(url.clone(), "matron_lp_scope_coll")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -567,6 +585,8 @@ test "given PostgreSQL column with an explicit collation, when the catalog loads
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
         LpScopeSite,
         LpScopeIdentity,
@@ -626,7 +646,7 @@ test "given PostgreSQL custom collation, when a changed planned row is matched, 
     let url: str = provide { std.sys.SystemEnv } {
         std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
     }
-    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
         lp_scope_reset_schema(url.clone(), "matron_lp_scope_coll_plan")?
     }
     let cfg: pg.Config = pg.Config.from_url(url)?
@@ -638,6 +658,8 @@ test "given PostgreSQL custom collation, when a changed planned row is matched, 
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
         sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
     } {
         sql.exec_script("CREATE COLLATION \"x-ci.coll\" (provider = icu, locale = 'und-u-ks-level2', deterministic = false)")?

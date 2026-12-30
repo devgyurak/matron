@@ -10,7 +10,7 @@
 [Try it](#try-it) · [Use it in your app](#use-it-in-your-app) · [Who may do what](#who-may-do-what) · [Shop demo](examples/README.md) · [Architecture](docs/architecture.md)
 
 [![CI](https://github.com/devgyurak/matron/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/devgyurak/matron/actions/workflows/ci.yml)
-[![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-c52b30)](workspace.blood)
+[![Blood 0.0.28](https://img.shields.io/badge/Blood-0.0.28-c52b30)](workspace.blood)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 </div>
@@ -45,7 +45,7 @@ It doesn't need a User table: your app says who is asking and what they may do.
 ## Try it
 
 You need Git and a [platform that Blood supports](https://github.com/anomalyco/blood#get-started), with its C toolchain.
-The setup script installs Blood 0.0.25 (about 250 MB) into `~/.blood` and leaves your `PATH` alone.
+The setup script installs Blood 0.0.28 (about 250 MB) into `~/.blood` and leaves your `PATH` alone.
 
 ```sh
 git clone --branch v0.0.1 https://github.com/devgyurak/matron.git
@@ -126,7 +126,7 @@ Save this next to it as `package.blood`. For a newer version, change `tag` and r
 Package {
     name: "library"
     entry: "library.main"
-    toolchain: "0.0.25"
+    toolchain: "0.0.28"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep {
@@ -136,18 +136,18 @@ Package {
         }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
-        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
-        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls"], caps: [.Fs] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
 }
 ```
 
-You need the `blood` command on your `PATH`: [install Blood](https://github.com/anomalyco/blood#get-started). It downloads the pinned 0.0.25 by itself.
+You need the `blood` command on your `PATH`: [install Blood](https://github.com/anomalyco/blood#get-started). It downloads the pinned 0.0.28 by itself.
 
 Then run the app, and sign in at <http://127.0.0.1:8080> as `admin` with `try-matron`. The first run compiles everything, which can take a minute:
 

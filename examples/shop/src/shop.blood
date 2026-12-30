@@ -498,6 +498,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             let cfg: pg.Config = pg.Config.from_url(pg_url)?
             provide {
                 std.sys.Host,
+                tls.Unaudited,
+                crypto.Unaudited,
                 sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
                 ShopSite,
                 matron.Identity.Session,
