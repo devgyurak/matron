@@ -206,9 +206,12 @@ missing_provider: layer `matron.AppLayer` needs `matron.Policy`, which nothing p
   </picture>
 </p>
 
-## Matron이 아닌 것
+## 앞으로의 방향
 
-ORM, 라우터, 마이그레이션 도구, CMS가 아니며 대시보드도 없습니다. 목표와 한계는 [기획서](docs/spec.md)에 있습니다.
+- **ORM:** Blood에서 자리 잡는 ORM이 한두 개 나오면 1급으로 지원합니다. ORM 없이도 계속 쓸 수 있습니다.
+- **실서비스:** Blood의 암호화와 TLS가 보안 감사를 마치면, 공개망에서 실제 사용자가 쓰는 관리자로 쓸 수 있게 합니다.
+
+목표와 현재 범위는 [기획서](docs/spec.md#goals-and-non-goals)에 있습니다.
 
 ## 개발에 참여하기
 

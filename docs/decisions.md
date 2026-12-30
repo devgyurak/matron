@@ -6,7 +6,8 @@ What the [spec](spec.md) does not decide. The user can overturn any row.
 
 | Question | Matters from |
 | --- | --- |
-| Trademark and domain of the name | First public release |
+| Trademark and domain of the name | Now: 0.0.1 is public since 2026-12-30 |
+| How first-class ORM support fits the rule that Matron depends only on `sql`, `http` and `html`, for example as a package of its own | The first ORM worth supporting |
 
 ## Made
 
@@ -147,3 +148,5 @@ What the [spec](spec.md) does not decide. The user can overturn any row.
 | Claude Code gets generated copies of the skills, not a symbolic link, and the gate refuses every symbolic link | `blood pkg lock` refuses a Git repository that contains one, so no other project could use Matron |
 | The README has a Korean translation, `README.ko.md`; every other document stays in English | The user asked for it on 2026-12-30. Blood translates its README the same way |
 | The logo is an m of two arches with a dot in `#dc1f3a`, the red of Blood's logo; the default accent stays `#c52b30` ([logo](assets/brand/README.md)) | The user chose it on 2026-12-30: the arches stand for `Identity` and `Policy`, and the red shows the relation to Blood without using its drop |
+| Releases merge `develop` into `main`, and tags go only on that merge commit | The user decided it on 2026-12-30. Apps fetch Matron by tag, so the tag is the publication |
+| ORM support and production use are postponed, not excluded | The user decided it on 2026-12-30, after the first wording of the non-goals ruled both out for good |
