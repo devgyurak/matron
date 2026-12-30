@@ -41,87 +41,6 @@ priv fn tx_catalog_tables(tx: sql.Tx) -> Result<Vec<str>, matron.internal.base.D
     .Ok(out)
 }
 
-/// SQLite PRAGMA table_info for a catalog table name (quoted as an identifier).
-priv fn tx_sqlite_table_info(
-    tx: sql.Tx,
-    table: str,
-) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
-    let b = sql.begin(4u64, 120u64)
-    b.lit("PRAGMA table_xinfo(")
-    b.push_ident(table)
-    b.lit(")")
-    match tx_run_rows(tx, b.finish()) {
-        .Ok(rows) => .Ok(rows),
-        .Err(_) => .Err(matron.internal.base.DbFailure {}),
-    }
-}
-
-/// SQLite PRAGMA foreign_key_list for a catalog table name (quoted as an identifier).
-priv fn tx_sqlite_fks(
-    tx: sql.Tx,
-    table: str,
-) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
-    let b = sql.begin(4u64, 120u64)
-    b.lit("PRAGMA foreign_key_list(")
-    b.push_ident(table)
-    b.lit(")")
-    match tx_run_rows(tx, b.finish()) {
-        .Ok(rows) => .Ok(rows),
-        .Err(_) => .Err(matron.internal.base.DbFailure {}),
-    }
-}
-
-/// PostgreSQL foreign keys with ordered child/parent column pairs.
-priv fn tx_pg_fks(tx: sql.Tx) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
-    let b = sql.begin(8u64, 1200u64)
-    b.lit("SELECT child_rel.relname, parent_rel.relname, con.confdeltype::text, con.confupdtype::text, con.confmatchtype::text, ca.attname, pa.attname, con.conname, cns.nspname, pns.nspname, CASE WHEN con.confdelsetcols IS NULL OR u.child_attnum = ANY(con.confdelsetcols) THEN 1 ELSE 0 END FROM pg_constraint con JOIN pg_class child_rel ON child_rel.oid = con.conrelid JOIN pg_class parent_rel ON parent_rel.oid = con.confrelid JOIN pg_namespace cns ON cns.oid = child_rel.relnamespace JOIN pg_namespace pns ON pns.oid = parent_rel.relnamespace LEFT JOIN pg_constraint pcon ON pcon.oid = con.conparentid JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS u(child_attnum, parent_attnum, ord) ON true JOIN pg_attribute ca ON ca.attrelid = con.conrelid AND ca.attnum = u.child_attnum JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.parent_attnum WHERE con.contype = 'f' AND (con.conparentid = 0 OR (pcon.conrelid = con.conrelid AND pns.nspname = current_schema())) AND (cns.nspname = current_schema() OR pns.nspname = current_schema()) ORDER BY cns.nspname, child_rel.relname, con.conname, u.ord")
-    match tx_run_rows(tx, b.finish()) {
-        .Ok(rows) => .Ok(rows),
-        .Err(_) => .Err(matron.internal.base.DbFailure {}),
-    }
-}
-
-/// PostgreSQL columns with nullability and default presence.
-pub fn tx_pg_columns(tx: sql.Tx) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
-    let b = sql.begin(4u64, 920u64)
-    b.lit("SELECT c.relname, a.attname, CASE WHEN a.attnotnull THEN 1 ELSE 0 END, CASE WHEN ad.adnum IS NULL THEN 0 ELSE 1 END, COALESCE(pg_get_expr(ad.adbin, ad.adrelid), ''), format_type(a.atttypid, a.atttypmod), CASE WHEN a.attgenerated <> '' THEN 1 ELSE 0 END, COALESCE(pc.collname, '') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum LEFT JOIN pg_collation pc ON pc.oid = a.attcollation WHERE c.relkind IN ('r','p') AND n.nspname = current_schema() AND a.attnum > 0 AND NOT a.attisdropped ORDER BY c.relname, a.attnum")
-    match tx_run_rows(tx, b.finish()) {
-        .Ok(rows) => .Ok(rows),
-        .Err(_) => .Err(matron.internal.base.DbFailure {}),
-    }
-}
-
-/// PostgreSQL primary-key columns in key order.
-priv fn tx_pg_pks(tx: sql.Tx) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
-    let b = sql.begin(4u64, 500u64)
-    b.lit("SELECT c.relname, a.attname FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON true JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum WHERE con.contype = 'p' AND n.nspname = current_schema() ORDER BY c.relname, k.ord")
-    match tx_run_rows(tx, b.finish()) {
-        .Ok(rows) => .Ok(rows),
-        .Err(_) => .Err(matron.internal.base.DbFailure {}),
-    }
-}
-
-/// Current PostgreSQL schema name (empty string on SQLite).
-priv fn tx_current_schema(tx: sql.Tx) -> Result<str, matron.internal.base.DbFailure> needs { sql.Db } {
-    if !is_postgres() {
-        return .Ok("")
-    }
-    let b = sql.begin(2u64, 64u64)
-    b.lit("SELECT current_schema()")
-    let rows = match tx_run_rows(tx, b.finish()) {
-        .Ok(r) => r,
-        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
-    }
-    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
-        return .Err(matron.internal.base.DbFailure {})
-    }
-    match rows[0].vals[0].clone() {
-        .Text(s) => .Ok(s),
-        .Null => .Ok(""),
-        _ => .Err(matron.internal.base.DbFailure {}),
-    }
-}
-
 @derive(Copy, Eq, Show)
 pub enum FkAction {
     NoAction,
@@ -170,15 +89,11 @@ pub struct Catalog {
     priv unresolved_fks: Vec<UnresolvedFk>,
 }
 
-priv struct PkPart {
-    priv ord: i64,
-    priv name: str,
-}
-
-priv struct FkPair {
-    priv seq: i64,
-    priv child: str,
-    priv parent: Option<str>,
+/// What one database reports, before names are matched to tables.
+priv struct RawCatalog {
+    priv tables: Vec<CatalogTable>,
+    priv fks: Vec<ForeignKey>,
+    priv unresolved_fks: Vec<UnresolvedFk>,
 }
 
 pub fn row_text(row: matron.internal.base.DbRow, idx: u64) -> Option<str> {
@@ -189,24 +104,6 @@ pub fn row_text(row: matron.internal.base.DbRow, idx: u64) -> Option<str> {
         .Text(s) => .Some(s),
         _ => .None,
     }
-}
-
-priv fn parse_sqlite_action(s: str) -> Option<FkAction> {
-    if s == "NO ACTION" { .Some(FkAction.NoAction) }
-    else if s == "RESTRICT" { .Some(FkAction.Restrict) }
-    else if s == "CASCADE" { .Some(FkAction.Cascade) }
-    else if s == "SET NULL" { .Some(FkAction.SetNull) }
-    else if s == "SET DEFAULT" { .Some(FkAction.SetDefault) }
-    else { .None }
-}
-
-priv fn parse_pg_action(s: str) -> Option<FkAction> {
-    if s == "a" { .Some(FkAction.NoAction) }
-    else if s == "r" { .Some(FkAction.Restrict) }
-    else if s == "c" { .Some(FkAction.Cascade) }
-    else if s == "n" { .Some(FkAction.SetNull) }
-    else if s == "d" { .Some(FkAction.SetDefault) }
-    else { .None }
 }
 
 pub fn catalog_name_eq(a: str, b: str) -> bool {
@@ -272,24 +169,6 @@ pub fn catalog_table_has_generated(table: CatalogTable) -> bool {
         }
     }
     false
-}
-
-priv fn catalog_sort_pk(move parts: Vec<PkPart>) -> Vec<str> {
-    if parts.len() > 1u64 {
-        let _ = std.Vec.sort_by_key<PkPart, i64>(mut parts, { p: PkPart => p.ord })
-    }
-    let out: Vec<str> = []
-    for i in 0u64..parts.len() {
-        out.push(parts[i].name.clone())
-    }
-    out
-}
-
-priv fn catalog_sort_pairs(move pairs: Vec<FkPair>) -> Vec<FkPair> {
-    if pairs.len() > 1u64 {
-        let _ = std.Vec.sort_by_key<FkPair, i64>(mut pairs, { p: FkPair => p.seq })
-    }
-    pairs
 }
 
 priv fn catalog_add_column(
@@ -501,293 +380,22 @@ pub fn catalog_load(tx: sql.Tx, registered_names: Vec<str>) -> Result<Catalog, m
         .Ok(v) => v,
         .Err(_) => return .Err(matron.internal.base.DbFailure {}),
     }
-    let tables: Vec<CatalogTable> = Vec.with_capacity<CatalogTable>(names.len())
+    let empty: Vec<CatalogTable> = Vec.with_capacity<CatalogTable>(names.len())
     for i in 0u64..names.len() {
-        tables.push(CatalogTable { name: names[i].clone(), columns: [], pk: [] })
+        empty.push(CatalogTable { name: names[i].clone(), columns: [], pk: [] })
     }
-    let unresolved_fks: Vec<UnresolvedFk> = []
-    let case_insensitive_names: bool = !is_postgres()
-    if is_postgres() {
-        let current_schema: str = match tx_current_schema(tx) {
-            .Ok(s) => s,
-            .Err(_) => return .Err(matron.internal.base.DbFailure {}),
-        }
-        let cols = match tx_pg_columns(tx) {
-            .Ok(v) => v,
-            .Err(_) => return .Err(matron.internal.base.DbFailure {}),
-        }
-        for i in 0u64..cols.len() {
-            let table_name: str = match row_text(cols[i].clone(), 0u64) {
-                .Some(s) => s,
-                .None => return .Err(matron.internal.base.DbFailure {}),
-            }
-            let col_name: str = match row_text(cols[i].clone(), 1u64) {
-                .Some(s) => s,
-                .None => return .Err(matron.internal.base.DbFailure {}),
-            }
-            let sql_type: str = if 5u64 < cols[i].vals.len() { row_text(cols[i].clone(), 5u64) ?? "" } else { "" }
-            let generated: bool = if 6u64 < cols[i].vals.len() { matron.internal.base.db_true_value(cols[i].vals[6].clone()) } else { false }
-            let collation: str = if 7u64 < cols[i].vals.len() { row_text(cols[i].clone(), 7u64) ?? "" } else { "" }
-            let nullable: bool = if 2u64 < cols[i].vals.len() { !matron.internal.base.db_true_value(cols[i].vals[2].clone()) } else { true }
-            let has_default: bool = if 3u64 < cols[i].vals.len() { matron.internal.base.db_true_value(cols[i].vals[3].clone()) } else { false }
-            let default_expr: Option<str> = if has_default {
-                match cols[i].vals[4].clone() {
-                    .Text(s) => .Some(s),
-                    _ => .Some("NULL"),
-                }
-            } else {
-                Option<str>.None
-            }
-            tables = catalog_add_column(move tables, table_name.clone(), col_name.clone(), sql_type, nullable, default_expr, generated, collation, case_insensitive_names)
-        }
-        let pks = match tx_pg_pks(tx) {
-            .Ok(v) => v,
-            .Err(_) => return .Err(matron.internal.base.DbFailure {}),
-        }
-        for i in 0u64..pks.len() {
-            let table_name: str = match row_text(pks[i].clone(), 0u64) {
-                .Some(s) => s,
-                .None => return .Err(matron.internal.base.DbFailure {}),
-            }
-            let col_name: str = match row_text(pks[i].clone(), 1u64) {
-                .Some(s) => s,
-                .None => return .Err(matron.internal.base.DbFailure {}),
-            }
-            tables = catalog_add_pk(move tables, table_name, col_name, case_insensitive_names)
-        }
-        let fk_rows = match tx_pg_fks(tx) {
-            .Ok(v) => v,
-            .Err(_) => return .Err(matron.internal.base.DbFailure {}),
-        }
-        let raw_fks: Vec<ForeignKey> = []
-        let i: u64 = 0u64
-        while i < fk_rows.len() {
-            let child_table: str = match row_text(fk_rows[i].clone(), 0u64) {
-                .Some(s) => s,
-                .None => return .Err(matron.internal.base.DbFailure {}),
-            }
-            let parent_table: str = match row_text(fk_rows[i].clone(), 1u64) {
-                .Some(s) => s,
-                .None => return .Err(matron.internal.base.DbFailure {}),
-            }
-            let del_text: str = row_text(fk_rows[i].clone(), 2u64) ?? ""
-            let upd_text: str = row_text(fk_rows[i].clone(), 3u64) ?? ""
-            let match_text: str = row_text(fk_rows[i].clone(), 4u64) ?? ""
-            let conname: str = match row_text(fk_rows[i].clone(), 7u64) {
-                .Some(s) => s,
-                .None => return .Err(matron.internal.base.DbFailure {}),
-            }
-            let child_schema: str = row_text(fk_rows[i].clone(), 8u64) ?? ""
-            let parent_schema: str = row_text(fk_rows[i].clone(), 9u64) ?? ""
-            let child_current: bool = child_schema == current_schema
-            let parent_current: bool = parent_schema == current_schema
-            let action: Option<FkAction> = parse_pg_action(del_text.clone())
-            let upd_action: Option<FkAction> = parse_pg_action(upd_text.clone())
-            let mut_invalid: bool = action is .None
-                || upd_action is .None
-                || (match_text != "s" && match_text != "f")
-                || !child_current || !parent_current
-            if !child_current || !parent_current {
-                unresolved_fks.push(UnresolvedFk {
-                    child_table: child_table.clone(),
-                    parent_table: parent_table.clone(),
-                    parent_in_catalog: parent_current,
-                    on_update: upd_action,
-                })
-            }
-            let on_delete: FkAction = action ?? FkAction.NoAction
-            let on_update: FkAction = upd_action ?? FkAction.NoAction
-            let child_cols: Vec<str> = []
-            let parent_cols: Vec<str> = []
-            let set_cols: Vec<str> = []
-            let j: u64 = i
-            while j < fk_rows.len() {
-                let same_schema: bool = (row_text(fk_rows[j].clone(), 8u64) ?? "") == child_schema
-                let same_child: bool = (row_text(fk_rows[j].clone(), 0u64) ?? "") == child_table
-                let same_name: bool = (row_text(fk_rows[j].clone(), 7u64) ?? "") == conname
-                if !same_schema || !same_child || !same_name {
-                    break
-                }
-                match row_text(fk_rows[j].clone(), 5u64) {
-                    .Some(s) => {
-                        child_cols.push(s.clone())
-                        let flag: bool = if 10u64 < fk_rows[j].vals.len() { matron.internal.base.db_true_value(fk_rows[j].vals[10].clone()) } else { true }
-                        if flag {
-                            set_cols.push(s)
-                        }
-                    },
-                    .None => mut_invalid = true,
-                }
-                match row_text(fk_rows[j].clone(), 6u64) {
-                    .Some(s) => parent_cols.push(s),
-                    .None => mut_invalid = true,
-                }
-                j += 1u64
-            }
-            if child_current && parent_current && !mut_invalid {
-                raw_fks.push(ForeignKey {
-                    child_table: child_table.clone(),
-                    parent_table: parent_table.clone(),
-                    child_cols,
-                    parent_cols,
-                    set_cols,
-                    on_delete,
-                    on_update,
-                    full_match: match_text == "f",
-                })
-            } else if child_current && parent_current && mut_invalid {
-                unresolved_fks.push(UnresolvedFk { child_table: child_table.clone(), parent_table: parent_table.clone(), parent_in_catalog: true, on_update: upd_action })
-            }
-            i = j
-            if j == 0u64 { break }
-        }
-        let (fks, bad) = catalog_normalize_fks(tables.clone(), raw_fks, case_insensitive_names)
-        for bi in 0u64..bad.len() {
-            unresolved_fks.push(bad[bi].clone())
-        }
-        return .Ok(catalog_apply_registered_names(Catalog { tables, fks, unresolved_fks }, registered_names.clone(), !is_postgres()))
+    let case_insensitive: bool = !is_postgres()
+    let raw: RawCatalog = if is_postgres() {
+        pg_catalog(tx, move empty)?
+    } else {
+        sqlite_catalog(tx, move empty)?
     }
-    // SQLite
-    for ti in 0u64..tables.len() {
-        let table_name: str = tables[ti].name.clone()
-        let info = match tx_sqlite_table_info(tx, table_name.clone()) {
-            .Ok(v) => v,
-            .Err(_) => return .Err(matron.internal.base.DbFailure {}),
-        }
-        let collations = match tx_sqlite_table_collations(tx, table_name.clone()) {
-            .Ok(v) => v,
-            .Err(_) => return .Err(matron.internal.base.DbFailure {}),
-        }
-        let pk_parts: Vec<PkPart> = []
-        for ri in 0u64..info.len() {
-            let hidden_kind: i64 = if 6u64 < info[ri].vals.len() { matron.internal.base.db_int_value(info[ri].vals[6].clone()) ?? 0i64 } else { 0i64 }
-            if hidden_kind == 1i64 {
-                continue
-            }
-            let generated: bool = hidden_kind == 2i64 || hidden_kind == 3i64
-            let col_name: str = match row_text(info[ri].clone(), 1u64) {
-                .Some(s) => s,
-                .None => return .Err(matron.internal.base.DbFailure {}),
-            }
-            let sql_type: str = row_text(info[ri].clone(), 2u64) ?? ""
-            let notnull: bool = if 3u64 < info[ri].vals.len() { matron.internal.base.db_true_value(info[ri].vals[3].clone()) } else { false }
-            let default_expr: Option<str> = if 4u64 < info[ri].vals.len() {
-                match info[ri].vals[4].clone() {
-                    .Null => Option<str>.None,
-                    .Text(s) => .Some(s),
-                    other => .Some(matron.internal.base.db_value_text(other) ?? ""),
-                }
-            } else {
-                Option<str>.None
-            }
-            let pk_ord: i64 = if 5u64 < info[ri].vals.len() { matron.internal.base.db_int_value(info[ri].vals[5].clone()) ?? 0i64 } else { 0i64 }
-            if pk_ord > 0i64 {
-                pk_parts.push(PkPart { ord: pk_ord, name: col_name.clone() })
-            }
-            let nullable: bool = !notnull && pk_ord == 0i64
-            let collation: str = ""
-            for ci2 in 0u64..collations.len() {
-                if catalog_name_eq(collations[ci2].0, col_name) {
-                    collation = collations[ci2].1.clone()
-                }
-            }
-            tables = catalog_add_column(move tables, table_name, col_name, sql_type, nullable, default_expr, generated, collation, case_insensitive_names)
-        }
-        let pk_names: Vec<str> = catalog_sort_pk(move pk_parts)
-        for pki in 0u64..pk_names.len() {
-            tables = catalog_add_pk(move tables, table_name, pk_names[pki], case_insensitive_names)
-        }
+    let unresolved_fks: Vec<UnresolvedFk> = raw.unresolved_fks.clone()
+    let (fks, bad) = catalog_normalize_fks(raw.tables.clone(), raw.fks.clone(), case_insensitive)
+    for i in 0u64..bad.len() {
+        unresolved_fks.push(bad[i].clone())
     }
-    let raw_fks: Vec<ForeignKey> = []
-    for ti in 0u64..tables.len() {
-        let child_table: str = tables[ti].name.clone()
-        let rows = match tx_sqlite_fks(tx, child_table.clone()) {
-            .Ok(v) => v,
-            .Err(_) => return .Err(matron.internal.base.DbFailure {}),
-        }
-        let i: u64 = 0u64
-        while i < rows.len() {
-            let id_val: matron.internal.base.DbValue = rows[i].vals[0].clone()
-            let id_text: str = matron.internal.base.db_value_text(id_val.clone()) ?? ""
-            let parent_table: str = row_text(rows[i].clone(), 2u64) ?? ""
-            let on_update_text: str = row_text(rows[i].clone(), 5u64) ?? ""
-            let on_delete_text: str = row_text(rows[i].clone(), 6u64) ?? ""
-            let match_text: str = row_text(rows[i].clone(), 7u64) ?? ""
-            let action: Option<FkAction> = parse_sqlite_action(on_delete_text.clone())
-            let upd_action: Option<FkAction> = parse_sqlite_action(on_update_text.clone())
-            let mut_invalid: bool = action is .None
-                || upd_action is .None
-                || (match_text != "NONE" && match_text != "SIMPLE")
-            let on_delete: FkAction = action ?? FkAction.NoAction
-            let on_update: FkAction = upd_action ?? FkAction.NoAction
-            let pairs: Vec<FkPair> = []
-            let j: u64 = i
-            while j < rows.len() {
-                let row_id: str = matron.internal.base.db_value_text(rows[j].vals[0].clone()) ?? ""
-                if row_id != id_text {
-                    break
-                }
-                let child_col: str = row_text(rows[j].clone(), 3u64) ?? ""
-                let parent_col: Option<str> = row_text(rows[j].clone(), 4u64)
-                let seq: i64 = matron.internal.base.db_int_value(rows[j].vals[1].clone()) ?? 0i64
-                pairs.push(FkPair { seq, child: child_col, parent: parent_col })
-                j += 1u64
-            }
-            let ordered: Vec<FkPair> = catalog_sort_pairs(move pairs)
-            let child_cols: Vec<str> = []
-            let parent_cols: Vec<str> = []
-            for k in 0u64..ordered.len() {
-                child_cols.push(ordered[k].child.clone())
-                match ordered[k].parent.clone() {
-                    .Some(pcol) => parent_cols.push(pcol),
-                    .None => parent_cols.push(""),
-                }
-            }
-            // Fill omitted parent columns from the parent primary key by position.
-            let parent_idx: Option<u64> = catalog_tables_find_mode(tables.clone(), parent_table.clone(), case_insensitive_names)
-            if parent_idx is .Some(pi) {
-                let parent_pk: Vec<str> = tables[pi].pk.clone()
-                for ci in 0u64..parent_cols.len() {
-                    if parent_cols[ci].len() == 0u64 {
-                        if ci < parent_pk.len() {
-                            parent_cols[ci] = parent_pk[ci].clone()
-                        } else {
-                            mut_invalid = true
-                        }
-                    }
-                }
-            } else {
-                mut_invalid = true
-            }
-            if !mut_invalid {
-                let set_cols: Vec<str> = child_cols.clone()
-                raw_fks.push(ForeignKey {
-                    child_table: child_table.clone(),
-                    parent_table: parent_table.clone(),
-                    child_cols,
-                    parent_cols,
-                    set_cols,
-                    on_delete,
-                    on_update,
-                    full_match: match_text == "FULL",
-                })
-            } else {
-                unresolved_fks.push(UnresolvedFk {
-                    child_table: child_table.clone(),
-                    parent_table: parent_table.clone(),
-                    parent_in_catalog: catalog_tables_find_mode(tables.clone(), parent_table, case_insensitive_names) is .Some { .. },
-                    on_update: upd_action,
-                })
-            }
-            i = j
-            if j == 0u64 { break }
-        }
-    }
-    let (fks, bad) = catalog_normalize_fks(tables.clone(), raw_fks, case_insensitive_names)
-    for bi in 0u64..bad.len() {
-        unresolved_fks.push(bad[bi].clone())
-    }
-    return .Ok(catalog_apply_registered_names(Catalog { tables, fks, unresolved_fks }, registered_names.clone(), !is_postgres()))
+    .Ok(catalog_apply_registered_names(Catalog { tables: raw.tables.clone(), fks, unresolved_fks }, registered_names, case_insensitive))
 }
 
 pub fn catalog_table_clone(cat: Catalog, name: str) -> Option<CatalogTable> {

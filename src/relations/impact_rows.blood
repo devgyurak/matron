@@ -1,0 +1,114 @@
+/// Rows of a delete impact and how to find them.
+namespace matron.internal.relations
+
+priv fn make_impact_row(
+    table: matron.internal.db.CatalogTable,
+    vals: Vec<matron.internal.base.DbValue>,
+    is_root: bool,
+) -> Option<ImpactRow> {
+    if table.pk.len() == 0u64 || vals.len() != table.columns.len() {
+        return .None
+    }
+    let cols: Vec<str> = matron.internal.db.catalog_column_names(table.clone())
+    let pk_vals: Vec<matron.internal.base.DbValue> = []
+    let key_text: str = ""
+    let key_fp: str = ""
+    for i in 0u64..table.pk.len() {
+        let idx: u64 = match matron.internal.db.catalog_column_index(table, table.pk[i]) {
+            .Some(n) => n,
+            .None => return .None,
+        }
+        let v: matron.internal.base.DbValue = vals[idx].clone()
+        let text: str = match matron.internal.base.db_value_text(v.clone()) {
+            .Some(s) => s,
+            .None => return .None,
+        }
+        if i > 0u64 {
+            key_text.push("|")
+            key_fp.push("|")
+        }
+        if table.pk.len() > 1u64 {
+            key_text.push("${text.len()}:")
+        }
+        key_text.push(text.clone())
+        key_fp.push(matron.internal.base.db_value_fingerprint(v.clone()))
+        pk_vals.push(v)
+    }
+    .Some(ImpactRow {
+        table: table.name.clone(),
+        key_text,
+        key_fp,
+        pk_cols: table.pk.clone(),
+        pk_vals,
+        cols,
+        vals: vals.clone(),
+        is_root,
+    })
+}
+
+priv fn impact_row_col_index(row: ImpactRow, name: str) -> Option<u64> {
+    for i in 0u64..row.cols.len() {
+        if row.cols[i] == name {
+            return .Some(i)
+        }
+    }
+    for i in 0u64..row.cols.len() {
+        if matron.internal.db.catalog_name_eq(row.cols[i], name) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn impact_row_by_col(row: ImpactRow, name: str) -> Option<matron.internal.base.DbValue> {
+    for i in 0u64..row.cols.len() {
+        if row.cols[i] == name {
+            return .Some(row.vals[i].clone())
+        }
+    }
+    for i in 0u64..row.cols.len() {
+        if matron.internal.db.catalog_name_eq(row.cols[i], name) {
+            return .Some(row.vals[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn impact_deleted_index(list: Vec<ImpactRow>, table: str, key_fp: str) -> Option<u64> {
+    for i in 0u64..list.len() {
+        if list[i].table == table && list[i].key_fp == key_fp {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn impact_updated_index(list: Vec<ImpactUpdateRow>, table: str, key_fp: str) -> Option<u64> {
+    for i in 0u64..list.len() {
+        if list[i].row.table == table && list[i].row.key_fp == key_fp {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn fk_filters_for_parent(
+    fk: matron.internal.db.ForeignKey,
+    parent_row: ImpactRow,
+) -> Option<Vec<(str, matron.internal.base.DbValue)>> {
+    if fk.child_cols.len() != fk.parent_cols.len() || fk.child_cols.len() == 0u64 {
+        return .None
+    }
+    let filters: Vec<(str, matron.internal.base.DbValue)> = []
+    for i in 0u64..fk.parent_cols.len() {
+        let v = match impact_row_by_col(parent_row, fk.parent_cols[i]) {
+            .Some(value) => value,
+            .None => return .None,
+        }
+        if v is .Null {
+            return .None
+        }
+        filters.push((fk.child_cols[i].clone(), v))
+    }
+    .Some(filters)
+}

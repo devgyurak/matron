@@ -1,0 +1,218 @@
+/// Reads the catalog of PostgreSQL.
+namespace matron.internal.db
+
+/// Columns, primary keys and foreign keys of the current schema.
+priv fn pg_catalog(tx: sql.Tx, move tables: Vec<CatalogTable>) -> Result<RawCatalog, matron.internal.base.DbFailure> needs { sql.Db } {
+    let with_columns: Vec<CatalogTable> = pg_add_columns(tx, move tables)?
+    let with_keys: Vec<CatalogTable> = pg_add_primary_keys(tx, move with_columns)?
+    let (fks, unresolved_fks) = pg_foreign_keys(tx)?
+    .Ok(RawCatalog { tables: with_keys, fks, unresolved_fks })
+}
+
+priv fn pg_add_columns(tx: sql.Tx, move tables: Vec<CatalogTable>) -> Result<Vec<CatalogTable>, matron.internal.base.DbFailure> needs { sql.Db } {
+    let cols = match tx_pg_columns(tx) {
+        .Ok(v) => v,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    for i in 0u64..cols.len() {
+        let table_name: str = match row_text(cols[i].clone(), 0u64) {
+            .Some(s) => s,
+            .None => return .Err(matron.internal.base.DbFailure {}),
+        }
+        let col_name: str = match row_text(cols[i].clone(), 1u64) {
+            .Some(s) => s,
+            .None => return .Err(matron.internal.base.DbFailure {}),
+        }
+        let sql_type: str = if 5u64 < cols[i].vals.len() { row_text(cols[i].clone(), 5u64) ?? "" } else { "" }
+        let generated: bool = if 6u64 < cols[i].vals.len() { matron.internal.base.db_true_value(cols[i].vals[6].clone()) } else { false }
+        let collation: str = if 7u64 < cols[i].vals.len() { row_text(cols[i].clone(), 7u64) ?? "" } else { "" }
+        let nullable: bool = if 2u64 < cols[i].vals.len() { !matron.internal.base.db_true_value(cols[i].vals[2].clone()) } else { true }
+        let has_default: bool = if 3u64 < cols[i].vals.len() { matron.internal.base.db_true_value(cols[i].vals[3].clone()) } else { false }
+        let default_expr: Option<str> = if has_default {
+            match cols[i].vals[4].clone() {
+                .Text(s) => .Some(s),
+                _ => .Some("NULL"),
+            }
+        } else {
+            Option<str>.None
+        }
+        tables = catalog_add_column(move tables, table_name.clone(), col_name.clone(), sql_type, nullable, default_expr, generated, collation, false)
+    }
+    .Ok(tables)
+}
+
+priv fn pg_add_primary_keys(tx: sql.Tx, move tables: Vec<CatalogTable>) -> Result<Vec<CatalogTable>, matron.internal.base.DbFailure> needs { sql.Db } {
+    let pks = match tx_pg_pks(tx) {
+        .Ok(v) => v,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    for i in 0u64..pks.len() {
+        let table_name: str = match row_text(pks[i].clone(), 0u64) {
+            .Some(s) => s,
+            .None => return .Err(matron.internal.base.DbFailure {}),
+        }
+        let col_name: str = match row_text(pks[i].clone(), 1u64) {
+            .Some(s) => s,
+            .None => return .Err(matron.internal.base.DbFailure {}),
+        }
+        tables = catalog_add_pk(move tables, table_name, col_name, false)
+    }
+    .Ok(tables)
+}
+
+/// Foreign keys inside the current schema, and those Matron cannot follow. The query returns one row
+/// per column; rows of one constraint are next to each other.
+priv fn pg_foreign_keys(tx: sql.Tx) -> Result<(Vec<ForeignKey>, Vec<UnresolvedFk>), matron.internal.base.DbFailure> needs { sql.Db } {
+    let current_schema: str = match tx_current_schema(tx) {
+        .Ok(s) => s,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let unresolved_fks: Vec<UnresolvedFk> = []
+    let fk_rows = match tx_pg_fks(tx) {
+        .Ok(v) => v,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let raw_fks: Vec<ForeignKey> = []
+    let i: u64 = 0u64
+    while i < fk_rows.len() {
+        let child_table: str = match row_text(fk_rows[i].clone(), 0u64) {
+            .Some(s) => s,
+            .None => return .Err(matron.internal.base.DbFailure {}),
+        }
+        let parent_table: str = match row_text(fk_rows[i].clone(), 1u64) {
+            .Some(s) => s,
+            .None => return .Err(matron.internal.base.DbFailure {}),
+        }
+        let del_text: str = row_text(fk_rows[i].clone(), 2u64) ?? ""
+        let upd_text: str = row_text(fk_rows[i].clone(), 3u64) ?? ""
+        let match_text: str = row_text(fk_rows[i].clone(), 4u64) ?? ""
+        let conname: str = match row_text(fk_rows[i].clone(), 7u64) {
+            .Some(s) => s,
+            .None => return .Err(matron.internal.base.DbFailure {}),
+        }
+        let child_schema: str = row_text(fk_rows[i].clone(), 8u64) ?? ""
+        let parent_schema: str = row_text(fk_rows[i].clone(), 9u64) ?? ""
+        let child_current: bool = child_schema == current_schema
+        let parent_current: bool = parent_schema == current_schema
+        let action: Option<FkAction> = parse_pg_action(del_text.clone())
+        let upd_action: Option<FkAction> = parse_pg_action(upd_text.clone())
+        let invalid: bool = action is .None
+            || upd_action is .None
+            || (match_text != "s" && match_text != "f")
+            || !child_current || !parent_current
+        if !child_current || !parent_current {
+            unresolved_fks.push(UnresolvedFk {
+                child_table: child_table.clone(),
+                parent_table: parent_table.clone(),
+                parent_in_catalog: parent_current,
+                on_update: upd_action,
+            })
+        }
+        let on_delete: FkAction = action ?? FkAction.NoAction
+        let on_update: FkAction = upd_action ?? FkAction.NoAction
+        let child_cols: Vec<str> = []
+        let parent_cols: Vec<str> = []
+        let set_cols: Vec<str> = []
+        let j: u64 = i
+        while j < fk_rows.len() {
+            let same_schema: bool = (row_text(fk_rows[j].clone(), 8u64) ?? "") == child_schema
+            let same_child: bool = (row_text(fk_rows[j].clone(), 0u64) ?? "") == child_table
+            let same_name: bool = (row_text(fk_rows[j].clone(), 7u64) ?? "") == conname
+            if !same_schema || !same_child || !same_name {
+                break
+            }
+            match row_text(fk_rows[j].clone(), 5u64) {
+                .Some(s) => {
+                    child_cols.push(s.clone())
+                    let flag: bool = if 10u64 < fk_rows[j].vals.len() { matron.internal.base.db_true_value(fk_rows[j].vals[10].clone()) } else { true }
+                    if flag {
+                        set_cols.push(s)
+                    }
+                },
+                .None => invalid = true,
+            }
+            match row_text(fk_rows[j].clone(), 6u64) {
+                .Some(s) => parent_cols.push(s),
+                .None => invalid = true,
+            }
+            j += 1u64
+        }
+        if child_current && parent_current && !invalid {
+            raw_fks.push(ForeignKey {
+                child_table: child_table.clone(),
+                parent_table: parent_table.clone(),
+                child_cols,
+                parent_cols,
+                set_cols,
+                on_delete,
+                on_update,
+                full_match: match_text == "f",
+            })
+        } else if child_current && parent_current && invalid {
+            unresolved_fks.push(UnresolvedFk { child_table: child_table.clone(), parent_table: parent_table.clone(), parent_in_catalog: true, on_update: upd_action })
+        }
+        i = j
+        if j == 0u64 { break }
+    }
+    .Ok((raw_fks, unresolved_fks))
+}
+
+/// PostgreSQL columns with nullability and default presence.
+pub fn tx_pg_columns(tx: sql.Tx) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 920u64)
+    b.lit("SELECT c.relname, a.attname, CASE WHEN a.attnotnull THEN 1 ELSE 0 END, CASE WHEN ad.adnum IS NULL THEN 0 ELSE 1 END, COALESCE(pg_get_expr(ad.adbin, ad.adrelid), ''), format_type(a.atttypid, a.atttypmod), CASE WHEN a.attgenerated <> '' THEN 1 ELSE 0 END, COALESCE(pc.collname, '') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum LEFT JOIN pg_collation pc ON pc.oid = a.attcollation WHERE c.relkind IN ('r','p') AND n.nspname = current_schema() AND a.attnum > 0 AND NOT a.attisdropped ORDER BY c.relname, a.attnum")
+    match tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => .Ok(rows),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+/// PostgreSQL primary-key columns in key order.
+priv fn tx_pg_pks(tx: sql.Tx) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 500u64)
+    b.lit("SELECT c.relname, a.attname FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON true JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum WHERE con.contype = 'p' AND n.nspname = current_schema() ORDER BY c.relname, k.ord")
+    match tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => .Ok(rows),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+/// PostgreSQL foreign keys with ordered child/parent column pairs.
+priv fn tx_pg_fks(tx: sql.Tx) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
+    let b = sql.begin(8u64, 1200u64)
+    b.lit("SELECT child_rel.relname, parent_rel.relname, con.confdeltype::text, con.confupdtype::text, con.confmatchtype::text, ca.attname, pa.attname, con.conname, cns.nspname, pns.nspname, CASE WHEN con.confdelsetcols IS NULL OR u.child_attnum = ANY(con.confdelsetcols) THEN 1 ELSE 0 END FROM pg_constraint con JOIN pg_class child_rel ON child_rel.oid = con.conrelid JOIN pg_class parent_rel ON parent_rel.oid = con.confrelid JOIN pg_namespace cns ON cns.oid = child_rel.relnamespace JOIN pg_namespace pns ON pns.oid = parent_rel.relnamespace LEFT JOIN pg_constraint pcon ON pcon.oid = con.conparentid JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS u(child_attnum, parent_attnum, ord) ON true JOIN pg_attribute ca ON ca.attrelid = con.conrelid AND ca.attnum = u.child_attnum JOIN pg_attribute pa ON pa.attrelid = con.confrelid AND pa.attnum = u.parent_attnum WHERE con.contype = 'f' AND (con.conparentid = 0 OR (pcon.conrelid = con.conrelid AND pns.nspname = current_schema())) AND (cns.nspname = current_schema() OR pns.nspname = current_schema()) ORDER BY cns.nspname, child_rel.relname, con.conname, u.ord")
+    match tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => .Ok(rows),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+/// Current PostgreSQL schema name (empty string on SQLite).
+priv fn tx_current_schema(tx: sql.Tx) -> Result<str, matron.internal.base.DbFailure> needs { sql.Db } {
+    if !is_postgres() {
+        return .Ok("")
+    }
+    let b = sql.begin(2u64, 64u64)
+    b.lit("SELECT current_schema()")
+    let rows = match tx_run_rows(tx, b.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    match rows[0].vals[0].clone() {
+        .Text(s) => .Ok(s),
+        .Null => .Ok(""),
+        _ => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+priv fn parse_pg_action(s: str) -> Option<FkAction> {
+    if s == "a" { .Some(FkAction.NoAction) }
+    else if s == "r" { .Some(FkAction.Restrict) }
+    else if s == "c" { .Some(FkAction.Cascade) }
+    else if s == "n" { .Some(FkAction.SetNull) }
+    else if s == "d" { .Some(FkAction.SetDefault) }
+    else { .None }
+}

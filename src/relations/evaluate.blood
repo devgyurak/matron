@@ -1,0 +1,145 @@
+/// Asks Policy about every table in a delete impact.
+namespace matron.internal.relations
+
+pub struct TableGate {
+    priv table: str,
+    priv read_allowed: bool,
+    priv delete_allowed: bool,
+    priv update_allowed: bool,
+    /// Permits for the changes this table needs; `None` when it needs none or Policy denied it.
+    priv delete: Option<matron.internal.access.Permit>,
+    priv update: Option<matron.internal.access.Permit>,
+}
+
+pub struct ImpactEvaluation {
+    priv policy_failed: bool,
+    priv policy_denied: bool,
+    priv unresolved: bool,
+    priv limit_exceeded: bool,
+    priv has_blocking: bool,
+    priv allow_delete: bool,
+    priv gates: Vec<TableGate>,
+}
+
+priv fn gate_find(list: Vec<TableGate>, table: str) -> Option<TableGate> {
+    for i in 0u64..list.len() {
+        if list[i].table == table {
+            return .Some(list[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn impact_table_gate(eval: ImpactEvaluation, table: str) -> TableGate {
+    match gate_find(eval.gates.clone(), table) {
+        .Some(g) => g,
+        .None => TableGate { table: table.clone(), read_allowed: false, delete_allowed: false, update_allowed: false, delete: .None, update: .None },
+    }
+}
+
+priv fn impact_has_deleted_table(impact: DeleteImpact, table: str) -> bool {
+    for i in 0u64..impact.deleted.len() {
+        if impact.deleted[i].table == table {
+            return true
+        }
+    }
+    false
+}
+
+priv fn impact_has_updated_table(impact: DeleteImpact, table: str) -> bool {
+    for i in 0u64..impact.updated.len() {
+        if impact.updated[i].row.table == table {
+            return true
+        }
+    }
+    false
+}
+
+priv fn impact_collect_tables(impact: DeleteImpact) -> Vec<str> {
+    let tables: Vec<str> = []
+    for i in 0u64..impact.deleted.len() {
+        matron.internal.base.push_unique_str(mut tables, impact.deleted[i].table.clone())
+    }
+    for i in 0u64..impact.updated.len() {
+        matron.internal.base.push_unique_str(mut tables, impact.updated[i].row.table.clone())
+    }
+    for i in 0u64..impact.blocking.len() {
+        matron.internal.base.push_unique_str(mut tables, impact.blocking[i].row.table.clone())
+    }
+    tables
+}
+
+priv fn evaluation_failed() -> ImpactEvaluation {
+    ImpactEvaluation {
+        policy_failed: true,
+        policy_denied: false,
+        unresolved: false,
+        limit_exceeded: false,
+        has_blocking: false,
+        allow_delete: false,
+        gates: [],
+    }
+}
+
+/// Ask Policy for Read on every affected table, Delete on cascaded tables and Update on
+/// SET NULL/SET DEFAULT tables. Unregistered tables are asked by name as well.
+pub fn evaluate_impact(who: matron.Principal, impact: DeleteImpact) -> ImpactEvaluation needs { matron.Policy } {
+    if impact.unresolved || impact.limit_exceeded {
+        return ImpactEvaluation {
+            policy_failed: false,
+            policy_denied: impact.policy_denied,
+            unresolved: impact.unresolved,
+            limit_exceeded: impact.limit_exceeded,
+            has_blocking: impact.blocking.len() > 0u64,
+            allow_delete: false,
+            gates: [],
+        }
+    }
+    let tables: Vec<str> = impact_collect_tables(impact.clone())
+    let gates: Vec<TableGate> = []
+    let policy_denied: bool = impact.policy_denied
+    for i in 0u64..tables.len() {
+        let table: str = tables[i].clone()
+        let read_allowed: bool = match matron.internal.access.decide(who, matron.Action.Read, table) {
+            .Allowed(_) => true,
+            .Denied => false,
+            .Failed => return evaluation_failed(),
+        }
+        let delete_allowed: bool = true
+        let delete: Option<matron.internal.access.Permit> = .None
+        if impact_has_deleted_table(impact, table.clone()) {
+            match matron.internal.access.decide(who, matron.Action.Delete, table) {
+                .Allowed(p) => delete = .Some(p),
+                .Denied => {
+                    delete_allowed = false
+                    policy_denied = true
+                },
+                .Failed => return evaluation_failed(),
+            }
+        }
+        let update_allowed: bool = true
+        let update: Option<matron.internal.access.Permit> = .None
+        if impact_has_updated_table(impact, table.clone()) {
+            match matron.internal.access.decide(who, matron.Action.Update, table) {
+                .Allowed(p) => update = .Some(p),
+                .Denied => {
+                    update_allowed = false
+                    policy_denied = true
+                },
+                .Failed => return evaluation_failed(),
+            }
+        }
+        gates.push(TableGate { table, read_allowed, delete_allowed, update_allowed, delete, update })
+    }
+    let has_blocking: bool = impact.blocking.len() > 0u64
+    let allow_delete: bool = !policy_denied && !has_blocking && !impact.unresolved && !impact.limit_exceeded
+    ImpactEvaluation {
+        policy_failed: false,
+        policy_denied,
+        unresolved: impact.unresolved,
+        limit_exceeded: impact.limit_exceeded,
+        has_blocking,
+        allow_delete,
+        gates,
+    }
+}

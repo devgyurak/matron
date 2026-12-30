@@ -1,0 +1,87 @@
+/// Checks at start: a wrong setting or a missing table stops the app instead of failing a request.
+namespace matron
+
+/// The first reason not to start, checked in this order: settings, registrations, strategies, tables.
+priv fn start_error() -> Option<str> needs { Site, Identity, Policy, sql.Db } {
+    let login_url: str = Site.login_url()
+    if !valid_login_url(login_url) {
+        return .Some("Site.login_url must start with a single / or be an absolute http(s) URL")
+    }
+    let models: Vec<Model> = Site.models()
+    if matron.internal.model.validate_models(models) is .Some(message) {
+        return .Some(message)
+    }
+    if Policy.validate() is .Some(message) {
+        return .Some(message)
+    }
+    if matron.internal.model.validate_pages(Site.pages()) is .Some(message) {
+        return .Some(message)
+    }
+    if Identity.validate() is .Some(message) {
+        return .Some(message)
+    }
+    if write_tables_error(models) is .Some(message) {
+        return .Some(message)
+    }
+    let form_limit: u64 = Site.max_form_bytes()
+    if form_limit == 0u64 {
+        return .Some("Site.max_form_bytes must be positive")
+    }
+    session_tables_error()
+}
+
+/// Writes need a CSRF key, the change log and the row revisions.
+priv fn write_tables_error(models: Vec<Model>) -> Option<str> needs { Site, sql.Db } {
+    let has_writes: bool = false
+    for i in 0u64..models.len() {
+        if matron.internal.model.has_form(models[i]) || matron.internal.model.has_actions(models[i]) {
+            has_writes = true
+        }
+    }
+    if has_writes {
+        if !matron.internal.session.csrf_key_valid(Site.csrf_key()) {
+            return .Some("Site.csrf_key must be at least 32 bytes when a model has form fields")
+        }
+        let log_cols: Vec<str> = ["at", "actor_id", "actor_label", "action", "table_name", "row_key", "columns"]
+        if !matron.internal.db.table_has_columns(CHANGE_LOG_TABLE, log_cols.view_of()) {
+            return .Some("Matron table matron_change_log is missing or has the wrong columns; run matron.migrations(start_version)")
+        }
+        let version_cols: Vec<str> = ["table_name", "row_key", "revision"]
+        if !matron.internal.db.table_has_columns(ROW_VERSIONS_TABLE, version_cols.view_of()) {
+            return .Some("Matron table matron_row_versions is missing or has the wrong columns; run matron.migrations(start_version)")
+        }
+    }
+    .None
+}
+
+/// The built-in login needs a CSRF key, its tables, and the role table when Policy reads roles.
+priv fn session_tables_error() -> Option<str> needs { Site, Identity, Policy, sql.Db } {
+    if Identity.session_enabled() {
+        if !matron.internal.session.csrf_key_valid(Site.csrf_key()) {
+            return .Some("Site.csrf_key must be at least 32 bytes when Identity.session_enabled is true")
+        }
+        let required: Vec<str> = Identity.required_tables()
+        for i in 0u64..required.len() {
+            let t: str = required[i]
+            let ok: bool = if t == ADMIN_ACCOUNTS_TABLE {
+                matron.internal.db.table_has_columns(t, ["username", "label", "password_salt", "password_hash"])
+            } else if t == ADMIN_SESSIONS_TABLE {
+                matron.internal.db.table_has_columns(t, ["token_hash", "username", "label", "expires_at", "credential_hash"])
+            } else {
+                matron.internal.db.table_exists(t)
+            }
+            if !ok {
+                return .Some("Matron table ${t} is missing or has the wrong columns; run matron.migrations(start_version)")
+            }
+        }
+        if Policy.roles_required() {
+            if !matron.internal.db.table_has_columns(ADMIN_ROLES_TABLE, ["username", "role"]) {
+                return .Some("Matron table matron_admin_roles is missing or has the wrong columns; run matron.role_migrations(start_version) and matron.role_fk_migration(next_free_version) when Session and Policy.ByRole are combined")
+            }
+            if !matron.internal.db.roles_account_fk_present() {
+                return .Some("Matron table matron_admin_roles needs its account foreign key; run matron.role_fk_migration(next_free_version)")
+            }
+        }
+    }
+    .None
+}
