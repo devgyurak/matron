@@ -17,7 +17,7 @@ pub fn screen_new_get(
     let _ = req
     let fields = matron.internal.records.form_fields_for(m, false)
     let initial = form_initial_values(fields)
-    let title: str = "New: ${matron.internal.model.display_name(m.meta.table)}"
+    let title: str = "New: ${table_label(m.meta.table)}"
     form_response(
         m,
         who,
@@ -68,7 +68,7 @@ pub fn screen_new_post(
             m,
             who,
             200u16,
-            "New: ${matron.internal.model.display_name(m.meta.table)}",
+            "New: ${table_label(m.meta.table)}",
             new_url(m.meta.table),
             .None,
             fields,
@@ -92,7 +92,7 @@ pub fn screen_new_post(
                 m,
                 who,
                 400u16,
-                "New: ${matron.internal.model.display_name(m.meta.table)}",
+                "New: ${table_label(m.meta.table)}",
                 new_url(m.meta.table),
                 .None,
                 fields,
@@ -136,7 +136,7 @@ pub fn screen_new_post(
                 m,
                 who,
                 400u16,
-                "New: ${matron.internal.model.display_name(m.meta.table)}",
+                "New: ${table_label(m.meta.table)}",
                 new_url(m.meta.table),
                 .None,
                 fields,

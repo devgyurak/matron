@@ -48,6 +48,20 @@ $body
 """
 }
 
+/// The name of a registered table on the screens. Two tables that would look the same keep the exact
+/// name.
+priv fn table_label(table: str) -> str needs { matron.Site } {
+    let label: str = matron.internal.model.display_name(table)
+    let models: Vec<matron.Model> = matron.Site.models()
+    for i in 0u64..models.len() {
+        let other: str = models[i].meta.table.clone()
+        if other != table && matron.internal.model.display_name(other) == label {
+            return table.clone()
+        }
+    }
+    label
+}
+
 priv fn brand(theme: matron.Theme) -> html.Html {
     let logo: html.Html = theme_logo(theme)
     html"<a class=\"matron-brand\" href=\"/\">$logo<span>${theme.name}</span></a>"

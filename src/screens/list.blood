@@ -108,7 +108,7 @@ pub fn screen_list(
     let above: html.Html = matron.Views.above_list(m.meta.table)
     let table_html = render_list_table(m, rows)
     let search = search_form(m, query.term)
-    let title: str = matron.internal.model.display_name(m.meta.table)
+    let title: str = table_label(m.meta.table)
     let pager: html.Html = if total == 0u64 {
         html"<p class=\"matron-empty\">No rows.</p>"
     } else {
@@ -153,14 +153,14 @@ pub struct IndexEntry {
 
 pub fn screen_index(
     entries: Vec<IndexEntry>,
-    who: matron.Principal,
+    nav: Nav,
 ) -> http.Response needs { matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
     let theme: matron.Theme = matron.Site.theme()
     let banner: html.Html = matron.Views.top_banner()
     let links: Vec<html.Html> = []
     for i in 0u64..entries.len() {
         let table: str = entries[i].table.clone()
-        let name: str = matron.internal.model.display_name(table)
+        let name: str = table_label(table)
         let href: str = list_base_url(table)
         let create: html.Html = if entries[i].can_create {
             let new_href: str = new_url(table)
@@ -180,9 +180,5 @@ pub fn screen_index(
 <div class="matron-head"><h1>$title</h1></div>
 <div class="matron-panel"><h2>Tables</h2>$body</div>
 """
-    let nav: Nav = match nav_for(who, "/") {
-        .Ok(n) => n,
-        .Err(res) => return res,
-    }
     matron.internal.web.html_response(200u16, page_shell(theme, "Start", banner, content, nav))
 }

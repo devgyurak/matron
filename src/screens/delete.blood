@@ -135,7 +135,7 @@ priv fn render_delete_page(
     let cancel: str = detail_url(m.meta.table.clone(), raw_id.clone())
     let table_name: str = m.meta.table.clone()
     let key: str = raw_id.clone()
-    let list: str = matron.internal.model.display_name(table_name)
+    let list: str = table_label(table_name)
     let title: str = "Delete: ${list}"
     let sections: html.Html = if eval.unresolved || eval.limit_exceeded {
         html""

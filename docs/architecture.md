@@ -84,7 +84,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 - The menu asks `Policy.allows` with `Read` for every registered table and `Policy.allows_page` for
   every registered page. This happens before list, detail, form, delete-preview, action and page
   renderer database queries, so a policy that fails for any of them answers `503` without touching
-  application rows.
+  application rows. When it denies the table of the request, the answer is `403`, although the route
+  was allowed just before.
 - Registered table screens and custom `Views` areas are reached only after both strategies
   allow the request. Unknown tables still run Policy before `404`.
 - Every response Matron produces carries `Content-Security-Policy` with `default-src 'none'`
@@ -631,7 +632,8 @@ key.
   `--matron-muted` and `--matron-border` sets it for both, so it should set all five. The accent
   needs one value: the theme derives readable link and button text colours from it.
 - A table or column without a label is shown by its name with spaces for underscores and a capital
-  first letter (`stock_alerts` becomes "Stock alerts").
+  first letter (`stock_alerts` becomes "Stock alerts"). Two registered tables that would read the same
+  keep their exact names, and the delete preview always shows the exact name too.
 - Error pages use the default theme without the app's name, accent and extra CSS, because they must
   not depend on a service that may have failed.
 - `Identity` and `Policy` are app-provided services; `Policy.ReadOnly` is built in. No default

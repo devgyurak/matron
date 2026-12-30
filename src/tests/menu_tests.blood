@@ -119,6 +119,81 @@ priv layer MenuFailPolicy: Policy {
     }
 }
 
+/// Two tables whose names read the same.
+@derive(sql.Table)
+@sql.Table(name: "menu__items")
+priv struct MenuTwin {
+    priv id: i64,
+}
+
+priv layer MenuTwinSite: Site {
+    fn models() -> Vec<Model> {
+        let i = MenuItem.c()
+        let t = MenuTwin.c()
+        [matron.model<MenuItem>(.{ list: [matron.col(i.id)] }), matron.model<MenuTwin>(.{ list: [matron.col(t.id)] })]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+/// Reads everything and cannot decide about anything else.
+priv layer MenuReadElseFailPolicy: Policy {
+    fn allows(_who: Principal, action: Action, _table: str) -> bool fails { AuthError } {
+        if action is .Read {
+            return true
+        }
+        fail AuthError { message: "policy down" }
+    }
+
+    fn allows_page(_who: Principal, _page: str) -> bool {
+        false
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+/// Allows the first `allowed` questions and denies the rest, like a permission withdrawn meanwhile.
+priv layer MenuWithdrawnPolicy(allowed: u64): Policy {
+    let counter: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0u64)
+
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        counter.with(|mut n: u64| -> u64 { n += 1u64; n }) <= allowed
+    }
+
+    fn allows_page(_who: Principal, _page: str) -> bool {
+        false
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
 priv fn menu_setup() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("CREATE TABLE menu_items (id INTEGER PRIMARY KEY, full_name TEXT NOT NULL); CREATE TABLE menu_secrets (id INTEGER PRIMARY KEY, full_name TEXT NOT NULL); INSERT INTO menu_items VALUES (1, 'One')")?
     let _ = sql.migrate(migrations(1i64))?
@@ -221,4 +296,39 @@ test "given names of tables and columns, when they are displayed, then underscor
     assert matron.internal.model.display_name("___") == "___"
     assert matron.internal.model.display_name("") == ""
     assert matron.internal.model.display_name("\u{c0c1}\u{d488}_a") == "\u{c0c1}\u{d488} a"
+}
+
+test "given read is withdrawn during a request, when the list builds its menu, then it answers 403" {
+    // Given: the first question is the one of the route
+    provide { MenuSite, MenuIdentity, MenuWithdrawnPolicy(1u64), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        menu_setup()?
+        // When
+        let res = write_get("/menu_items")
+        // Then
+        assert res.status == 403u16
+        assert !write_body(res).contains("One")
+    }
+}
+
+test "given tables without a form, when the start screen renders, then it does not ask who may create" {
+    // Given
+    provide { MenuTwinSite, MenuIdentity, MenuReadElseFailPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        // When
+        let res = write_get("/")
+        // Then
+        assert res.status == 200u16
+        assert write_body(res).contains("href=\"/menu_items\"")
+    }
+}
+
+test "given two tables whose names read the same, when the menu renders, then it shows the exact names" {
+    // Given
+    provide { MenuTwinSite, MenuIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        // When
+        let body = write_body(write_get("/"))
+        // Then
+        assert body.contains(">menu_items</a>")
+        assert body.contains(">menu__items</a>")
+        assert !body.contains("Menu items")
+    }
 }

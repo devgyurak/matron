@@ -5,6 +5,9 @@ namespace matron.internal.screens
 pub struct Nav {
     priv menu: html.Html,
     priv session: html.Html,
+    /// The tables of the menu: the principal may read them.
+    pub tables: Vec<str>,
+    pub has_page: bool,
 }
 
 priv fn menu_link(href: str, label: str, current: str) -> html.Html {
@@ -22,12 +25,19 @@ pub fn nav_for(
     current: str,
 ) -> Result<Nav, http.Response> needs { matron.Site, matron.Policy, matron.Identity, std.sys.Clock } {
     let tables: Vec<html.Html> = []
+    let readable: Vec<str> = []
     let models: Vec<matron.Model> = matron.Site.models()
     for i in 0u64..models.len() {
         let table: str = models[i].meta.table.clone()
         match matron.internal.access.decide(who, .Read, table) {
-            .Allowed(_) => tables.push(menu_link(list_base_url(table), matron.internal.model.display_name(table), current)),
-            .Denied => {},
+            .Allowed(_) => {
+                tables.push(menu_link(list_base_url(table), table_label(table), current))
+                readable.push(table)
+            },
+            .Denied => if list_base_url(table) == current {
+                // The route was allowed a moment ago. The later answer counts.
+                return .Err(gate_error_page(403u16, "Forbidden", "You may not read this table."))
+            },
             .Failed => return .Err(gate_error_page(503u16, "Service unavailable", "Policy could not decide.")),
         }
     }
@@ -52,7 +62,7 @@ pub fn nav_for(
     } else {
         html""
     }
-    .Ok(Nav { menu: html"$table_menu$page_menu", session: session_nav(who) })
+    .Ok(Nav { menu: html"$table_menu$page_menu", session: session_nav(who), tables: readable, has_page: links.len() > 0u64 })
 }
 
 /// The frame around the content of a custom page.

@@ -94,40 +94,35 @@ priv fn gate_model_index(models: Vec<Model>, table: str) -> Option<u64> {
 
 priv fn gate_index(who: Principal) -> http.Response needs { Site, Identity, Policy, Views, std.sys.Clock } {
     let models: Vec<Model> = Site.models()
-    let has_page: bool = match (try matron.internal.access.pages_any_allowed(who.clone())) {
-        .Ok(v) => v,
-        .Err(_) => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    let nav: matron.internal.screens.Nav = match matron.internal.screens.nav_for(who, "/") {
+        .Ok(n) => n,
+        .Err(res) => return res,
     }
-    if models.len() == 0u64 {
-        if !has_page {
-            match matron.internal.access.decide(who, Action.Read, "") {
-                .Denied => return matron.internal.screens.gate_error_page(403u16, "Forbidden", "You may not read this table."),
-                .Failed => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
-                .Allowed(_) => {},
-            }
-        }
-    }
-    let allowed: Vec<matron.internal.screens.IndexEntry> = []
-    for i in 0u64..models.len() {
-        match matron.internal.access.decide(who, Action.Read, models[i].meta.table) {
-            .Allowed(_) => {
-                let create = match gate_optional(who, Action.Create, models[i].meta.table) {
-                    .Ok(p) => p,
-                    .Err(res) => return res,
-                }
-                allowed.push(matron.internal.screens.IndexEntry {
-                    table: models[i].meta.table.clone(),
-                    can_create: create is .Some && matron.internal.model.has_form(models[i]),
-                })
-            },
-            .Denied => {},
+    if models.len() == 0u64 && !nav.has_page {
+        match matron.internal.access.decide(who, Action.Read, "") {
+            .Denied => return matron.internal.screens.gate_error_page(403u16, "Forbidden", "You may not read this table."),
             .Failed => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            .Allowed(_) => {},
         }
     }
-    if models.len() > 0u64 && allowed.len() == 0u64 && !has_page {
+    if models.len() > 0u64 && nav.tables.len() == 0u64 && !nav.has_page {
         return matron.internal.screens.gate_error_page(403u16, "Forbidden", "You may not read this table.")
     }
-    matron.internal.screens.screen_index(allowed, who)
+    let entries: Vec<matron.internal.screens.IndexEntry> = []
+    for i in 0u64..models.len() {
+        let table: str = models[i].meta.table.clone()
+        if nav.tables.contains(table) {
+            let can_create: bool = false
+            if matron.internal.model.has_form(models[i]) {
+                match gate_optional(who, Action.Create, table) {
+                    .Ok(p) => can_create = p is .Some,
+                    .Err(res) => return res,
+                }
+            }
+            entries.push(matron.internal.screens.IndexEntry { table, can_create })
+        }
+    }
+    matron.internal.screens.screen_index(entries, nav)
 }
 
 priv fn gate_write(

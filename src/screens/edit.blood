@@ -51,7 +51,7 @@ pub fn screen_edit_get(
     )
     let fields = matron.internal.records.form_fields_for(m, true)
     let values = form_row_values(m, fields, found)
-    let title: str = "Edit: ${matron.internal.model.display_name(m.meta.table)}"
+    let title: str = "Edit: ${table_label(m.meta.table)}"
     form_response(
         m,
         who,
@@ -144,7 +144,7 @@ pub fn screen_edit_post(
             m,
             who,
             200u16,
-            "Edit: ${matron.internal.model.display_name(m.meta.table)}",
+            "Edit: ${table_label(m.meta.table)}",
             edit_url(m.meta.table, raw_id),
             .Some(version),
             fields,
@@ -168,7 +168,7 @@ pub fn screen_edit_post(
                 m,
                 who,
                 400u16,
-                "Edit: ${matron.internal.model.display_name(m.meta.table)}",
+                "Edit: ${table_label(m.meta.table)}",
                 edit_url(m.meta.table, raw_id),
                 .Some(version),
                 fields,
@@ -212,7 +212,7 @@ pub fn screen_edit_post(
                 m,
                 who,
                 400u16,
-                "Edit: ${matron.internal.model.display_name(m.meta.table)}",
+                "Edit: ${table_label(m.meta.table)}",
                 edit_url(m.meta.table, raw_id),
                 .Some(version),
                 fields,

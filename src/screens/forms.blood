@@ -141,7 +141,7 @@ priv fn render_form_page(
     cancel_url: str,
     row_key: str,
     nav: Nav,
-) -> FormRenderOutcome needs { matron.Policy, sql.Db } {
+) -> FormRenderOutcome needs { matron.Site, matron.Policy, sql.Db } {
     let controls: html.Html = match render_form_controls(m, who, fields, use_initial, blank_numeric, initial_values, prev_values, raw_pairs, errors) {
         .Html(h) => h,
         .PolicyFailed => return .PolicyFailed,
@@ -156,7 +156,7 @@ priv fn render_form_page(
     } else {
         html""
     }
-    let list: str = matron.internal.model.display_name(m.meta.table)
+    let list: str = table_label(m.meta.table)
     let crumbs: Vec<(str, str)> = [(list, list_base_url(m.meta.table))]
     let last: str = "New"
     if row_key.len() > 0u64 {

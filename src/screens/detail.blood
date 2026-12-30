@@ -60,7 +60,7 @@ pub fn screen_detail(
         let cell = render_column_value(col, v)
         items.push(html"<dt>$label</dt><dd>$cell</dd>")
     }
-    let title: str = matron.internal.model.display_name(m.meta.table)
+    let title: str = table_label(m.meta.table)
     let change: Option<matron.internal.access.Permit> = if update is .Some { update } else if actions.len() > 0u64 { act } else { .None }
     let in_update_scope: bool = if change is .Some(p) {
         match matron.internal.records.detail_pk_in_action_scope(p, pk_name.clone(), pk_check.clone()) {

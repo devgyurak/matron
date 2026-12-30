@@ -34,7 +34,7 @@ priv fn render_action_page(
     let action_path: str = action_url(table_name, act.name.clone(), raw_id.clone())
     let cancel: str = detail_url(table_name, raw_id.clone())
     let details: html.Html = action_row_details(m, row)
-    let head: html.Html = screen_head([(matron.internal.model.display_name(table_name), list_base_url(table_name)), (raw_id.clone(), cancel.clone())], title, title, "", html"")
+    let head: html.Html = screen_head([(table_label(table_name), list_base_url(table_name)), (raw_id.clone(), cancel.clone())], title, title, "", html"")
     let content = html"""
 $head
 <div class="matron-panel">$details</div>
