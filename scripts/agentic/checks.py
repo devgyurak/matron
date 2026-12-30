@@ -4,7 +4,7 @@
     python3 scripts/agentic/checks.py                     # everything
     python3 scripts/agentic/checks.py static blood        # some groups: static, blood, selftest
 
-static    generated agents, doc links, English, and the source rules the compiler does not know
+static    generated agents and skills, doc links, English, and the source rules the compiler does not know
 blood     compiler check, lint, tests, and the code that must not compile (refusals/)
 selftest  tests of the hooks and of these checks
 """
@@ -77,9 +77,9 @@ def check_links(root, names):
 
 
 def check_language(root, names):
-    """English is the default. Exempt: string literals in Blood tests, `description:` lines (trigger phrases), `lang-ok` lines."""
+    """English is the default. Exempt: translations (`*.ko.md`), string literals in Blood tests, `description:` lines (trigger phrases), `lang-ok` lines."""
     problems = []
-    for name in (n for n in names if not Path(root, n).is_symlink()):
+    for name in (n for n in names if not Path(root, n).is_symlink() and not n.endswith(".ko.md")):
         try:
             lines = Path(root, name).read_text(encoding="utf-8").splitlines()
         except UnicodeDecodeError:
@@ -97,6 +97,7 @@ def static(root=ROOT):
     problems += [f"{n} may hold secrets; add it to .gitignore" for n in names if SECRET.search(n)]
     for name in (n for n in names if n.endswith(".blood")):
         problems += lint_source(name, Path(root, name).read_text(encoding="utf-8"))
+    problems += [f"{n} is a symbolic link; Blood cannot fetch a package that contains one" for n in names if Path(root, n).is_symlink()]
     problems += layers.check(root, names)
     for entry in doc_map(root):
         if not Path(root, entry["doc"]).is_file():

@@ -5,12 +5,18 @@
 
 **An admin for any [Blood](https://github.com/anomalyco/blood) app. Bring your own users.**
 
-[Try it](#try-it) · [Example](#example) · [Who may do what](#who-may-do-what) · [Shop demo](examples/README.md) · [Architecture](docs/architecture.md)
+[Try it](#try-it) · [Use it in your app](#use-it-in-your-app) · [Who may do what](#who-may-do-what) · [Shop demo](examples/README.md) · [Architecture](docs/architecture.md)
 
 [![CI](https://github.com/devgyurak/matron/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/devgyurak/matron/actions/workflows/ci.yml)
 [![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-c52b30)](workspace.blood)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 </div>
+
+<p align="center">
+  <a href="README.md">English</a> |
+  <a href="README.ko.md">한국어</a> <!-- lang-ok -->
+</p>
 
 <!-- Placeholder. Replace docs/assets/list.svg, or change the path for a PNG. -->
 <p align="center">
@@ -57,9 +63,9 @@ MATRON_COOKIE_SECURE=0 \
 Open <http://127.0.0.1:8080> and sign in as `admin` with `try-matron`. These values are for local use only.
 [Examples](examples/README.md) covers PostgreSQL, a second account that sees only its own branch, and all settings.
 
-## Example
+## Use it in your app
 
-This is a whole app: one table, its admin, and accounts to sign in with.
+This is a whole app: one table, its admin, and accounts to sign in with. Save it as `main.blood`.
 
 ```rust
 namespace library
@@ -109,6 +115,42 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, sql.Error, matron.Acc
 }
 ```
 
+Save this next to it as `package.blood`. There is no release yet, so it follows the `develop` branch; `package.lock` pins the commit you got.
+
+```rust
+Package {
+    name: "library"
+    entry: "library.main"
+    toolchain: "0.0.25"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep {
+            name: "matron"
+            source: .Git { url: "https://github.com/devgyurak/matron.git", branch: "develop" }
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+        }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+    ]
+}
+```
+
+Then run it, and sign in at <http://127.0.0.1:8080> as `admin` with `try-matron`:
+
+```sh
+blood pkg lock
+MATRON_CSRF_KEY=0123456789abcdef0123456789abcdef ADMIN_PASSWORD=try-matron blood run
+```
+
+### What the compiler catches
+
 Write `b.autor`, and `blood check` answers:
 
 ```text
@@ -120,10 +162,6 @@ Leave out `matron.Policy.Full`, and there is no app to start:
 ```text
 missing_provider: layer `matron.AppLayer` needs `matron.Policy`, which nothing provides here
 ```
-
-> [!NOTE]
-> **You can't add Matron to your own project yet.** `blood pkg lock` refuses this repository because it contains a symbolic link.
-> Until that is fixed, build on [`examples/shop`](examples/shop) in a clone.
 
 ## Who may do what
 
@@ -171,3 +209,7 @@ python3 scripts/agentic/checks.py    # the whole gate: checks, lint, tests, refu
 ```
 
 Pull requests go to `develop`. [`AGENTS.md`](AGENTS.md) has the rules for people and coding agents, [Architecture](docs/architecture.md) explains the code, and [Decisions](docs/decisions.md) records why it is so.
+
+## License
+
+[Apache-2.0](LICENSE)

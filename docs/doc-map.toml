@@ -6,4 +6,8 @@ paths = ["src/**", "examples/**", "package.blood", "workspace.blood"]
 
 [[map]]
 doc = "docs/agentic-workflow.md"
-paths = ["scripts/**", ".agents/subagents/**", ".claude/settings.json", ".codex/*", ".opencode/plugins/**", "opencode.jsonc", ".pre-commit-config.yaml", ".github/workflows/**"]
+paths = ["scripts/**", ".agents/subagents/**", ".agents/skills/**", ".claude/settings.json", ".codex/*", ".opencode/plugins/**", "opencode.jsonc", ".pre-commit-config.yaml", ".github/workflows/**"]
+
+[[map]]
+doc = "README.ko.md"
+paths = ["README.md"]

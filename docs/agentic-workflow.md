@@ -7,13 +7,13 @@ Claude Code, Codex and opencode follow the same instructions, the same hook prog
 | Content | Source | Claude Code | Codex | opencode |
 | --- | --- | --- | --- | --- |
 | Instructions | `AGENTS.md` | through `CLAUDE.md` | directly | directly |
-| Skills | `.agents/skills/` | link `.claude/skills` | directly | directly |
+| Skills | `.agents/skills/` | `.claude/skills/` (generated) | directly | directly |
 | Rules by path | `.agents/rules/` | edit hook | edit hook | edit hook |
 | Subagents | `.agents/subagents/` | `.claude/agents/` (generated) | `.codex/agents/` (generated) | `.opencode/agents/` (generated) |
 | Hooks | `scripts/agentic/hook.py` | `.claude/settings.json` | `.codex/hooks.json` | `.opencode/plugins/matron.js` |
 | Subagent limits | `scripts/agentic/guard.py` | asks the user | refuses; threads limited in `.codex/config.toml` | `opencode.jsonc` asks the user |
 
-Only the subagent files are generated, because each tool wants its own format. `gen_agents.py` writes them and the gate compares them.
+Two things are generated: the subagents, because each tool wants its own format, and the skills of Claude Code, because it reads them only from `.claude/skills/`. `gen_agents.py` writes them and the gate compares them. A symbolic link will not do: `blood pkg lock` refuses a repository that contains one, so nobody could use Matron as a package.
 
 ## First use
 
@@ -47,7 +47,7 @@ State is in `.git/agentic/`. Deleting that folder is safe.
 
 | Group | Fails when |
 | --- | --- |
-| `static` | A generated subagent differs from its source, a link in a document is broken, text is not in English, a file may hold secrets and is not ignored, or Blood source outside `refusals/` breaks a rule: `raw_trusted`, `sql` or `http` calls outside `src/official/`, a reference to a higher [layer](architecture.md#layers), test names and parts, `@skip`. This is a text search and can miss unusual code |
+| `static` | A generated subagent or skill differs from its source, the repository contains a symbolic link, a link in a document is broken, text is not in English (except translations, `*.ko.md`), a file may hold secrets and is not ignored, or Blood source outside `refusals/` breaks a rule: `raw_trusted`, `sql` or `http` calls outside `src/official/`, a reference to a higher [layer](architecture.md#layers), test names and parts, `@skip`. This is a text search and can miss unusual code |
 | `blood` | `blood check`, `lint` or `test` fails, fewer tests ran than the files hold, or a file in `refusals/` compiles or is refused for another or an additional reason |
 | `selftest` | The tests of hooks, guard, checks or the opencode plugin fail |
 

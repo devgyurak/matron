@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Writes the two subagents for Claude Code, Codex and opencode from .agents/subagents/. `--check` only compares.
+"""Writes the subagents of each tool and Claude Code's copy of the skills from .agents/. `--check` only compares.
 
-Each tool wants its own file format, so these are the only generated files in the repository.
+Each tool wants its own format for subagents. Claude Code reads skills only from .claude/skills/, and a symbolic link
+there would stop Blood from fetching this repository as a package.
 """
 
 import json
@@ -9,14 +10,15 @@ import sys
 
 from common import ROOT, frontmatter
 
-NOTE = "Generated from .agents/subagents/{name}.md by scripts/agentic/gen_agents.py. Do not edit."
+NOTE = "Generated from {source} by scripts/agentic/gen_agents.py. Do not edit."
+SKILLS = ROOT / ".claude/skills"
 
 
 def render():
     out = {}
     for source in sorted((ROOT / ".agents/subagents").glob("*.md")):
         meta, body = frontmatter(source)
-        name, description, note = meta["name"], json.dumps(meta["description"], ensure_ascii=False), NOTE.format(name=source.stem)
+        name, description, note = meta["name"], json.dumps(meta["description"], ensure_ascii=False), NOTE.format(source=source.relative_to(ROOT))
         if "'''" in body:
             raise ValueError(f"{source}: ''' would end the TOML string")
         out[f".claude/agents/{name}.md"] = (
@@ -28,13 +30,27 @@ def render():
             f"---\n# {note}\ndescription: {description}\nmode: subagent\npermissions:\n"
             + "".join(f'  - action: {a}\n    resource: "*"\n    effect: deny\n' for a in ("edit", "subagent"))
             + f"---\n\n{body}")
+    for source in sorted(p for p in (ROOT / ".agents/skills").rglob("*") if p.is_file() and p.name != ".DS_Store"):
+        text, name = source.read_text(encoding="utf-8"), source.relative_to(ROOT)
+        if source.name == "SKILL.md":
+            text = text.replace("---\n", f"---\n# {NOTE.format(source=name)}\n", 1)
+        out[f".claude/{name.relative_to('.agents')}"] = text
     return out
 
 
+def generated():
+    folders = [ROOT / d / "agents" for d in (".claude", ".codex", ".opencode")] + [SKILLS]
+    return {str(p.relative_to(ROOT)) for d in folders for p in d.rglob("*") if p.is_file() and p.name != ".DS_Store"}
+
+
 def main(check):
+    if SKILLS.is_symlink():  # From before the copies. Writing through it would change the sources.
+        if check:
+            print(".claude/skills is a symbolic link. Run python3 scripts/agentic/gen_agents.py")
+            return 1
+        SKILLS.unlink()
     want, problems = render(), []
-    have = {str(p.relative_to(ROOT)) for d in (".claude", ".codex", ".opencode") for p in (ROOT / d / "agents").glob("*")}
-    for name in sorted(have | set(want)):
+    for name in sorted(generated() | set(want)):
         path = ROOT / name
         if name in want and path.is_file() and path.read_text(encoding="utf-8") == want[name]:
             continue
@@ -42,7 +58,7 @@ def main(check):
         if check:
             continue
         if name not in want:
-            print(f"{name}: has no source in .agents/subagents/; delete it or add one", file=sys.stderr)
+            print(f"{name}: has no source in .agents/; delete it or add one", file=sys.stderr)
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(want[name], encoding="utf-8")
