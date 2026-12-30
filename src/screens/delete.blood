@@ -80,7 +80,9 @@ priv fn render_impact_group(
         }
         let table_name: str = group.table.clone()
         let count_text: str = "${group.rows.len()} row(s)"
-        let heading: html.Html = html"<h3>$table_name</h3>"
+        let shown: str = matron.internal.model.display_name(table_name)
+        // Always the exact name too: two tables may differ only by case.
+        let heading: html.Html = html"<h3>$shown <span class=\"matron-key\">$table_name</span></h3>"
         match preview_model_for(models, group.table.clone()) {
             .Some(model) => {
                 let shown_n: u64 = if group.rows.len() > matron.DELETE_PREVIEW_ROWS {
@@ -118,7 +120,7 @@ priv fn render_impact_group(
 
 priv fn render_delete_page(
     m: matron.Model,
-    who: matron.Principal,
+    nav: Nav,
     raw_id: str,
     version: str,
     csrf_token: str,
@@ -133,7 +135,8 @@ priv fn render_delete_page(
     let cancel: str = detail_url(m.meta.table.clone(), raw_id.clone())
     let table_name: str = m.meta.table.clone()
     let key: str = raw_id.clone()
-    let title: str = "Delete ${table_name}"
+    let list: str = table_label(table_name)
+    let title: str = "Delete: ${list}"
     let sections: html.Html = if eval.unresolved || eval.limit_exceeded {
         html""
     } else {
@@ -176,29 +179,23 @@ priv fn render_delete_page(
         html""
     }
     let button: html.Html = if eval.allow_delete {
-        html"<button type=\"submit\">Delete</button>"
+        html"<button class=\"matron-primary\" type=\"submit\">Delete</button>"
     } else {
         html""
     }
+    let head: html.Html = screen_head([(list.clone(), list_base_url(table_name)), (raw_id.clone(), cancel.clone())], "Delete", title, key, html"")
     let content = html"""
-<div class="matron-banner">$banner</div>
-<main class="matron-main">
-<h1>$title</h1>
-<p>Delete row <strong>$key</strong> from $table_name?</p>
+$head
+<p>Delete row <strong>$key</strong> from $list?</p>
 $reason
 <form class="matron-form" method="post" action="$action">
 <input type="hidden" name="csrf_token" value="$csrf_token">
 <input type="hidden" name="version" value="$version">
 $sections
-<p>$button <a href="$cancel">Cancel</a></p>
+<div class="matron-submit">$button<a class="matron-button" href="$cancel">Cancel</a></div>
 </form>
-</main>
 """
-    let nav: html.Html = match nav_with_pages(who) {
-        .Ok(n) => n,
-        .Err(res) => return res,
-    }
-    matron.internal.web.html_response(status, page_shell(theme, title, content, nav))
+    matron.internal.web.html_response(status, page_shell(theme, title, banner, content, nav))
 }
 
 pub fn screen_delete_get(
@@ -207,8 +204,8 @@ pub fn screen_delete_get(
     who: matron.Principal,
     permit: matron.internal.access.Permit,
 ) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
-    match menu_preflight(who.clone()) {
-        .Ok(_) => {},
+    let nav: Nav = match nav_for(who, list_base_url(m.meta.table)) {
+        .Ok(n) => n,
         .Err(res) => return res,
     }
     let raw_id: str = match matron.internal.web.query_value(req, "id") {
@@ -227,7 +224,7 @@ pub fn screen_delete_get(
                 return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
             }
             let csrf_token: str = matron.internal.session.csrf_token_for(csrf_key, who.clone(), matron.internal.base.now_wall_u64())
-            render_delete_page(m, who, raw_id, version, csrf_token, impact, eval, 200u16)
+            render_delete_page(m, nav, raw_id, version, csrf_token, impact, eval, 200u16)
         },
         .NotFound => gate_error_page(404u16, "Not found", "This row does not exist."),
         .PolicyFailed => gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
@@ -241,8 +238,8 @@ pub fn screen_delete_post(
     who: matron.Principal,
     permit: matron.internal.access.Permit,
 ) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
-    match menu_preflight(who.clone()) {
-        .Ok(_) => {},
+    let nav: Nav = match nav_for(who, list_base_url(m.meta.table)) {
+        .Ok(n) => n,
         .Err(res) => return res,
     }
     let csrf_key: str = matron.Site.csrf_key()
@@ -278,7 +275,7 @@ pub fn screen_delete_post(
                 return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
             }
             let csrf_token: str = matron.internal.session.csrf_token_for(csrf_key, who.clone(), matron.internal.base.now_wall_u64())
-            render_delete_page(m, who, raw_id, fresh_token, csrf_token, impact, eval, 409u16)
+            render_delete_page(m, nav, raw_id, fresh_token, csrf_token, impact, eval, 409u16)
         },
         .Blocked(impact, fresh_token, policy_denied) => {
             let eval: matron.internal.relations.ImpactEvaluation = matron.internal.relations.evaluate_impact(who.clone(), impact.clone())
@@ -287,7 +284,7 @@ pub fn screen_delete_post(
             }
             let csrf_token: str = matron.internal.session.csrf_token_for(csrf_key, who.clone(), matron.internal.base.now_wall_u64())
             let status: u16 = if policy_denied { 403u16 } else { 409u16 }
-            render_delete_page(m, who, raw_id, fresh_token, csrf_token, impact, eval, status)
+            render_delete_page(m, nav, raw_id, fresh_token, csrf_token, impact, eval, status)
         },
     }
 }

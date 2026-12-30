@@ -33,17 +33,14 @@ priv fn login_page_body(error: str, csrf_token: str) -> html.Html {
         html""
     }
     html"""
-<div class="matron-banner"></div>
-<main class="matron-main">
+<form class="matron-form matron-panel" method="post" action="${matron.LOGIN_PATH}">
 <h1>Sign in</h1>
 $error_html
-<form class="matron-form" method="post" action="${matron.LOGIN_PATH}">
 <input type="hidden" name="csrf_token" value="$csrf_token">
-<div class="matron-field"><label>Username <input type="text" name="username" autocomplete="username"></label></div>
-<div class="matron-field"><label>Password <input type="password" name="password" autocomplete="current-password"></label></div>
-<p><button type="submit">Sign in</button></p>
+<div class="matron-field"><label><span class="matron-label">Username</span><span class="matron-control"><input type="text" name="username" autocomplete="username" autofocus required></span></label></div>
+<div class="matron-field"><label><span class="matron-label">Password</span><span class="matron-control"><input type="password" name="password" autocomplete="current-password" required></span></label></div>
+<div class="matron-submit"><button class="matron-primary" type="submit">Sign in</button></div>
 </form>
-</main>
 """
 }
 
@@ -51,7 +48,7 @@ priv fn login_response_with_nonce(status: u16, error: str, nonce: str) -> http.R
     let theme: matron.Theme = matron.Site.theme()
     let key: str = matron.Site.csrf_key()
     let csrf: str = matron.internal.session.csrf_token_for_subject(key, matron.internal.session.login_subject(nonce), matron.internal.base.now_wall_u64())
-    let html_page = page_shell(theme, "Sign in", login_page_body(error, csrf), html"")
+    let html_page = page_alone(theme, "Sign in", login_page_body(error, csrf))
     let res = matron.internal.web.html_response(status, html_page)
     match matron.internal.web.cookie_header(matron.internal.session.LOGIN_CSRF_COOKIE_NAME, nonce, Option.Some(matron.internal.session.LOGIN_CSRF_TTL_SECS), matron.Site.session_cookie_secure()) {
         .Some(cookie) => matron.internal.web.with_cookie(res, cookie),

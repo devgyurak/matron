@@ -93,7 +93,7 @@ priv fn render_text_widget(kind: matron.internal.base.InputType, name: str, text
         .I8 | .I16 | .I32 | .I64 | .U8 | .U16 | .U32 | .U64 | .OptI8 | .OptI16 | .OptI32 | .OptI64
         | .OptU8 | .OptU16 | .OptU32 | .OptU64 => html"<input type=\"number\" step=\"1\" name=\"$name\" value=\"$text\">",
         .F32 | .F64 | .OptF32 | .OptF64 => html"<input type=\"number\" step=\"any\" name=\"$name\" value=\"$text\">",
-        .Str | .OptStr => html"<textarea name=\"$name\" rows=\"3\">\n$text</textarea>",
+        .Str | .OptStr => html"<textarea name=\"$name\" rows=\"1\">\n$text</textarea>",
         _ => html"<input type=\"text\" name=\"$name\" value=\"$text\">",
     }
 }
@@ -101,9 +101,9 @@ priv fn render_text_widget(kind: matron.internal.base.InputType, name: str, text
 priv fn render_opt_str_widget(name: str, text: str, marker_checked: bool) -> html.Html {
     let marker_name: str = matron.internal.records.empty_text_marker_name(name)
     if marker_checked {
-        html"<textarea name=\"$name\" rows=\"3\">\n$text</textarea><label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\" checked> empty string</label>"
+        html"<textarea name=\"$name\" rows=\"1\">\n$text</textarea><label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\" checked> empty string</label>"
     } else {
-        html"<textarea name=\"$name\" rows=\"3\">\n$text</textarea><label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\"> empty string</label>"
+        html"<textarea name=\"$name\" rows=\"1\">\n$text</textarea><label class=\"matron-null-toggle\"><input type=\"checkbox\" name=\"$marker_name\" value=\"1\"> empty string</label>"
     }
 }
 

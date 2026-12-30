@@ -281,7 +281,8 @@ test "given both strategies allow, when a list is requested, then the page is re
         // Then
         assert res.status == 200u16
         assert res.has_header("content-security-policy")
-        assert GatePolicyCtrl.calls() == 1u64
+        // Once for the request and once for the entry in the menu.
+        assert GatePolicyCtrl.calls() == 2u64
         assert GateViewsCtrl.calls() >= 1u64
     }
 }

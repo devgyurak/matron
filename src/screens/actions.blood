@@ -25,7 +25,7 @@ priv fn render_action_page(
     version: str,
     csrf_token: str,
     row: matron.internal.base.DbRow,
-    who: matron.Principal,
+    nav: Nav,
 ) -> http.Response needs { matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
     let theme: matron.Theme = matron.Site.theme()
     let banner: html.Html = matron.Views.top_banner()
@@ -34,23 +34,17 @@ priv fn render_action_page(
     let action_path: str = action_url(table_name, act.name.clone(), raw_id.clone())
     let cancel: str = detail_url(table_name, raw_id.clone())
     let details: html.Html = action_row_details(m, row)
+    let head: html.Html = screen_head([(table_label(table_name), list_base_url(table_name)), (raw_id.clone(), cancel.clone())], title, title, "", html"")
     let content = html"""
-<div class="matron-banner">$banner</div>
-<main class="matron-main">
-<h1>$title</h1>
-$details
+$head
+<div class="matron-panel">$details</div>
 <form class="matron-form" method="post" action="$action_path">
 <input type="hidden" name="csrf_token" value="$csrf_token">
 <input type="hidden" name="version" value="$version">
-<p><button type="submit">$title</button> <a href="$cancel">Cancel</a></p>
+<div class="matron-submit"><button class="matron-primary" type="submit">$title</button><a class="matron-button" href="$cancel">Cancel</a></div>
 </form>
-</main>
 """
-    let nav: html.Html = match nav_with_pages(who) {
-        .Ok(n) => n,
-        .Err(res) => return res,
-    }
-    matron.internal.web.html_response(200u16, page_shell(theme, title, content, nav))
+    matron.internal.web.html_response(200u16, page_shell(theme, title, banner, content, nav))
 }
 
 pub fn screen_action_get(
@@ -60,8 +54,8 @@ pub fn screen_action_get(
     who: matron.Principal,
     permit: matron.internal.access.Permit,
 ) -> http.Response needs { matron.Site, matron.Views, matron.Identity, matron.Policy, sql.Db, std.sys.Clock } {
-    match menu_preflight(who.clone()) {
-        .Ok(_) => {},
+    let nav: Nav = match nav_for(who, list_base_url(m.meta.table)) {
+        .Ok(n) => n,
         .Err(res) => return res,
     }
     let raw_id: str = match matron.internal.web.query_value(req, "id") {
@@ -96,7 +90,7 @@ pub fn screen_action_get(
     let csrf_key: str = matron.Site.csrf_key()
     let version: str = matron.internal.base.row_version_token(csrf_key, m.meta.table, canonical_id, loaded.revision, all_cols.view_of(), found.clone())
     let csrf_token: str = matron.internal.session.csrf_token_for(csrf_key, who.clone(), matron.internal.base.now_wall_u64())
-    render_action_page(m, act.clone(), raw_id, version, csrf_token, found, who)
+    render_action_page(m, act.clone(), raw_id, version, csrf_token, found, nav)
 }
 
 pub fn screen_action_post(
@@ -106,9 +100,8 @@ pub fn screen_action_post(
     who: matron.Principal,
     permit: matron.internal.access.Permit,
 ) -> http.Response needs { matron.Site, matron.Views, matron.Identity, matron.Policy, matron.Actions, sql.Db, std.sys.Clock } {
-    match menu_preflight(who.clone()) {
-        .Ok(_) => {},
-        .Err(res) => return res,
+    if nav_for(who, list_base_url(m.meta.table)) is .Err(res) {
+        return res
     }
     let csrf_key: str = matron.Site.csrf_key()
     let pairs = match csrf_checked_form(req, who.clone(), csrf_key.clone()) {

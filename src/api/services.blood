@@ -169,7 +169,7 @@ pub layer Pages.Default: Pages {}
 pub struct Theme {
     pub name: str = "Matron",
     pub logo: Option<str> = .None,
-    pub accent: str = "#2563eb",
+    pub accent: str = "#c52b30",
     pub extra_css: Option<html.Css> = .None,
 }
 

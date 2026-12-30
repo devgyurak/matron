@@ -7,8 +7,8 @@ pub fn screen_edit_get(
     who: matron.Principal,
     permit: matron.internal.access.Permit,
 ) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
-    match menu_preflight(who.clone()) {
-        .Ok(_) => {},
+    let nav: Nav = match nav_for(who, list_base_url(m.meta.table)) {
+        .Ok(n) => n,
         .Err(res) => return res,
     }
     let raw_id: str = match matron.internal.web.query_value(req, "id") {
@@ -51,7 +51,7 @@ pub fn screen_edit_get(
     )
     let fields = matron.internal.records.form_fields_for(m, true)
     let values = form_row_values(m, fields, found)
-    let title: str = "Edit ${m.meta.table}"
+    let title: str = "Edit: ${table_label(m.meta.table)}"
     form_response(
         m,
         who,
@@ -69,6 +69,8 @@ pub fn screen_edit_get(
         "",
         "Save",
         detail_url(m.meta.table, raw_id),
+        .Some(raw_id.clone()),
+        nav,
     )
 }
 
@@ -78,8 +80,8 @@ pub fn screen_edit_post(
     who: matron.Principal,
     permit: matron.internal.access.Permit,
 ) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
-    match menu_preflight(who.clone()) {
-        .Ok(_) => {},
+    let nav: Nav = match nav_for(who, list_base_url(m.meta.table)) {
+        .Ok(n) => n,
         .Err(res) => return res,
     }
     let csrf_key: str = matron.Site.csrf_key()
@@ -142,7 +144,7 @@ pub fn screen_edit_post(
             m,
             who,
             200u16,
-            "Edit ${m.meta.table}",
+            "Edit: ${table_label(m.meta.table)}",
             edit_url(m.meta.table, raw_id),
             .Some(version),
             fields,
@@ -155,6 +157,8 @@ pub fn screen_edit_post(
             "",
             "Save",
             detail_url(m.meta.table, raw_id),
+            .Some(raw_id.clone()),
+            nav,
         )
     }
     let validated = match matron.internal.records.validate_form(m, who, pairs.clone(), true, prev_fields.clone()) {
@@ -164,7 +168,7 @@ pub fn screen_edit_post(
                 m,
                 who,
                 400u16,
-                "Edit ${m.meta.table}",
+                "Edit: ${table_label(m.meta.table)}",
                 edit_url(m.meta.table, raw_id),
                 .Some(version),
                 fields,
@@ -177,6 +181,8 @@ pub fn screen_edit_post(
                 "Fix the highlighted fields.",
                 "Save",
                 detail_url(m.meta.table, raw_id),
+                .Some(raw_id.clone()),
+                nav,
             )
         },
         .Forbidden => return gate_error_page(403u16, "Forbidden", "You may not choose related rows."),
@@ -206,7 +212,7 @@ pub fn screen_edit_post(
                 m,
                 who,
                 400u16,
-                "Edit ${m.meta.table}",
+                "Edit: ${table_label(m.meta.table)}",
                 edit_url(m.meta.table, raw_id),
                 .Some(version),
                 fields,
@@ -219,6 +225,8 @@ pub fn screen_edit_post(
                 write_failure_message(failure),
                 "Save",
                 detail_url(m.meta.table, raw_id),
+                .Some(raw_id.clone()),
+                nav,
             )
         },
     }

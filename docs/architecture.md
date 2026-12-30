@@ -81,9 +81,11 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   outside Matron or wraps `http.App`.
 - Identity or Policy fails to decide: `503`.
 - Policy denies: `403`.
-- Page-menu permission (`Policy.allows_page` for registered pages) is resolved before list, detail,
-  form, delete-preview, action and page renderer database queries, so a failing page policy answers
-  `503` without touching application rows.
+- The menu asks `Policy.allows` with `Read` for every registered table and `Policy.allows_page` for
+  every registered page. This happens before list, detail, form, delete-preview, action and page
+  renderer database queries, so a policy that fails for any of them answers `503` without touching
+  application rows. When it denies the table of the request, the answer is `403`, although the route
+  was allowed just before.
 - Registered table screens and custom `Views` areas are reached only after both strategies
   allow the request. Unknown tables still run Policy before `404`.
 - Every response Matron produces carries `Content-Security-Policy` with `default-src 'none'`
@@ -96,7 +98,7 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 
 | Route | Screen |
 | --- | --- |
-| `GET /` | Index of models allowed by Policy |
+| `GET /` | Start screen: tables the principal may read, each with "New" where they may create |
 | `GET /{table}` | List with `q` search and `page` pagination |
 | `GET /{table}/{id}` | Detail of one row by a path-safe primary key |
 | `GET /{table}/row?id=...` | Detail for any key, including `%`, `/`, trailing dots or non-ASCII |
@@ -469,9 +471,9 @@ responsible for not writing outside the supplied handle. Page renderers are trus
 code too: Matron enforces `Policy.allows_page` and a read-only handle, but does not rewrite the
 page's SQL to add `Policy.scope`; a page that reads rows must apply `Policy.scope` itself for the
 tables and principal it queries. Matron wraps the returned fragment in
-`page_shell` with the theme, security headers and a menu containing only pages allowed for the
-principal; the menu also appears on list, detail, index, form, delete and action confirmation
-screens. Writes belong in custom actions, not pages.
+`page_shell` with the theme, the top banner, a heading with the label of the page, security headers
+and a menu containing only tables and pages allowed for the principal; the menu also appears on
+list, detail, start, form, delete and action confirmation screens. Writes belong in custom actions, not pages.
 
 ## Proxy authentication
 
@@ -614,17 +616,28 @@ key.
   `LOGIN_MAX_ATTEMPTS`, `LOGIN_WINDOW_NS`.
 - `ProxyConfig`, `ProxyAlgorithm` (`Hs256`, `Ed25519`), `Identity.ProxyHeader(config)`,
   `PROXY_HEADER`, `PROXY_LEEWAY_SECS`.
-- `Theme`: `name`, `logo` (local URL starting with `/`), `accent` (hex CSS color) and
+- `Theme`: `name`, `logo` (local URL starting with `/`), `accent` (hex CSS color, `#c52b30` by default) and
   `extra_css: Option<html.Css>`. Additional CSS uses the official safe `html.Css` builders;
   `raw_trusted` is not needed or used.
 - `Views` areas: `top_banner()`, `above_list(table)`, `beside_detail(table)`. `matron.App` is a
   bundle containing the HTTP app layer, `Views.Default`, `Actions.Default` and `Pages.Default`;
   custom `Views`/`Actions`/`Pages` layers wrap them with their `needs` and `..` and are listed
   beside `matron.App` in `provide`.
-- CSS variables for apps: `--matron-accent`, `--matron-bg`, `--matron-surface`, `--matron-fg`,
+- CSS variables for apps: `--matron-scheme`, `--matron-accent`, `--matron-bg`, `--matron-surface`, `--matron-fg`,
   `--matron-muted`, `--matron-border`, `--matron-radius`, `--matron-font` and
   `--matron-content-max`. Only area names and these variables are public; the internal HTML
   structure may change.
+- The default theme (`src/screens/theme.blood`) has a light and a dark palette and follows the
+  browser's setting. `--matron-scheme` set to the keyword `light` or `dark` fixes one of them. An app
+  with its own `--matron-bg`, `--matron-surface`, `--matron-fg`, `--matron-muted` and
+  `--matron-border` sets all five and fixes the scheme, because each has one value for both. The
+  accent needs one value: the theme derives readable link and button text colours from it and
+  ignores its transparency there.
+- A table or column without a label is shown by its name with spaces for underscores and a capital
+  first letter (`stock_alerts` becomes "Stock alerts"). Two registered tables, or two columns of
+  one table, that would read the same keep their exact names, and the delete preview always shows the exact name too.
+- Error pages use the default theme without the app's name, accent and extra CSS, because they must
+  not depend on a service that may have failed.
 - `Identity` and `Policy` are app-provided services; `Policy.ReadOnly` is built in. No default
   `Identity` or `Policy` provider exists. A wrapping `Identity` layer must end with `..` so
   `validate` and session hooks delegate; `Identity.ProxyHeader` also validates its key and header

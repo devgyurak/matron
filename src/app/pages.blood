@@ -16,21 +16,17 @@ priv fn screen_page(
         .Some(p) => p,
         .None => return matron.internal.screens.gate_error_page(404u16, "Not found", "There is no such page."),
     }
-    match matron.internal.screens.menu_preflight(who.clone()) {
-        .Ok(_) => {},
+    let nav: matron.internal.screens.Nav = match matron.internal.screens.nav_for(who, matron.internal.screens.page_url(page_name)) {
+        .Ok(n) => n,
         .Err(res) => return res,
     }
     let content: html.Html = match page_render(page_name, who.clone()) {
         .Ok(h) => h,
         .Err(_) => return matron.internal.screens.gate_error_page(500u16, "Database error", "The page could not be read."),
     }
-    let nav: html.Html = match matron.internal.screens.nav_with_pages(who) {
-        .Ok(n) => n,
-        .Err(res) => return res,
-    }
     let theme: Theme = Site.theme()
     let title: str = found.label.clone()
-    matron.internal.web.html_response(200u16, matron.internal.screens.page_shell(theme, title, content, nav))
+    matron.internal.screens.screen_custom_page(theme, title, content, nav)
 }
 
 /// Render one custom page inside a read-only transaction. The page receives `ReadOnlyTx`, whose

@@ -1,39 +1,73 @@
-/// Menu of custom pages.
+/// Menu of tables and custom pages.
 namespace matron.internal.screens
 
-/// Resolve the page menu policy before any table queries so a failing page policy answers 503
-/// without database access. The rendered menu itself is built again by the screen.
-pub fn menu_preflight(
-    who: matron.Principal,
-) -> Result<(), http.Response> needs { matron.Site, matron.Policy, matron.Identity, std.sys.Clock } {
-    match nav_with_pages(who) {
-        .Ok(_) => .Ok(()),
-        .Err(res) => .Err(res),
-    }
+/// What surrounds the content of a screen: the menu and the session controls.
+pub struct Nav {
+    priv menu: html.Html,
+    priv session: html.Html,
+    /// The tables of the menu: the principal may read them.
+    pub tables: Vec<str>,
+    pub has_page: bool,
 }
 
-/// Menu of allowed pages followed by the session controls. Policy failure is a `503` response.
-pub fn nav_with_pages(
+priv fn menu_link(href: str, label: str, current: str) -> html.Html {
+    if href == current {
+        return html"<a href=\"$href\" aria-current=\"page\">$label</a>"
+    }
+    html"<a href=\"$href\">$label</a>"
+}
+
+/// Tables the principal may read and pages they may view. `current` is the path of the entry the
+/// screen belongs to. A policy that cannot decide is a `503` response, so every screen builds this
+/// before its first query on app tables.
+pub fn nav_for(
     who: matron.Principal,
-) -> Result<html.Html, http.Response> needs { matron.Site, matron.Policy, matron.Identity, std.sys.Clock } {
+    current: str,
+) -> Result<Nav, http.Response> needs { matron.Site, matron.Policy, matron.Identity, std.sys.Clock } {
+    let tables: Vec<html.Html> = []
+    let readable: Vec<str> = []
+    let models: Vec<matron.Model> = matron.Site.models()
+    for i in 0u64..models.len() {
+        let table: str = models[i].meta.table.clone()
+        match matron.internal.access.decide(who, .Read, table) {
+            .Allowed(_) => {
+                tables.push(menu_link(list_base_url(table), table_label(table), current))
+                readable.push(table)
+            },
+            .Denied => if list_base_url(table) == current {
+                // The route was allowed a moment ago. The later answer counts.
+                return .Err(gate_error_page(403u16, "Forbidden", "You may not read this table."))
+            },
+            .Failed => return .Err(gate_error_page(503u16, "Service unavailable", "Policy could not decide.")),
+        }
+    }
     let links: Vec<html.Html> = []
     let pages: Vec<matron.Page> = matron.Site.pages()
     for i in 0u64..pages.len() {
         let name: str = pages[i].name.clone()
         match (try matron.Policy.allows_page(who, name.clone())) {
             .Ok(allowed) => if allowed {
-                let label: str = pages[i].label.clone()
-                let href: str = page_url(name)
-                links.push(html"<a href=\"$href\">$label</a>")
+                links.push(menu_link(page_url(name), pages[i].label, current))
             },
             .Err(_) => return .Err(gate_error_page(503u16, "Service unavailable", "Policy could not decide.")),
         }
     }
-    let menu: html.Html = if links.len() > 0u64 {
-        html"<nav class=\"matron-menu\">$links</nav>"
+    let table_menu: html.Html = if tables.len() > 0u64 {
+        html"<nav class=\"matron-menu\" aria-label=\"Tables\"><h2>Tables</h2>$tables</nav>"
     } else {
         html""
     }
-    let session: html.Html = session_nav(who)
-    .Ok(html"$menu$session")
+    let page_menu: html.Html = if links.len() > 0u64 {
+        html"<nav class=\"matron-menu\" aria-label=\"Pages\"><h2>Pages</h2>$links</nav>"
+    } else {
+        html""
+    }
+    .Ok(Nav { menu: html"$table_menu$page_menu", session: session_nav(who), tables: readable, has_page: links.len() > 0u64 })
+}
+
+/// The frame around the content of a custom page.
+pub fn screen_custom_page(theme: matron.Theme, title: str, content: html.Html, nav: Nav) -> http.Response needs { matron.Views } {
+    let banner: html.Html = matron.Views.top_banner()
+    let head: html.Html = screen_head([], title, title, "", html"")
+    matron.internal.web.html_response(200u16, page_shell(theme, title, banner, html"$head$content", nav))
 }

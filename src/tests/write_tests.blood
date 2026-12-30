@@ -1007,7 +1007,7 @@ test "given a value with line breaks, when it is rendered and saved, then textar
         // Then
         assert res.status == 303u16
         assert name == "Line1\nLine2"
-        assert edit_body.contains("<textarea name=\"name\" rows=\"3\">\nLine1\nLine2</textarea>")
+        assert edit_body.contains("<textarea name=\"name\" rows=\"1\">\nLine1\nLine2</textarea>")
         assert !edit_body.contains("Line1%0D")
     }
 }

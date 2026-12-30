@@ -5,7 +5,7 @@ priv fn action_url(table: str, name: str, id: str) -> str {
     "/~matron/action/${enc_part(table)}/${enc_part(name)}?id=${enc_part(id)}"
 }
 
-priv fn page_url(name: str) -> str {
+pub fn page_url(name: str) -> str {
     "/~matron/page/${enc_part(name)}/show"
 }
 
