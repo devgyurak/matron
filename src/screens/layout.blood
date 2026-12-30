@@ -1,4 +1,4 @@
-/// Theme and page shell.
+/// Page shell and the parts that screens share.
 namespace matron.internal.screens
 
 priv fn theme_css(theme: matron.Theme) -> html.Css {
@@ -28,75 +28,71 @@ priv fn theme_logo(theme: matron.Theme) -> html.Html {
     }
 }
 
-pub fn page_shell(theme: matron.Theme, title: str, content: html.Html, nav: html.Html) -> html.Html {
-    let theme_css_value: html.Css = theme_css(theme)
-    let logo: html.Html = theme_logo(theme)
-    let site_name: str = theme.name.clone()
+/// One HTML document. Everything a browser gets from Matron goes through here.
+priv fn document(title: str, theme_style: html.Css, body: html.Html) -> html.Html {
+    let base: html.Html = base_style()
     html"""
 <!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>$title · $site_name</title>
-<style>
-:root {
-  --matron-accent: #2563eb;
-  --matron-bg: #f8fafc;
-  --matron-surface: #ffffff;
-  --matron-fg: #0f172a;
-  --matron-muted: #64748b;
-  --matron-border: #cbd5e1;
-  --matron-radius: 8px;
-  --matron-font: system-ui, -apple-system, "Segoe UI", sans-serif;
-  --matron-content-max: 72rem;
-}
-* { box-sizing: border-box; }
-body { margin: 0; font-family: var(--matron-font); background: var(--matron-bg); color: var(--matron-fg); }
-a { color: var(--matron-accent); }
-.matron-top { background: var(--matron-surface); border-bottom: 1px solid var(--matron-border); padding: 0.75rem 1.25rem; }
-.matron-brand { display: inline-flex; align-items: center; gap: 0.5rem; text-decoration: none; color: var(--matron-fg); font-weight: 700; }
-.matron-logo { max-height: 2rem; width: auto; }
-.matron-main { max-width: var(--matron-content-max); margin: 0 auto; padding: 1.25rem; }
-.matron-banner { max-width: var(--matron-content-max); margin: 1rem auto 0; padding: 0 1.25rem; }
-.matron-search { display: flex; gap: 0.5rem; align-items: center; margin: 1rem 0; flex-wrap: wrap; }
-.matron-search input[type="search"] { padding: 0.4rem 0.5rem; border: 1px solid var(--matron-border); border-radius: var(--matron-radius); min-width: 16rem; }
-.matron-search button { padding: 0.4rem 0.75rem; border: 1px solid var(--matron-accent); background: var(--matron-accent); color: #fff; border-radius: var(--matron-radius); }
-table { width: 100%; border-collapse: collapse; background: var(--matron-surface); border: 1px solid var(--matron-border); }
-th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--matron-border); text-align: left; vertical-align: top; }
-th { font-size: 0.875rem; color: var(--matron-muted); }
-.matron-align-right { text-align: right; }
-.matron-align-center { text-align: center; }
-.matron-null, .matron-blob, .matron-muted { color: var(--matron-muted); }
-.matron-pager { display: flex; gap: 1rem; align-items: center; margin: 1rem 0; }
-.matron-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
-@media (min-width: 60rem) { .matron-detail { grid-template-columns: minmax(0, 1fr) 20rem; } }
-.matron-detail dl { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: 0.5rem 1rem; background: var(--matron-surface); border: 1px solid var(--matron-border); padding: 1rem; }
-.matron-detail dt { color: var(--matron-muted); }
-.matron-detail dd { margin: 0; overflow-wrap: anywhere; }
-.matron-error { max-width: var(--matron-content-max); margin: 0 auto; padding: 1.25rem; }
-.matron-actions { margin: 0.75rem 0; }
-.matron-button { display: inline-block; padding: 0.35rem 0.7rem; border: 1px solid var(--matron-accent); border-radius: var(--matron-radius); text-decoration: none; }
-.matron-danger { border-color: #b91c1c; color: #b91c1c; }
-.matron-form .matron-field { margin: 0.75rem 0; }
-.matron-form input, .matron-form select, .matron-form textarea { padding: 0.35rem 0.5rem; border: 1px solid var(--matron-border); border-radius: var(--matron-radius); }
-.matron-form button { padding: 0.4rem 0.75rem; border: 1px solid var(--matron-accent); background: var(--matron-accent); color: #fff; border-radius: var(--matron-radius); }
-.matron-submit-proxy { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: clip; }
-.matron-form-error, .matron-field-error { color: #b91c1c; }
-.matron-menu { display: inline-flex; gap: 0.75rem; margin-left: 1rem; }
-.matron-logout { display: inline-flex; align-items: center; gap: 0.5rem; float: right; }
-.matron-logout button { padding: 0.25rem 0.6rem; border: 1px solid var(--matron-border); border-radius: var(--matron-radius); background: var(--matron-surface); }
-</style>
-<style>$theme_css_value</style>
+<title>$title</title>
+$base
+<style>$theme_style</style>
 </head>
 <body>
-<header class="matron-top">
-<a class="matron-brand" href="/">$logo<span>$site_name</span></a>
-$nav
-</header>
-$content
+$body
 </body>
 </html>
+"""
+}
+
+priv fn brand(theme: matron.Theme) -> html.Html {
+    let logo: html.Html = theme_logo(theme)
+    html"<a class=\"matron-brand\" href=\"/\">$logo<span>${theme.name}</span></a>"
+}
+
+/// A screen with the top bar, the menu and one `main` area.
+pub fn page_shell(theme: matron.Theme, title: str, banner: html.Html, content: html.Html, nav: Nav) -> html.Html {
+    let brand_html: html.Html = brand(theme)
+    let body: html.Html = html"""
+<a class="matron-skip" href="#matron-main">Skip to content</a>
+<header class="matron-top">$brand_html${nav.session}</header>
+<div class="matron-body">
+<div class="matron-side">${nav.menu}</div>
+<div>
+<div class="matron-banner">$banner</div>
+<main class="matron-main" id="matron-main">
+$content
+</main>
+</div>
+</div>
+"""
+    document("$title · ${theme.name}", theme_css(theme), body)
+}
+
+/// A page without the menu, for people who are not signed in.
+priv fn page_alone(theme: matron.Theme, title: str, content: html.Html) -> html.Html {
+    let brand_html: html.Html = brand(theme)
+    document("$title · ${theme.name}", theme_css(theme), html"<main class=\"matron-main matron-alone\">$brand_html$content</main>")
+}
+
+/// Path to the screen, its heading and the buttons beside it. `key` names one row.
+priv fn screen_head(crumbs: Vec<(str, str)>, last: str, title: str, key: str, tools: html.Html) -> html.Html {
+    let links: Vec<html.Html> = [html"<a href=\"/\">Home</a>"]
+    for i in 0u64..crumbs.len() {
+        let (label, href) = crumbs[i].clone()
+        links.push(html"<a href=\"$href\">$label</a>")
+    }
+    let key_html: html.Html = if key.len() > 0u64 {
+        html" <span class=\"matron-key\">$key</span>"
+    } else {
+        html""
+    }
+    html"""
+<nav class="matron-crumbs" aria-label="Breadcrumb">$links<span aria-current="page">$last</span></nav>
+<div class="matron-head"><h1>$title$key_html</h1><div class="matron-tools">$tools</div></div>
 """
 }
 

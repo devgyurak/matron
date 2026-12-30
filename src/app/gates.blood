@@ -107,10 +107,19 @@ priv fn gate_index(who: Principal) -> http.Response needs { Site, Identity, Poli
             }
         }
     }
-    let allowed: Vec<str> = []
+    let allowed: Vec<matron.internal.screens.IndexEntry> = []
     for i in 0u64..models.len() {
         match matron.internal.access.decide(who, Action.Read, models[i].meta.table) {
-            .Allowed(_) => allowed.push(models[i].meta.table.clone()),
+            .Allowed(_) => {
+                let create = match gate_optional(who, Action.Create, models[i].meta.table) {
+                    .Ok(p) => p,
+                    .Err(res) => return res,
+                }
+                allowed.push(matron.internal.screens.IndexEntry {
+                    table: models[i].meta.table.clone(),
+                    can_create: create is .Some && matron.internal.model.has_form(models[i]),
+                })
+            },
             .Denied => {},
             .Failed => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
         }

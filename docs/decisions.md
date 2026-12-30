@@ -137,3 +137,8 @@ What the [spec](spec.md) does not decide. The user can overturn any row.
 | `Permit` for "the action is allowed" and `Access` for "and these are its rows" | A failing row scope answers `503`, but a missing CSRF token is answered before it. One step would have changed the order of the answers |
 | Tests are in `src/tests/`, in the namespace `matron` | The name of a test includes its namespace; the folder keeps the layers free of test helpers |
 | Internal functions are `pub` in `matron.internal.*`, and other namespaces are written out in full | Blood 0.0.25 has nothing between `priv` and `pub`, no imports, and refuses `type X = other.T`. `Access` and `Permit` stay closed because their fields are private |
+| The default accent is `#c52b30`, and both palettes follow the `ui` package of Blood | The user asked for a red close to Blood's own colour; its tokens already come as a light and a dark set |
+| The menu lists tables, not only pages, and asks `Policy` about each of them on every screen | Moving between tables needed a way back to the start screen. A table the principal may not read is never named, and a policy that fails for one table blocks the screen (`503`) rather than hiding the entry |
+| Delete is outlined on the detail screen and filled only on its confirmation screen | The accent is red too, so colour alone cannot tell a dangerous button from the main one |
+| Text fields stay a `textarea`, one line high, and grow with their text | An `input` would drop the line breaks of stored text |
+| The theme uses `oklch(from ...)`, `:has()` and `field-sizing` | Readable text on any accent needs no code and no second setting. A browser without `field-sizing` shows a field of one line that can be resized |

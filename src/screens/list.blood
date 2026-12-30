@@ -10,7 +10,12 @@ priv fn search_form(m: matron.Model, term: Option<str>) -> html.Html {
         .None => "",
     }
     let path: str = "/${m.meta.table}"
-    html"<form class=\"matron-search\" method=\"get\" action=\"$path\"><label>Search <input type=\"search\" name=\"q\" value=\"$value\"></label><button type=\"submit\">Search</button></form>"
+    let clear: html.Html = if value.len() > 0u64 {
+        html"<a href=\"$path\">Clear</a>"
+    } else {
+        html""
+    }
+    html"<form class=\"matron-search\" method=\"get\" action=\"$path\"><label>Search <input type=\"search\" name=\"q\" value=\"$value\"></label><button type=\"submit\">Search</button>$clear</form>"
 }
 
 priv fn render_list_table(m: matron.Model, rows: Vec<matron.internal.base.DbRow>) -> html.Html {
@@ -42,7 +47,7 @@ priv fn render_list_table(m: matron.Model, rows: Vec<matron.internal.base.DbRow>
         }
         body_rows.push(html"<tr>$cells</tr>")
     }
-    html"<table><thead><tr>$heads</tr></thead><tbody>$body_rows</tbody></table>"
+    html"<div class=\"matron-scroll\"><table><thead><tr>$heads</tr></thead><tbody>$body_rows</tbody></table></div>"
 }
 
 pub fn screen_list(
@@ -52,8 +57,8 @@ pub fn screen_list(
     who: matron.Principal,
     permit: matron.internal.access.Permit,
 ) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
-    match menu_preflight(who.clone()) {
-        .Ok(_) => {},
+    let nav: Nav = match nav_for(who, list_base_url(m.meta.table)) {
+        .Ok(n) => n,
         .Err(res) => return res,
     }
     let query = match matron.internal.records.parse_list_query(req) {
@@ -103,75 +108,81 @@ pub fn screen_list(
     let above: html.Html = matron.Views.above_list(m.meta.table)
     let table_html = render_list_table(m, rows)
     let search = search_form(m, query.term)
-    let title: str = m.meta.table.clone()
+    let title: str = matron.internal.model.display_name(m.meta.table)
     let pager: html.Html = if total == 0u64 {
-        html"<p class=\"matron-muted\">No rows.</p>"
+        html"<p class=\"matron-empty\">No rows.</p>"
     } else {
         let prev_link: html.Html = if page > 1u64 {
             let href = list_url(m.meta.table, query.term, page - 1u64)
-            html"<a href=\"$href\">Previous</a>"
+            html"<a class=\"matron-button\" rel=\"prev\" href=\"$href\">Previous</a>"
         } else {
             html""
         }
         let next_link: html.Html = if page < pages {
             let href = list_url(m.meta.table, query.term, page + 1u64)
-            html"<a href=\"$href\">Next</a>"
+            html"<a class=\"matron-button\" rel=\"next\" href=\"$href\">Next</a>"
         } else {
             html""
         }
-        html"<div class=\"matron-pager\">$prev_link<span>Page $page of $pages ($total rows)</span>$next_link</div>"
+        html"<div class=\"matron-pager\"><span>Page $page of $pages ($total rows)</span>$prev_link$next_link</div>"
     }
     let new_button: html.Html = if can_create {
         let href = new_url(m.meta.table)
-        html"<p class=\"matron-actions\"><a class=\"matron-button\" href=\"$href\">New</a></p>"
+        html"<a class=\"matron-button matron-primary\" href=\"$href\">New</a>"
     } else {
         html""
     }
+    let head: html.Html = screen_head([], title, title, "", new_button)
     let content = html"""
-<div class="matron-banner">$banner</div>
-<main class="matron-main">
-<h1>$title</h1>
-$new_button
+$head
 $above
+<div class="matron-panel">
 $search
 $table_html
 $pager
-</main>
+</div>
 """
-    let nav: html.Html = match nav_with_pages(who.clone()) {
-        .Ok(n) => n,
-        .Err(res) => return res,
-    }
-    matron.internal.web.html_response(200u16, page_shell(theme, title, content, nav))
+    matron.internal.web.html_response(200u16, page_shell(theme, title, banner, content, nav))
+}
+
+/// One table on the start screen.
+pub struct IndexEntry {
+    pub table: str,
+    pub can_create: bool,
 }
 
 pub fn screen_index(
-    tables: Vec<str>,
+    entries: Vec<IndexEntry>,
     who: matron.Principal,
 ) -> http.Response needs { matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
     let theme: matron.Theme = matron.Site.theme()
     let banner: html.Html = matron.Views.top_banner()
     let links: Vec<html.Html> = []
-    for i in 0u64..tables.len() {
-        let name: str = tables[i].clone()
-        let href: str = "/${name}"
-        links.push(html"<li><a href=\"$href\">$name</a></li>")
+    for i in 0u64..entries.len() {
+        let table: str = entries[i].table.clone()
+        let name: str = matron.internal.model.display_name(table)
+        let href: str = list_base_url(table)
+        let create: html.Html = if entries[i].can_create {
+            let new_href: str = new_url(table)
+            html"<a class=\"matron-button\" href=\"$new_href\" aria-label=\"New: $name\">New</a>"
+        } else {
+            html""
+        }
+        links.push(html"<li><a href=\"$href\">$name</a>$create</li>")
     }
-    let body: html.Html = if tables.len() == 0u64 {
-        html"<p class=\"matron-muted\">No models are registered.</p>"
+    let body: html.Html = if entries.len() == 0u64 {
+        html"<p class=\"matron-empty\">There are no tables to show.</p>"
     } else {
-        html"<ul>$links</ul>"
+        html"<ul class=\"matron-index\">$links</ul>"
     }
+    let title: str = theme.name.clone()
     let content = html"""
-<div class="matron-banner">$banner</div>
-<main class="matron-main">
-<h1>Matron</h1>
-$body
-</main>
+<div class="matron-head"><h1>$title</h1></div>
+<div class="matron-panel"><h2>Tables</h2>$body</div>
 """
-    let nav: html.Html = match nav_with_pages(who.clone()) {
+    let nav: Nav = match nav_for(who, "/") {
         .Ok(n) => n,
         .Err(res) => return res,
     }
-    matron.internal.web.html_response(200u16, page_shell(theme, "Matron", content, nav))
+    matron.internal.web.html_response(200u16, page_shell(theme, "Start", banner, content, nav))
 }

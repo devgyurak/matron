@@ -314,12 +314,33 @@ priv fn form_field_index(m: matron.Model, name: str) -> Option<u64> {
     .None
 }
 
+/// Table and column names as people read them: `stock_alerts` becomes `Stock alerts`.
+pub fn display_name(name: str) -> str {
+    let out: str = ""
+    for part in name.split("_") {
+        if part.len() > 0u64 {
+            if out.len() > 0u64 {
+                out.push(" ")
+            }
+            out.push(part)
+        }
+    }
+    let bs: [u8] = out
+    if bs.len() == 0u64 {
+        return name.clone()
+    }
+    if bs[0] < 'a' || bs[0] > 'z' {
+        return out
+    }
+    "${out[0u64..1u64].upper()}${out[1u64..out.len()]}"
+}
+
 pub fn form_label(m: matron.Model, field: matron.FormField) -> str {
     match field.label {
         .Some(label) => label.clone(),
         .None => match list_index(m, field.name) {
             .Some(li) => list_label(m, li),
-            .None => field.name.clone(),
+            .None => display_name(field.name),
         },
     }
 }
@@ -328,6 +349,6 @@ pub fn list_label(m: matron.Model, ci: u64) -> str {
     let c = m.list[ci]
     match c.label {
         .Some(label) => label.clone(),
-        .None => c.name.clone(),
+        .None => display_name(c.name),
     }
 }

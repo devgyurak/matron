@@ -1,0 +1,224 @@
+/// The menu, the start screen and the parts every default screen shares.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "menu_items")
+priv struct MenuItem {
+    priv id: i64,
+    priv full_name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "menu_secrets")
+priv struct MenuSecret {
+    priv id: i64,
+    priv full_name: str,
+}
+
+priv layer MenuSite: Site {
+    fn models() -> Vec<Model> {
+        let i = MenuItem.c()
+        let s = MenuSecret.c()
+        [
+            matron.model<MenuItem>(.{ list: [matron.col(i.id), matron.col(i.full_name)], form: [matron.input(i.full_name)] }),
+            matron.model<MenuSecret>(.{ list: [matron.col(s.id)], form: [matron.input(s.full_name)] }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+    fn csrf_key() -> str { WRITE_KEY }
+}
+
+priv layer MenuIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "u", label: "User" })
+    }
+}
+
+/// Reads one of the two tables and creates in none.
+priv layer MenuReadPolicy: Policy {
+    fn allows(_who: Principal, action: Action, table: str) -> bool {
+        table == "menu_items" && action is .Read
+    }
+
+    fn allows_page(_who: Principal, _page: str) -> bool {
+        false
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+/// Reads both tables and creates in the first only.
+priv layer MenuCreatePolicy: Policy {
+    fn allows(_who: Principal, action: Action, table: str) -> bool {
+        action is .Read || (table == "menu_items" && action is .Create)
+    }
+
+    fn allows_page(_who: Principal, _page: str) -> bool {
+        false
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+/// Decides about the first table and fails for the second.
+priv layer MenuFailPolicy: Policy {
+    fn allows(_who: Principal, action: Action, table: str) -> bool fails { AuthError } {
+        let _ = action
+        if table == "menu_secrets" {
+            fail AuthError { message: "policy down" }
+        }
+        true
+    }
+
+    fn allows_page(_who: Principal, _page: str) -> bool {
+        false
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv fn menu_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE menu_items (id INTEGER PRIMARY KEY, full_name TEXT NOT NULL); CREATE TABLE menu_secrets (id INTEGER PRIMARY KEY, full_name TEXT NOT NULL); INSERT INTO menu_items VALUES (1, 'One')")?
+    let _ = sql.migrate(migrations(1i64))?
+}
+
+test "given a table the principal may not read, when the start screen renders, then it is not named" {
+    // Given
+    provide { MenuSite, MenuIdentity, MenuReadPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        menu_setup()?
+        // When
+        let body = write_body(write_get("/"))
+        // Then
+        assert body.contains("href=\"/menu_items\"")
+        assert !body.contains("menu_secrets")
+        assert !body.contains("Menu secrets")
+    }
+}
+
+test "given a table the principal may not read, when the list renders, then it is not named" {
+    // Given
+    provide { MenuSite, MenuIdentity, MenuReadPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        menu_setup()?
+        // When
+        let body = write_body(write_get("/menu_items"))
+        // Then
+        assert body.contains("href=\"/menu_items\"")
+        assert !body.contains("menu_secrets")
+        assert !body.contains("Menu secrets")
+    }
+}
+
+test "given a table the principal may not read, when the detail screen renders, then it is not named" {
+    // Given
+    provide { MenuSite, MenuIdentity, MenuReadPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        menu_setup()?
+        // When
+        let body = write_body(write_get("/menu_items/1"))
+        // Then
+        assert body.contains("href=\"/menu_items\"")
+        assert !body.contains("menu_secrets")
+        assert !body.contains("Menu secrets")
+    }
+}
+
+test "given create on one table, when the start screen renders, then only that table offers a new row" {
+    // Given
+    provide { MenuSite, MenuIdentity, MenuCreatePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        menu_setup()?
+        // When
+        let body = write_body(write_get("/"))
+        // Then
+        assert body.contains("href=\"/menu_secrets\"")
+        assert body.contains("href=\"/~matron/menu_items/new\"")
+        assert !body.contains("href=\"/~matron/menu_secrets/new\"")
+    }
+}
+
+test "given a policy failing for another table, when the start screen is requested, then it answers 503 before any query" {
+    // Given: the app's tables do not exist, so a query on them would answer 500
+    provide { MenuSite, MenuIdentity, MenuFailPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        // When
+        let res = write_get("/")
+        // Then
+        assert res.status == 503u16
+        assert !write_body(res).contains("policy down")
+    }
+}
+
+test "given a policy failing for another table, when the list is requested, then it answers 503 before any query" {
+    // Given: the app's tables do not exist, so a query on them would answer 500
+    provide { MenuSite, MenuIdentity, MenuFailPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        let _ = sql.migrate(migrations(1i64))?
+        // When
+        let res = write_get("/menu_items")
+        // Then
+        assert res.status == 503u16
+        assert !write_body(res).contains("policy down")
+    }
+}
+
+test "given a list, when it renders, then the menu marks the table and names are readable" {
+    // Given
+    provide { MenuSite, MenuIdentity, MenuCreatePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        menu_setup()?
+        // When
+        let body = write_body(write_get("/menu_items"))
+        // Then
+        assert body.contains("<a href=\"/menu_items\" aria-current=\"page\">Menu items</a>")
+        assert body.contains("<a href=\"/menu_secrets\">Menu secrets</a>")
+        assert body.contains("<th>Full name</th>")
+    }
+}
+
+test "given names of tables and columns, when they are displayed, then underscores become spaces" {
+    // Given
+    // When / Then
+    assert matron.internal.model.display_name("stock_alerts") == "Stock alerts"
+    assert matron.internal.model.display_name("_id") == "Id"
+    assert matron.internal.model.display_name("___") == "___"
+    assert matron.internal.model.display_name("") == ""
+    assert matron.internal.model.display_name("\u{c0c1}\u{d488}_a") == "\u{c0c1}\u{d488} a"
+}

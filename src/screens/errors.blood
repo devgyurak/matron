@@ -1,42 +1,28 @@
-/// Error pages.
+/// Error pages. They need no service, so that they also work when a strategy fails; the brand and
+/// the accent of the app are left out for that reason.
 namespace matron.internal.screens
 
 pub fn gate_error_page(status: u16, title: str, message: str) -> http.Response {
-    let body = html"""
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>$title</title>
-</head>
-<body>
-<main>
+    let body: html.Html = html"""
+<main class="matron-main matron-alone">
+<div class="matron-panel">
 <h1>$title</h1>
 <p>$message</p>
+<a class="matron-button" href="/">Go to the start page</a>
+</div>
 </main>
-</body>
-</html>
 """
-    matron.internal.web.html_response(status, body)
+    matron.internal.web.html_response(status, document(title, html.Css.empty(), body))
 }
 
 pub fn gate_external_login_page(status: u16, login: str) -> http.Response {
-    let body = html"""
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in required</title>
-</head>
-<body>
-<main>
+    let body: html.Html = html"""
+<main class="matron-main matron-alone">
+<div class="matron-panel">
 <h1>Sign in required</h1>
-<p><a href="$login">Continue to sign in</a></p>
+<a class="matron-button" href="$login">Continue to sign in</a>
+</div>
 </main>
-</body>
-</html>
 """
-    matron.internal.web.html_response(status, body)
+    matron.internal.web.html_response(status, document("Sign in required", html.Css.empty(), body))
 }

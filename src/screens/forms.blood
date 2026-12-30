@@ -30,7 +30,7 @@ priv fn render_form_field(m: matron.Model, f: matron.FormField, widget: html.Htm
     } else {
         html""
     }
-    html"<div class=\"matron-field\"><label>$label $widget</label>$err_html</div>"
+    html"<div class=\"matron-field\"><label><span class=\"matron-label\">$label</span> <span class=\"matron-control\">$widget</span></label>$err_html</div>"
 }
 
 priv enum FormRenderOutcome {
@@ -139,7 +139,8 @@ priv fn render_form_page(
     global_error: str,
     submit_label: str,
     cancel_url: str,
-    nav: html.Html,
+    row_key: str,
+    nav: Nav,
 ) -> FormRenderOutcome needs { matron.Policy, sql.Db } {
     let controls: html.Html = match render_form_controls(m, who, fields, use_initial, blank_numeric, initial_values, prev_values, raw_pairs, errors) {
         .Html(h) => h,
@@ -155,21 +156,26 @@ priv fn render_form_page(
     } else {
         html""
     }
+    let list: str = matron.internal.model.display_name(m.meta.table)
+    let crumbs: Vec<(str, str)> = [(list, list_base_url(m.meta.table))]
+    let last: str = "New"
+    if row_key.len() > 0u64 {
+        crumbs.push((row_key.clone(), cancel_url.clone()))
+        last = "Edit"
+    }
+    let head: html.Html = screen_head(crumbs, last, title, row_key, html"")
     let content = html"""
-<div class="matron-banner">$banner</div>
-<main class="matron-main">
-<h1>$title</h1>
+$head
 $error_html
 <form class="matron-form" method="post" action="$action_url">
 <input type="hidden" name="csrf_token" value="$csrf_token">
 $version_html
 <button type="submit" class="matron-submit-proxy" tabindex="-1">$submit_label</button>
-$controls
-<p><button type="submit">$submit_label</button> <a href="$cancel_url">Cancel</a></p>
+<div class="matron-panel">$controls</div>
+<div class="matron-submit"><button class="matron-primary" type="submit">$submit_label</button><a class="matron-button" href="$cancel_url">Cancel</a></div>
 </form>
-</main>
 """
-    .Html(page_shell(theme, title, content, nav))
+    .Html(page_shell(theme, title, banner, content, nav))
 }
 
 priv fn form_initial_values(fields: Vec<matron.FormField>) -> Vec<matron.internal.base.DbValue> {
@@ -245,14 +251,12 @@ priv fn form_response(
     global_error: str,
     submit_label: str,
     cancel_url: str,
+    row_key: str,
+    nav: Nav,
 ) -> http.Response needs { matron.Site, matron.Views, matron.Identity, matron.Policy, sql.Db, std.sys.Clock } {
     let theme: matron.Theme = matron.Site.theme()
     let banner: html.Html = matron.Views.top_banner()
     let csrf_token: str = matron.internal.session.csrf_token_for(matron.Site.csrf_key(), who, matron.internal.base.now_wall_u64())
-    let nav: html.Html = match nav_with_pages(who.clone()) {
-        .Ok(n) => n,
-        .Err(res) => return res,
-    }
     let rendered = render_form_page(
         m,
         who,
@@ -272,6 +276,7 @@ priv fn form_response(
         global_error,
         submit_label,
         cancel_url,
+        row_key,
         nav,
     )
     match rendered {

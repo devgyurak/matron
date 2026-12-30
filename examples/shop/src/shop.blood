@@ -101,7 +101,7 @@ priv struct ShopSetupError {
 }
 
 priv fn shop_extra_css() -> html.Css {
-    html.Css.vars(".matron-main", [("--matron-content-max", html.Css.Value.px(80.0))]) ?? html.Css.empty()
+    html.Css.vars(".matron-main", [("--matron-content-max", html.Css.Value.px(1360.0))]) ?? html.Css.empty()
 }
 
 priv fn shop_env(name: str) -> str needs { std.sys.Env } {
@@ -202,7 +202,6 @@ priv layer ShopSite: matron.Site needs { std.sys.Env } {
     fn theme() -> matron.Theme {
         matron.Theme {
             name: "Shop Admin",
-            accent: "#2f6f4f",
             extra_css: .Some(shop_extra_css()),
         }
     }
@@ -353,7 +352,7 @@ priv layer ShopPages: matron.Pages needs { sql.Db, matron.Pages, matron.Policy }
                     }
                     aq.lit("status = 'archived'")
                     match (try matron.ReadOnlyTx.scalar<i64>(tx, aq.finish())) {
-                        .Ok(archived) => html"<h2>Branch summary</h2><p>Total tickets: $total</p><p>Archived tickets: $archived</p><p>Signed in as ${who.label}.</p>",
+                        .Ok(archived) => html"<p>Total tickets: $total</p><p>Archived tickets: $archived</p><p>Signed in as ${who.label}.</p>",
                         .Err(_) => html"<p>Branch summary is unavailable.</p>",
                     }
                 },
