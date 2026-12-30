@@ -101,6 +101,23 @@ pub fn decide_action(who: matron.Principal, action: str, table: str) -> ActionDe
     }
 }
 
+/// Whether a principal may see anything at all. A login without it gets no session.
+pub fn login_allowed(who: matron.Principal) -> bool needs { matron.Site, matron.Policy } fails { matron.AuthError } {
+    let models: Vec<matron.Model> = matron.Site.models()
+    if models.len() == 0u64 {
+        if matron.Policy.allows(who, matron.Action.Read, "")? {
+            return true
+        }
+        return pages_any_allowed(who)?
+    }
+    for i in 0u64..models.len() {
+        if matron.Policy.allows(who, matron.Action.Read, models[i].meta.table)? {
+            return true
+        }
+    }
+    pages_any_allowed(who)?
+}
+
 /// Whether Policy allows at least one registered page for this principal.
 pub fn pages_any_allowed(who: matron.Principal) -> bool needs { matron.Site, matron.Policy } fails { matron.AuthError } {
     let pages: Vec<matron.Page> = matron.Site.pages()

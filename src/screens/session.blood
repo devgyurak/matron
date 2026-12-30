@@ -144,7 +144,7 @@ pub fn screen_login_post(
         .None => return login_invalid_response(nonce),
     }
     let allowed: bool = try {
-        matron.internal.session.session_access_allowed(grant.principal)?
+        matron.internal.access.login_allowed(grant.principal)?
     } catch {
         matron.AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign in could not decide."),
     }
@@ -182,7 +182,7 @@ pub fn screen_logout_post(
         return gate_error_page(404u16, "Not found", "No route.")
     }
     let allowed: bool = try {
-        matron.internal.session.session_access_allowed(who)?
+        matron.internal.access.login_allowed(who)?
     } catch {
         matron.AuthError { .. } => return gate_error_page(503u16, "Service unavailable", "Sign out could not decide."),
     }

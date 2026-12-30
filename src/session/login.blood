@@ -75,19 +75,3 @@ pub fn login_nonce_valid(nonce: str) -> bool {
     }
     true
 }
-
-pub fn session_access_allowed(who: matron.Principal) -> bool needs { matron.Site, matron.Policy } fails { matron.AuthError } {
-    let models: Vec<matron.Model> = matron.Site.models()
-    if models.len() == 0u64 {
-        if matron.Policy.allows(who, matron.Action.Read, "")? {
-            return true
-        }
-        return matron.internal.access.pages_any_allowed(who)?
-    }
-    for i in 0u64..models.len() {
-        if matron.Policy.allows(who, matron.Action.Read, models[i].meta.table)? {
-            return true
-        }
-    }
-    matron.internal.access.pages_any_allowed(who)?
-}

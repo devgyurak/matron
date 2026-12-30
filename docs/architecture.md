@@ -13,15 +13,54 @@ product scope and [decisions.md](decisions.md) for choices made along the way.
 | --- | --- |
 | `workspace.blood` | Compiler version, members and approved transitive `grants` |
 | `package.blood` | The package `matron`: dependencies, capabilities and `refusals/` |
-| `src/` | The package, `namespace matron` |
-| `src/official/` | Every call to the official `sql` and `http` packages |
-| `src/choices.blood`, `src/foreign_keys.blood` | Typed enum choice and foreign-key form registration, rendering and validation |
-| `src/relations.blood`, `src/delete_impact.blood`, `src/delete_preview.blood` | Related-row reads, database catalog loading, delete impact computation, policy evaluation, transactional execution and preview HTML |
+| `src/` | The package, one folder per layer; see below |
+| `src/tests/` | All tests of the package, `namespace matron`, so that they reach the public names like an app |
 | `examples/shop/` | The example app, its own workspace member |
 | `examples/README.md` | How to run the example on SQLite and PostgreSQL, and the grant lines |
 | `refusals/` | Code that must not compile, one promise per file |
 
 A folder does not create a namespace in Blood; each file declares its own.
+
+### Layers
+
+A layer uses the same layer or lower ones, never a higher one. From the top:
+
+| Folder | Namespace | Content |
+| --- | --- | --- |
+| `src/app/` | `matron` | The bundle `matron.App`: routes, start checks, the gates before every screen. Built-in `Identity` strategies and account functions |
+| `src/screens/` | `matron.internal.screens` | One file per screen, layout, cells and widgets. The only layer that writes HTML |
+| `src/records/` | `matron.internal.records` | Form values, list queries, keys, create and update |
+| `src/relations/` | `matron.internal.relations` | Foreign-key targets; what a delete does to related rows |
+| `src/session/` | `matron.internal.session` | CSRF tokens, passwords, login |
+| `src/official/rows*.blood` | `matron.internal.rows` | Every query on an app table |
+| `src/access/` | `matron.internal.access` | Asks `Policy` about tables and rows |
+| `src/api/` | `matron`, `matron.internal.model` | Services, registration and types that apps use; validation of what they register |
+| `src/official/` | `matron.internal.db`, `matron.internal.web` | Every other call to `sql` and `http` |
+| `src/base/` | `matron.internal.base` | Values, text, parsing and cryptography that know nothing of the rest |
+
+- `python3 scripts/agentic/checks.py static` refuses a reference to a higher layer, a file outside the
+  layers, a question to `Policy` about a table outside `src/access/`, and `html"..."` outside `src/screens/` and `src/api/`. `api` holds the defaults of what an
+  app may write itself: cells, widgets, pages and `Views`. The check is a text search
+  (`scripts/agentic/layers.py`), so it can miss unusual code.
+- `matron` is the promise to apps. `matron.internal.*` may change in any release. Its functions are
+  `pub` because Blood has no visibility between `priv`, which ends at the namespace, and `pub`.
+- Rows of app tables stay in `src/official/` because they call `sql`, but form a layer of their own:
+  they need an `Access`, so they are above `src/access/`.
+
+### Permission before rows
+
+Only `src/access/` asks `Policy` about tables, rows and custom actions; the static check refuses such a
+call elsewhere. For rows there are two steps:
+
+1. `decide(who, action, table)` asks `Policy.allows` and returns a `Permit`, a denial or a failure.
+2. `open(permit)` asks for the row scope and returns an `Access`: the action, the table name and the
+   row condition. `authorize` does both.
+
+Between the steps a screen checks what must be answered first, such as the CSRF token. Every function
+in `matron.internal.rows` takes an `Access` and reads the table name and the condition from it. A
+write refuses an `Access` for another action. Both structs have private fields, so the compiler
+refuses to build one elsewhere (`refusals/access_forged.blood`, `access_widened.blood`,
+`permit_forged.blood`).
 
 ## Request flow
 
@@ -215,7 +254,7 @@ The current value stays selected even when it is outside the search results, inc
 text key (encoded with an escaped internal key so it cannot collide with `NULL`), and target labels
 are escaped through the official `html` package (`html.Buffer`, because interpolating an `Html`
 fragment inside `<select>` is refused). All related-row reads for both choices and delete impact
-live in `src/relations.blood` so phase 4 row scope has one place to add its condition.
+live in `src/relations/`, and each reads through an `Access` that holds the row scope.
 
 ### Delete impact and execution
 
@@ -325,39 +364,39 @@ bypass.
 
 ## Query paths on app tables
 
-Every query that reads or writes an application table is listed here. Phase 4 applies
-`Policy.scope` to each path; a new path must be added to this table and to the scope helper.
+Every query that reads or writes an application table is listed here. Each takes an `Access`
+([Permission before rows](#permission-before-rows)); a new path must be added to this table.
 
-| Path | Entry point | App-table query | Function in `src/official/sql.blood` |
+| Path | Entry point | App-table query | Function in `matron.internal.rows` |
 | --- | --- | --- | --- |
-| List | `screen_list` | Count rows with optional search | `sql_count_rows` |
-| List | `screen_list` | One page with optional search and order | `sql_list_rows` |
-| Detail | `screen_detail` | One row by primary key | `sql_detail_row` |
-| Version read (edit GET/POST) | `screen_edit_get`, `screen_edit_post` | One row by primary key plus its revision | `sql_detail_row_revision` |
-| Update | `screen_edit_post` | Lock and read the old row, update columns, verify the stored key, bump revision and log | `sql_write_update` |
-| Create | `screen_new_post` | Insert with `RETURNING`, verify the stored key, bump revision and log | `sql_write_create` |
-| Delete (legacy direct) | internal callers and tests | Lock and read, delete, verify, bump revision and log | `sql_write_delete` |
-| Foreign-key choices (direct list) | `relation_target_rows` | Target key and label rows with optional search | `sql_fk_target_rows` |
-| Foreign-key choices (current label) | `relation_target_lookup_value` / `relation_target_lookup_text` | One target row by typed key (and `f32` widened retry) | `sql_fk_target_lookup_value` |
-| Foreign-key validation | `validate_fk_value` via `relation_target_lookup_value` / `relation_target_lookup_text` | One target row by typed key | `sql_fk_target_lookup_value` |
-| Delete impact (root) | `load_delete_impact`, `delete_impact_run` | Root row by primary key inside the transaction | `sql_tx_select_where` |
-| Delete impact (related rows) | `relation_fk_children` | Child rows joined to the parent row for cascade, update and blocking edges | `sql_tx_select_fk_children` |
-| Delete impact (SET DEFAULT check) | `compute_impact` | Remaining parent row matching the default tuple | `sql_tx_select_where` |
-| Delete impact (planned child scope) | `compute_impact` | Synthetic final child row evaluated against its update scope | `sql_tx_row_matches_scope` |
-| Delete token fallback | `delete_token_for_impact` | Root row when the impact snapshot cannot map model columns | `sql_tx_select_where` |
-| Delete execution | `delete_impact_run` | Delete the root row by primary key | `sql_tx_delete_where` |
-| Delete verification | `delete_impact_run` | Confirm cascaded rows are gone and updated rows changed | `sql_tx_select_where` |
-| Detail action buttons | `detail_pk_in_action_scope` | Test one row against the Update/Delete scope before rendering a button | `sql_detail_row` |
-| Custom action confirmation | `screen_action_get` | One row and its revision under the Update scope | `sql_detail_row_revision` |
-| Custom action execution | `sql_action_transaction` | Lock/read target under Update scope, verify existence/scope after handler | `sql_action_transaction` |
+| List | `screen_list` | Count rows with optional search | `count_rows` |
+| List | `screen_list` | One page with optional search and order | `list_rows` |
+| Detail | `screen_detail` | One row by primary key | `detail_row` |
+| Version read (edit GET/POST) | `screen_edit_get`, `screen_edit_post` | One row by primary key plus its revision | `detail_row_revision` |
+| Update | `screen_edit_post` | Lock and read the old row, update columns, verify the stored key, bump revision and log | `write_update` |
+| Create | `screen_new_post` | Insert with `RETURNING`, verify the stored key, bump revision and log | `write_create` |
+| Delete (single row) | tests only; screens use delete execution | Lock and read, delete, verify, bump revision and log | `write_delete` |
+| Foreign-key choices (direct list) | `target_rows` | Target key and label rows with optional search | `fk_target_rows` |
+| Foreign-key choices (current label) | `target_lookup_value` / `target_lookup_text` | One target row by typed key (and `f32` widened retry) | `fk_target_lookup_value` |
+| Foreign-key validation | `validate_fk_value` via `target_lookup_value` / `target_lookup_text` | One target row by typed key | `fk_target_lookup_value` |
+| Delete impact (root) | `impact_load_root` | Root row by primary key inside the transaction | `tx_select_where` |
+| Delete impact (related rows) | `fk_children` | Child rows joined to the parent row for cascade, update and blocking edges | `tx_select_fk_children` |
+| Delete impact (SET DEFAULT check) | `check_default` | Remaining parent row matching the default tuple | `tx_select_where` |
+| Delete impact (planned child scope) | `row_matches_scope_planned` | Synthetic final child row evaluated against its update scope | `tx_row_matches_scope` |
+| Delete token fallback | `delete_token_for_impact` | Root row when the impact snapshot cannot map model columns | `tx_select_where` |
+| Delete execution | `delete_impact_run` | Delete the root row by primary key | `tx_delete_where` |
+| Delete verification (cascaded rows) | `verify_deleted` | Confirm that rows are gone, without the row condition | `tx_row_exists` |
+| Delete verification (updated rows) | `verify_updated` | Confirm that the planned columns changed | `tx_select_where` |
+| Detail action buttons | `detail_pk_in_action_scope` | Test one row against the Update/Delete scope before rendering a button | `detail_row` |
+| Custom action confirmation | `screen_action_get` | One row and its revision under the Update scope | `detail_row_revision` |
+| Custom action execution | `screen_action_post` | Lock/read target under Update scope, verify existence/scope after handler | `action_transaction` |
 
-Schema and catalog reads (`sql_table_exists`, `sql_table_has_columns` and the catalog loaders in
-`src/relations.blood`) read metadata, not application rows. `matron_*` tables are Matron internals
+Schema and catalog reads (`table_exists`, `table_has_columns` and the catalog loaders in
+`src/official/catalog*.blood`) read metadata, not application rows. `matron_*` tables are Matron internals
 and are not subject to row scope.
 
-Every listed function takes a `TableScope` built from `Policy.scope(who, table)`,
-`Policy.scope_for(who, Read, table)` and the action-specific `scope_for`, combined by AND; no
-application-table query function accepts an unscoped call. `None` allows every row, an empty or
+The condition of an `Access` combines `Policy.scope(who, table)`, `Policy.scope_for(who, Read,
+table)` and the action-specific `scope_for` by AND. `None` allows every row, an empty or
 invalid `Query` and an `AuthError` answer `503` before any query (delete preview and execution
 resolve the root scope before opening a transaction or reading the catalog). Rows outside the
 scope are indistinguishable from missing rows (`404`, hidden counts and pages, filtered
@@ -367,7 +406,7 @@ with `403` when it falls outside the scope. An update that changes a column refe
 `ON UPDATE CASCADE`, `SET NULL` or `SET DEFAULT` foreign key (including a generated column or a
 SQLite column whose catalog case differs) is refused with `403` and rolled back rather than
 changing related rows without their own checks and audit entries. Related rows in delete impact
-are read with the child action scope and an explicit unrestricted scope on the already-authorized
+are read with the `Access` for the action on the child table, joined to the already-authorized
 parent row; an out-of-scope related row blocks the delete and shows only "There is related data
 you cannot view." without fetching or naming the row. `SET NULL`/`SET DEFAULT` previews merge all
 planned changes per child and evaluate the final row against the child's update scope: unchanged
@@ -592,12 +631,16 @@ key.
 
 ## Official calls
 
-`src/official/sql.blood` owns table metadata, bound list/count/detail queries, transactional
-create/update/delete, change-log inserts, session/account queries, table checks, value conversion,
-foreign-key target queries, SQLite/PostgreSQL catalog queries, transactional row queries/locks and
-the delete transaction wrapper; `src/official/http.blood` owns routes, bounded form parsing, query
-parsing, HTML responses, redirects, redirects `303`, cookies and security headers. The rest of
-`src/` uses those wrappers, so a Blood update touches one folder.
+`src/official/` holds every call to `sql` and `http`, so a Blood update touches one folder:
+
+| Files | Content |
+| --- | --- |
+| `sql.blood` | Transactions, table checks, value conversion |
+| `catalog*.blood`, `sqlite_collation.blood` | Tables, columns and foreign keys from the database catalog |
+| `accounts.blood`, `log.blood` | The `matron_*` tables: accounts, sessions, roles, change log, row revisions |
+| `readonly.blood` | SELECT-only queries of custom pages |
+| `rows*.blood` | Queries on app tables |
+| `http.blood` | Routes, bounded forms, query strings, responses, redirects, cookies and security headers |
 
 ## Design check
 

@@ -14,6 +14,7 @@ os.environ.pop("MATRON_REVIEW", None)  # A reviewer may run the gate; its marker
 os.environ["MATRON_SELFTEST"] = "1"  # Also when this file runs without checks.py: no self-tests inside self-tests.
 import checks  # noqa: E402
 import guard  # noqa: E402
+import layers  # noqa: E402
 from common import ROOT, clean_env, files, git, glob_match, run  # noqa: E402
 
 HAS_BLOOD = run([ROOT / "scripts/blood", "--toolchain-dir"])[0] == 0
@@ -114,6 +115,54 @@ class SourceRules(unittest.TestCase):
         self.assertIn("name the test", self.problems("src/a_tests.blood", GOOD_TEST.replace("given one", "one")))
         self.assertIn("mark the parts", self.problems("src/a_tests.blood", GOOD_TEST.replace("// Given", "")))
         self.assertIn("tests live in", self.problems("src/a.blood", GOOD_TEST))
+
+    def layers(self, **sources):
+        """What the layer check says about src/: `api_x="..."` is src/api/x.blood."""
+        with tempfile.TemporaryDirectory(prefix="matron-layers-") as root:
+            names = [f"src/{key.replace('_', '/', 1)}.blood" for key in sources]
+            for name, text in zip(names, sources.values()):
+                Path(root, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(root, name).write_text(text, encoding="utf-8")
+            return "\n".join(layers.check(root, names))
+
+    def test_references_go_to_a_lower_layer(self):
+        records, screens = "namespace matron.internal.records\n", "namespace matron.internal.screens\n"
+        for up in ["let x = matron.internal.screens.page()", 'html"${matron.internal.screens.page()}"', "fn f(x: matron.internal.screens.Page) {}",
+                   "matron.internal.unknown.f()", "matron.open_session(who)", "provide { matron.Identity.Session } {}", "for i in 0u64..matron.LOGIN_LIMIT {}"]:
+            found = self.layers(records_a=records + up, app_a="namespace matron\npub fn open_session() {}\npub layer Identity.Session: X {}\npub const LOGIN_LIMIT: u64 = 1u64\n")
+            self.assertRegex(found, r"src/records/a.blood:2: .* is in a higher layer", up)
+        for fine in ["matron.internal.relations.f()", "matron.internal.records.f()", "matron.Principal { }", "// matron.internal.screens.f()",
+                     'let s = "matron.internal.screens.f()"', "let open_session = 1u64"]:
+            self.assertEqual("", self.layers(records_a=records + fine, app_a="namespace matron\npub fn open_session() {}\n"), fine)
+        self.assertEqual("", self.layers(screens_a=screens + "matron.internal.records.f()"))
+
+    def test_the_two_layers_of_the_public_namespace(self):
+        app = "namespace matron\npub fn open_session() {}\npub const LOGIN_LIMIT: u64 = 1u64\n"
+        for up in ["open_session(who)", "for i in 0u64..LOGIN_LIMIT {}", 'let s = "$LOGIN_LIMIT"']:
+            self.assertIn("src/api/a.blood:2: ", self.layers(api_a="namespace matron\n" + up, app_a=app), up)
+        self.assertEqual("", self.layers(api_a="namespace matron\npub fn page() {}\n", app_a=app + "page()"))
+
+    def test_rows_need_an_access(self):
+        above = "matron.internal.access.f()"
+        self.assertEqual("", self.layers(official_rows="namespace matron.internal.rows\n" + above))
+        self.assertIn("higher layer", self.layers(official_sql="namespace matron.internal.db\n" + above))
+        self.assertIn("higher layer", self.layers(access_a="namespace matron.internal.access\nmatron.internal.rows.f()"))
+
+    def test_every_source_file_has_a_layer(self):
+        for sources in ({"list": "namespace matron\n"}, {"base_a": "namespace matron\n"}, {"records_a": "namespace matron.internal.screens\n"}, {"screens_a": "\n"}):
+            self.assertIn("no layer has", self.layers(**sources), sources)
+
+    def test_only_screens_write_html(self):
+        literal = 'let h = html"<p></p>"'
+        self.assertIn("writes HTML", self.layers(records_a="namespace matron.internal.records\n" + literal))
+        self.assertEqual("", self.layers(records_a="namespace matron.internal.records\n// " + literal))
+        self.assertEqual("", self.layers(screens_a="namespace matron.internal.screens\n" + literal, api_a="namespace matron\n" + literal))
+
+    def test_only_access_asks_policy_about_tables(self):
+        for call in ["matron.Policy.allows(who, action, table)?", "matron.Policy.scope_for(who, action, table)?", "matron.Policy.allows_action(who, name, table)?"]:
+            self.assertIn("ask Policy", self.layers(screens_a="namespace matron.internal.screens\n" + call), call)
+            self.assertEqual("", self.layers(access_a="namespace matron.internal.access\n" + call), call)
+        self.assertEqual("", self.layers(screens_a="namespace matron.internal.screens\nmatron.Policy.allows_page(who, page)?"))
 
     def test_globs(self):
         self.assertTrue(glob_match("**/*.blood", "a.blood") and glob_match("**/*.blood", "src/x/a.blood") and glob_match("src/**", "src/a/b"))
