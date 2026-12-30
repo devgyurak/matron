@@ -1,9 +1,11 @@
 <div align="center">
 
-<!-- Placeholder. Replace docs/assets/logo.svg. -->
-<img src="docs/assets/logo.svg" alt="Matron" width="320">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+  <img src="docs/assets/logo.svg" alt="Matron" width="320">
+</picture>
 
-**An admin for any [Blood](https://github.com/anomalyco/blood) app. Bring your own users.**
+**An admin for any [Blood](https://github.com/anomalyco/blood) app. No ORM, no web framework, your own users.**
 
 [Try it](#try-it) · [Use it in your app](#use-it-in-your-app) · [Who may do what](#who-may-do-what) · [Shop demo](examples/README.md) · [Architecture](docs/architecture.md)
 
@@ -37,7 +39,8 @@ It doesn't need a User table: your app says who is asking and what they may do.
 - **Every change is logged.** A change and its log entry share one transaction, so neither exists without the other.
 - **Deletes show their effect first.** The preview lists the rows that go too, the rows that change and the rows that block the delete.
 - **SQLite and PostgreSQL.** The same screens run on both.
-- **No JavaScript.** Pages are rendered on the server, in light and dark. The only dependencies are Blood's own `sql`, `http` and `html`.
+- **No ORM or web framework.** Matron depends only on Blood's own `sql`, `http` and `html` packages, so it ties your app to nothing else.
+- **No JavaScript.** Pages are rendered on the server, in light and dark.
 
 ## Try it
 

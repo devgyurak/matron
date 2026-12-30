@@ -1,9 +1,11 @@
 <div align="center">
 
-<!-- Placeholder. Replace docs/assets/logo.svg. -->
-<img src="docs/assets/logo.svg" alt="Matron" width="320">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+  <img src="docs/assets/logo.svg" alt="Matron" width="320">
+</picture>
 
-**어떤 [Blood](https://github.com/anomalyco/blood) 앱에나 붙이는 관리자 화면. 사용자는 앱의 것을 그대로 씁니다.**
+**어떤 [Blood](https://github.com/anomalyco/blood) 앱에나 붙이는 관리자 화면. ORM도 웹 프레임워크도 필요 없고, 사용자는 앱의 것을 그대로 씁니다.**
 
 [실행해 보기](#실행해-보기) · [내 앱에서 쓰기](#내-앱에서-쓰기) · [권한 정하기](#권한-정하기) · [데모 상점](examples/README.md) · [아키텍처](docs/architecture.md)
 
@@ -37,7 +39,8 @@ User 테이블은 필요 없습니다. 누가 요청했는지, 무엇을 할 수
 - **모든 변경이 기록됩니다.** 변경과 기록은 한 트랜잭션이라 한쪽만 남는 일이 없습니다.
 - **삭제 전에 영향을 보여 줍니다.** 함께 지워질 행, 바뀔 행, 삭제를 막는 행을 미리 보여 줍니다.
 - **SQLite와 PostgreSQL을 지원합니다.** 같은 화면이 양쪽에서 동작합니다.
-- **JavaScript가 없습니다.** 화면은 서버에서 그리고, 라이트와 다크를 모두 지원합니다. 의존성은 Blood 공식 패키지 `sql`, `http`, `html`뿐입니다.
+- **ORM과 웹 프레임워크에 의존하지 않습니다.** 의존성은 Blood 공식 패키지 `sql`, `http`, `html`뿐이라 앱을 다른 무엇에도 묶지 않습니다.
+- **JavaScript가 없습니다.** 화면은 서버에서 그리고, 라이트와 다크를 모두 지원합니다.
 
 ## 실행해 보기
 
