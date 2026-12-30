@@ -55,7 +55,7 @@ class Guard(unittest.TestCase):
         cases = [("Edit", {"file_path": str(ROOT / generated)}), ("write", {"path": generated}),
                  ("apply_patch", {"command": f"*** Begin Patch\n*** Update File: {generated}\n@@\n*** End Patch"}),
                  ("patch", {"patchText": f"*** Begin Patch\n*** Add File: a.md\n+x\n*** Delete File: {generated}\n*** End Patch"}),
-                 ("Edit", {"file_path": "package.lock"}), ("Write", {"file_path": ".env"}), ("Read", {"file_path": "/x/.env"}), ("read", {"path": ".env"}),
+                 ("Edit", {"file_path": ".claude/skills/blood/SKILL.md"}), ("Edit", {"file_path": "package.lock"}), ("Write", {"file_path": ".env"}), ("Read", {"file_path": "/x/.env"}), ("read", {"path": ".env"}),
                  ("Grep", {"pattern": ".", "path": ".env"}), ("Grep", {"pattern": ".", "glob": "*.pem"})]
         for name, data in cases:
             with self.subTest(name=name, data=data):
@@ -300,6 +300,48 @@ class Hook(Project):
         problems = "\n".join(checks.static(self.root))
         self.assertIn("blood-scout.toml", problems)
         self.assertIn("extra.md", problems)
+
+    def test_skill_copies_are_compared(self):
+        self.write(".claude/skills/blood/SKILL.md", "changed")
+        self.write(".claude/skills/extra/SKILL.md", "no source")
+        self.write(".agents/skills/blood/references/new.md", "no copy")
+        problems = "\n".join(checks.static(self.root))
+        for name in ("blood/SKILL.md", "extra/SKILL.md", "blood/references/new.md"):
+            self.assertIn(f".claude/skills/{name}", problems)
+
+    def test_the_generator_replaces_links_and_keeps_the_sources(self):
+        source = self.root / ".agents/skills/blood/SKILL.md"
+        before = source.read_text(encoding="utf-8")
+        for name in (".claude/skills", ".claude/skills/blood", ".claude/skills/blood/SKILL.md"):
+            with self.subTest(name):
+                link = self.root / name
+                shutil.rmtree(link) if link.is_dir() else link.unlink()
+                link.symlink_to(self.root / name.replace(".claude", ".agents"))
+                self.assertIn(f"{name} is a symbolic link", "\n".join(checks.static(self.root)))
+                code, out = run([sys.executable, "scripts/agentic/gen_agents.py"], cwd=self.root)
+                self.assertEqual(code, 0, out)
+                self.assertFalse(link.is_symlink())
+                self.assertEqual(source.read_text(encoding="utf-8"), before)
+                self.assertEqual(checks.static(self.root), [])
+
+    def test_a_link_that_git_wrote_as_a_plain_file_is_found(self):
+        (self.root / "docs/link").symlink_to("spec.md")
+        git("add", "docs/link", cwd=self.root)
+        (self.root / "docs/link").unlink()
+        self.write("docs/link", "spec.md")
+        self.assertIn("docs/link is a symbolic link", "\n".join(checks.static(self.root)))
+
+    def test_the_generator_fails_while_a_copy_has_no_source(self):
+        (self.root / ".agents/skills/blood").rename(self.root / ".agents/skills/facts")
+        code, out = run([sys.executable, "scripts/agentic/gen_agents.py"], cwd=self.root)
+        self.assertEqual((code, ".claude/skills/blood/SKILL.md: has no source" in out), (1, True), out)
+
+    def test_korean_belongs_in_translations_only(self):
+        self.write("docs/new.md", "\ud55c\uad6d\uc5b4")
+        self.write("docs/new.ko.md", "\ud55c\uad6d\uc5b4")
+        problems = "\n".join(checks.static(self.root))
+        self.assertIn("docs/new.md:1: write this in English", problems)
+        self.assertNotIn("docs/new.ko.md", problems)
 
 
 class Review(Project):
