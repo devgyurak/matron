@@ -107,7 +107,7 @@ The brand goes into `MySite`, column display into the model registration.
 ```blood
 layer MySite: matron.Site {
     fn theme() -> matron.Theme {
-        matron.Theme { name: "Our Shop Admin", accent: "#2f6f4f" }
+        matron.Theme { name: "Our Shop Admin", accent: "#c52b30" }
     }
 
     fn models() -> Vec<matron.Model> {
