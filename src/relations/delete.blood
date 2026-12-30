@@ -6,6 +6,9 @@ pub struct TableGate {
     priv read_allowed: bool,
     priv delete_allowed: bool,
     priv update_allowed: bool,
+    /// Permits for the changes this table needs; `None` when it needs none or Policy denied it.
+    priv delete: Option<matron.internal.access.Permit>,
+    priv update: Option<matron.internal.access.Permit>,
 }
 
 pub struct ImpactEvaluation {
@@ -46,7 +49,7 @@ priv fn gate_find(list: Vec<TableGate>, table: str) -> Option<TableGate> {
 pub fn impact_table_gate(eval: ImpactEvaluation, table: str) -> TableGate {
     match gate_find(eval.gates.clone(), table) {
         .Some(g) => g,
-        .None => TableGate { table: table.clone(), read_allowed: false, delete_allowed: false, update_allowed: false },
+        .None => TableGate { table: table.clone(), read_allowed: false, delete_allowed: false, update_allowed: false, delete: .None, update: .None },
     }
 }
 
@@ -101,8 +104,8 @@ pub fn evaluate_impact(who: matron.Principal, impact: DeleteImpact) -> ImpactEva
     let policy_denied: bool = impact.policy_denied
     for i in 0u64..tables.len() {
         let table: str = tables[i].clone()
-        let read_allowed: bool = match matron.internal.access.gate_policy(who, matron.Action.Read, table) {
-            .Allowed => true,
+        let read_allowed: bool = match matron.internal.access.decide(who, matron.Action.Read, table) {
+            .Allowed(_) => true,
             .Denied => false,
             .Failed => return ImpactEvaluation {
                 policy_failed: true,
@@ -115,9 +118,10 @@ pub fn evaluate_impact(who: matron.Principal, impact: DeleteImpact) -> ImpactEva
             },
         }
         let delete_allowed: bool = true
+        let delete: Option<matron.internal.access.Permit> = .None
         if impact_has_deleted_table(impact, table.clone()) {
-            match matron.internal.access.gate_policy(who, matron.Action.Delete, table) {
-                .Allowed => {},
+            match matron.internal.access.decide(who, matron.Action.Delete, table) {
+                .Allowed(p) => delete = .Some(p),
                 .Denied => {
                     delete_allowed = false
                     policy_denied = true
@@ -134,9 +138,10 @@ pub fn evaluate_impact(who: matron.Principal, impact: DeleteImpact) -> ImpactEva
             }
         }
         let update_allowed: bool = true
+        let update: Option<matron.internal.access.Permit> = .None
         if impact_has_updated_table(impact, table.clone()) {
-            match matron.internal.access.gate_policy(who, matron.Action.Update, table) {
-                .Allowed => {},
+            match matron.internal.access.decide(who, matron.Action.Update, table) {
+                .Allowed(p) => update = .Some(p),
                 .Denied => {
                     update_allowed = false
                     policy_denied = true
@@ -152,7 +157,7 @@ pub fn evaluate_impact(who: matron.Principal, impact: DeleteImpact) -> ImpactEva
                 },
             }
         }
-        gates.push(TableGate { table, read_allowed, delete_allowed, update_allowed })
+        gates.push(TableGate { table, read_allowed, delete_allowed, update_allowed, delete, update })
     }
     let has_blocking: bool = impact.blocking.len() > 0u64
     let allow_delete: bool = !policy_denied && !has_blocking && !impact.unresolved && !impact.limit_exceeded
@@ -219,7 +224,7 @@ priv fn delete_token_fallback(
     tx: sql.Tx,
     csrf_key: str,
     m: matron.Model,
-    root_scope: matron.internal.access.TableScope,
+    root: matron.internal.access.Access,
     move pk_val: matron.internal.base.DbValue,
     fingerprint: str,
 ) -> Result<str, matron.internal.base.DbFailure> needs { sql.Db } {
@@ -229,7 +234,7 @@ priv fn delete_token_fallback(
     }
     let cols: Vec<str> = matron.internal.model.columns_csv(m.clone())
     let filters: Vec<(str, matron.internal.base.DbValue)> = [(pk_name.clone(), pk_val)]
-    let rows: Vec<matron.internal.base.DbRow> = match matron.internal.rows.tx_select_where(tx, m.meta.table.clone(), root_scope, cols.clone(), filters, [], 2u64) {
+    let rows: Vec<matron.internal.base.DbRow> = match matron.internal.rows.tx_select_where(tx, root, cols.clone(), filters, [], 2u64) {
         .Ok(r) => r,
         .Err(_) => return .Err(matron.internal.base.DbFailure {}),
     }
@@ -257,7 +262,7 @@ priv fn delete_token_for_impact(
     csrf_key: str,
     m: matron.Model,
     impact: DeleteImpact,
-    root_scope: matron.internal.access.TableScope,
+    root: matron.internal.access.Access,
     move pk_val: matron.internal.base.DbValue,
 ) -> Result<str, matron.internal.base.DbFailure> needs { sql.Db } {
     let token: str = match delete_token_from_impact(tx, csrf_key, m.clone(), impact.clone()) {
@@ -267,7 +272,7 @@ priv fn delete_token_for_impact(
     if token.len() > 0u64 {
         return .Ok(token)
     }
-    delete_token_fallback(tx, csrf_key, m, root_scope, pk_val, impact.fingerprint.clone())
+    delete_token_fallback(tx, csrf_key, m, root, pk_val, impact.fingerprint.clone())
 }
 
 priv struct PreflightGate {
@@ -364,36 +369,33 @@ priv fn impact_preflight_policy(
     for gi in 0u64..gates.len() {
         let g: PreflightGate = gates[gi].clone()
         if g.need_delete {
-            match matron.internal.access.gate_policy(who, matron.Action.Delete, g.table.clone()) {
-                .Allowed => {},
+            match matron.internal.access.decide(who, matron.Action.Delete, g.table.clone()) {
+                .Allowed(_) => {},
                 .Denied => { hidden_delete = true; if status < 2u64 { status = 1u64 } },
                 .Failed => status = 2u64,
             }
-            match matron.internal.access.policy_scope_action(who, matron.Action.Delete, g.table.clone()) {
-                .Scoped(_) => {},
-                .Failed => status = 2u64,
+            if !matron.internal.access.rows_decidable(who, matron.Action.Delete, g.table.clone()) {
+                status = 2u64
             }
         }
         if g.need_update {
-            match matron.internal.access.gate_policy(who, matron.Action.Update, g.table.clone()) {
-                .Allowed => {},
+            match matron.internal.access.decide(who, matron.Action.Update, g.table.clone()) {
+                .Allowed(_) => {},
                 .Denied => { hidden_update = true; if status < 2u64 { status = 1u64 } },
                 .Failed => status = 2u64,
             }
-            match matron.internal.access.policy_scope_action(who, matron.Action.Update, g.table.clone()) {
-                .Scoped(_) => {},
-                .Failed => status = 2u64,
+            if !matron.internal.access.rows_decidable(who, matron.Action.Update, g.table.clone()) {
+                status = 2u64
             }
         }
         if g.need_read {
-            match matron.internal.access.gate_policy(who, matron.Action.Read, g.table.clone()) {
-                .Allowed => {},
+            match matron.internal.access.decide(who, matron.Action.Read, g.table.clone()) {
+                .Allowed(_) => {},
                 .Denied => { hidden_blocking = true; if status < 2u64 { status = 1u64 } },
                 .Failed => status = 2u64,
             }
-            match matron.internal.access.policy_scope_action(who, matron.Action.Read, g.table.clone()) {
-                .Scoped(_) => {},
-                .Failed => status = 2u64,
+            if !matron.internal.access.rows_decidable(who, matron.Action.Read, g.table.clone()) {
+                status = 2u64
             }
         }
     }
@@ -437,6 +439,7 @@ priv fn impact_lock_modify_tables(cat: matron.internal.db.Catalog, root_table: s
 /// Compute the delete preview inside one read-only transaction and sign its version token.
 pub fn load_delete_impact(
     who: matron.Principal,
+    permit: matron.internal.access.Permit,
     m: matron.Model,
     registered_names: Vec<str>,
     move pk_val: matron.internal.base.DbValue,
@@ -447,11 +450,7 @@ pub fn load_delete_impact(
     let pk_c: matron.internal.base.DbValue = pk_val
     let key_c: str = csrf_key.clone()
     let names_c: Vec<str> = registered_names.clone()
-    let root_scope: matron.internal.access.TableScope = match matron.internal.access.policy_scope_action(who_c.clone(), matron.Action.Delete, m_c.meta.table.clone()) {
-        .Scoped(s) => s,
-        .Failed => return .PolicyFailed,
-    }
-    let root_scope_c: matron.internal.access.TableScope = root_scope.clone()
+    let .Some(root) = matron.internal.access.open(permit) else { return .PolicyFailed }
     let result: Result<PreviewLoadOutcome, matron.internal.base.DbFailure> = matron.internal.db.tx_read(|mut tx: sql.Tx| -> PreviewLoadOutcome {
         let cat: matron.internal.db.Catalog = match matron.internal.db.catalog_load(tx, names_c.clone()) {
             .Ok(c) => c,
@@ -465,7 +464,7 @@ pub fn load_delete_impact(
         if preflight.status == 2u64 {
             return .PolicyFailed
         }
-        let impact_outcome: ImpactOutcome = compute_impact(tx, who_c.clone(), cat, m_c.meta.table.clone(), pk_name, root_scope_c.clone(), pk_c.clone())
+        let impact_outcome: ImpactOutcome = compute_impact(tx, who_c.clone(), cat, root, pk_name, pk_c.clone())
         match impact_outcome {
             .Ok(impact) => {
                 let mut_impact: DeleteImpact = impact
@@ -475,7 +474,7 @@ pub fn load_delete_impact(
                     if preflight.hidden_update { mut_impact.hidden_update = true }
                     if preflight.hidden_blocking { mut_impact.hidden_blocking = true }
                 }
-                let token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), mut_impact.clone(), root_scope_c.clone(), pk_c.clone()) {
+                let token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), mut_impact.clone(), root, pk_c.clone()) {
                     .Ok(t) => t,
                     .Err(_) => return .DbFailed,
                 }
@@ -492,13 +491,10 @@ pub fn load_delete_impact(
     }
 }
 
-priv fn scope_find_table(
-    list: Vec<(str, matron.internal.access.TableScope)>,
-    table: str,
-) -> Option<matron.internal.access.TableScope> {
+priv fn access_find(list: Vec<matron.internal.access.Access>, table: str) -> Option<matron.internal.access.Access> {
     for i in 0u64..list.len() {
-        if list[i].0 == table {
-            return .Some(list[i].1.clone())
+        if list[i].table == table {
+            return .Some(list[i].clone())
         }
     }
     .None
@@ -540,7 +536,7 @@ priv fn delete_impact_run(
     submitted_version: str,
     csrf_key: str,
     now_ns: i64,
-    root_scope: matron.internal.access.TableScope,
+    root: matron.internal.access.Access,
 ) -> Result<DeleteExecOutcome, matron.internal.base.DbFailure> needs { matron.Policy, sql.Db } {
     let who_c: matron.Principal = who.clone()
     let m_c: matron.Model = m.clone()
@@ -567,7 +563,7 @@ priv fn delete_impact_run(
             .Some(pk) => pk,
             .None => return .Err(matron.internal.base.DbFailure {}),
         }
-        let impact: DeleteImpact = match compute_impact(tx, who_c.clone(), cat, m_c.meta.table.clone(), pk_name.clone(), root_scope.clone(), pk_c.clone()) {
+        let impact: DeleteImpact = match compute_impact(tx, who_c.clone(), cat, root, pk_name.clone(), pk_c.clone()) {
             .Ok(i) => i,
             .NotFound => return .Ok(DeleteExecOutcome.NotFound),
             .PolicyFailed => return .Ok(DeleteExecOutcome.PolicyFailed),
@@ -579,7 +575,7 @@ priv fn delete_impact_run(
             if preflight.hidden_delete { mut_impact.hidden_delete = true }
             if preflight.hidden_update { mut_impact.hidden_update = true }
             if preflight.hidden_blocking { mut_impact.hidden_blocking = true }
-            let fresh_token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), mut_impact.clone(), root_scope.clone(), pk_c.clone()) {
+            let fresh_token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), mut_impact.clone(), root, pk_c.clone()) {
                 .Ok(t) => t,
                 .Err(_) => return .Err(matron.internal.base.DbFailure {}),
             }
@@ -589,7 +585,7 @@ priv fn delete_impact_run(
         if eval.policy_failed {
             return .Ok(DeleteExecOutcome.PolicyFailed)
         }
-        let fresh_token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), impact.clone(), root_scope.clone(), pk_c.clone()) {
+        let fresh_token: str = match delete_token_for_impact(tx, key_c, m_c.clone(), impact.clone(), root, pk_c.clone()) {
             .Ok(t) => t,
             .Err(_) => return .Err(matron.internal.base.DbFailure {}),
         }
@@ -599,38 +595,24 @@ priv fn delete_impact_run(
         if !matron.internal.base.ct_eq_str(fresh_token, version_c) {
             return .Ok(DeleteExecOutcome.Conflict(impact, fresh_token))
         }
-        // Resolve every scope needed for verification before any write so a failure cannot commit.
-        let delete_scopes: Vec<(str, matron.internal.access.TableScope)> = [(m_c.meta.table.clone(), root_scope.clone())]
-        let update_scopes: Vec<(str, matron.internal.access.TableScope)> = []
-        let scope_failed: bool = false
-        for i in 0u64..impact.deleted.len() {
-            let t: str = impact.deleted[i].table.clone()
-            if scope_find_table(delete_scopes.clone(), t.clone()) is .None {
-                match matron.internal.access.policy_scope_action(who_c, matron.Action.Delete, t.clone()) {
-                    .Scoped(s) => delete_scopes.push((t.clone(), s)),
-                    .Failed => {
-                        scope_failed = true
-                        break
-                    },
+        // Resolve every row scope before any write, so that a failing policy cannot commit. The
+        // cascaded tables need one too, although the database deletes their rows.
+        let deletes: Vec<matron.internal.access.Access> = [root.clone()]
+        let updates: Vec<matron.internal.access.Access> = []
+        for i in 0u64..eval.gates.len() {
+            let gate: TableGate = eval.gates[i].clone()
+            if gate.delete is .Some(p) && access_find(deletes, gate.table) is .None {
+                match matron.internal.access.open(p) {
+                    .Some(a) => deletes.push(a),
+                    .None => return .Ok(DeleteExecOutcome.PolicyFailed),
                 }
             }
-        }
-        if !scope_failed {
-            for i in 0u64..impact.updated.len() {
-                let t: str = impact.updated[i].row.table.clone()
-                if scope_find_table(update_scopes.clone(), t.clone()) is .None {
-                    match matron.internal.access.policy_scope_action(who_c, matron.Action.Update, t.clone()) {
-                        .Scoped(s) => update_scopes.push((t.clone(), s)),
-                        .Failed => {
-                            scope_failed = true
-                            break
-                        },
-                    }
+            if gate.update is .Some(p) {
+                match matron.internal.access.open(p) {
+                    .Some(a) => updates.push(a),
+                    .None => return .Ok(DeleteExecOutcome.PolicyFailed),
                 }
             }
-        }
-        if scope_failed {
-            return .Ok(DeleteExecOutcome.PolicyFailed)
         }
         // Log every affected row and bump its revision before deleting; any failure rolls back.
         for i in 0u64..impact.deleted.len() {
@@ -659,7 +641,7 @@ priv fn delete_impact_run(
             }
         }
         let root_filters: Vec<(str, matron.internal.base.DbValue)> = [(pk_name.clone(), pk_c.clone())]
-        match matron.internal.rows.tx_delete_where(tx, m_c.meta.table.clone(), root_scope, root_filters) {
+        match matron.internal.rows.tx_delete_where(tx, root, root_filters) {
             .Ok(n) => if n != 1i64 { return .Err(matron.internal.base.DbFailure {}) },
             .Err(_) => return .Err(matron.internal.base.DbFailure {}),
         }
@@ -670,13 +652,10 @@ priv fn delete_impact_run(
             for k in 0u64..row.pk_cols.len() {
                 filters.push((row.pk_cols[k].clone(), row.pk_vals[k].clone()))
             }
-            let probe_cols: Vec<str> = [row.pk_cols[0].clone()]
-            let rows: Vec<matron.internal.base.DbRow> = match matron.internal.rows.tx_select_where(tx, row.table.clone(), matron.internal.access.scope_all(), probe_cols, filters, [], 1u64) {
-                .Ok(r) => r,
-                .Err(_) => return .Err(matron.internal.base.DbFailure {}),
-            }
-            if rows.len() != 0u64 {
-                return .Err(matron.internal.base.DbFailure {})
+            let .Some(access) = access_find(deletes, row.table) else { return .Err(matron.internal.base.DbFailure {}) }
+            match matron.internal.rows.tx_row_exists(tx, access, filters) {
+                .Ok(false) => {},
+                .Ok(true) | .Err(_) => return .Err(matron.internal.base.DbFailure {}),
             }
         }
         // Verify every planned SET NULL / SET DEFAULT changed the expected columns.
@@ -686,11 +665,8 @@ priv fn delete_impact_run(
             for k in 0u64..update.row.pk_cols.len() {
                 filters.push((update.row.pk_cols[k].clone(), update.row.pk_vals[k].clone()))
             }
-            let row_scope: matron.internal.access.TableScope = match scope_find_table(update_scopes.clone(), update.row.table.clone()) {
-                .Some(s) => s,
-                .None => return .Err(matron.internal.base.DbFailure {}),
-            }
-            let rows: Vec<matron.internal.base.DbRow> = match matron.internal.rows.tx_select_where(tx, update.row.table.clone(), row_scope, update.row.cols.clone(), filters, [], 2u64) {
+            let .Some(access) = access_find(updates, update.row.table) else { return .Err(matron.internal.base.DbFailure {}) }
+            let rows: Vec<matron.internal.base.DbRow> = match matron.internal.rows.tx_select_where(tx, access, update.row.cols.clone(), filters, [], 2u64) {
                 .Ok(r) => r,
                 .Err(_) => return .Err(matron.internal.base.DbFailure {}),
             }
@@ -735,6 +711,7 @@ priv fn delete_impact_run(
 /// Execute a delete through the official transaction wrapper.
 pub fn execute_delete_impact(
     who: matron.Principal,
+    permit: matron.internal.access.Permit,
     m: matron.Model,
     registered_names: Vec<str>,
     move pk_val: matron.internal.base.DbValue,
@@ -742,10 +719,7 @@ pub fn execute_delete_impact(
     csrf_key: str,
     now_ns: i64,
 ) -> DeleteExecOutcome needs { matron.Policy, sql.Db } {
-    let root_scope: matron.internal.access.TableScope = match matron.internal.access.policy_scope_action(who.clone(), matron.Action.Delete, m.meta.table.clone()) {
-        .Scoped(s) => s,
-        .Failed => return .PolicyFailed,
-    }
+    let .Some(root) = matron.internal.access.open(permit) else { return .PolicyFailed }
     let who_c: matron.Principal = who.clone()
     let m_c: matron.Model = m.clone()
     let pk_c: matron.internal.base.DbValue = pk_val
@@ -754,7 +728,7 @@ pub fn execute_delete_impact(
     let names_c: Vec<str> = registered_names.clone()
     try {
         matron.internal.db.tx_write(|mut tx: sql.Tx| -> DeleteExecOutcome {
-            match delete_impact_run(tx, who_c.clone(), m_c.clone(), names_c.clone(), pk_c.clone(), ver_c.clone(), key_c.clone(), now_ns, root_scope.clone()) {
+            match delete_impact_run(tx, who_c.clone(), m_c.clone(), names_c.clone(), pk_c.clone(), ver_c.clone(), key_c.clone(), now_ns, root) {
                 .Ok(v) => v,
                 .Err(e) => fail e,
             }

@@ -4,10 +4,12 @@ namespace matron.internal.screens
 pub fn screen_detail(
     m: matron.Model,
     req: http.Request,
-    can_update: bool,
-    can_delete: bool,
-    actions: Vec<matron.ModelAction>,
     who: matron.Principal,
+    permit: matron.internal.access.Permit,
+    update: Option<matron.internal.access.Permit>,
+    delete: Option<matron.internal.access.Permit>,
+    act: Option<matron.internal.access.Permit>,
+    actions: Vec<matron.ModelAction>,
 ) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
     match menu_preflight(who.clone()) {
         .Ok(_) => {},
@@ -34,13 +36,12 @@ pub fn screen_detail(
     let .Some(pk_value) = matron.internal.records.parse_pk_value(sql_type, raw_id) else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
-    let scope: matron.internal.access.TableScope = match matron.internal.access.policy_scope(who.clone(), m.meta.table.clone()) {
-        .Scoped(s) => s,
-        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    let .Some(access) = matron.internal.access.open(permit) else {
+        return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
     }
     let cols = matron.internal.model.columns_csv(m)
     let pk_check: matron.internal.base.DbValue = pk_value.clone()
-    let row: Option<matron.internal.base.DbRow> = match matron.internal.rows.detail_row(m.meta.table, scope, cols.view_of(), pk_name, pk_value) {
+    let row: Option<matron.internal.base.DbRow> = match matron.internal.rows.detail_row(access, cols.view_of(), pk_name, pk_value) {
         .Ok(r) => r,
         .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
     }
@@ -60,10 +61,10 @@ pub fn screen_detail(
         items.push(html"<dt>$label</dt><dd>$cell</dd>")
     }
     let title: str = m.meta.table.clone()
-    let table_name: str = m.meta.table.clone()
     let back_href: str = "/${m.meta.table}"
-    let in_update_scope: bool = if can_update || actions.len() > 0u64 {
-        match matron.internal.records.detail_pk_in_action_scope(who.clone(), matron.Action.Update, table_name.clone(), pk_name.clone(), pk_check.clone()) {
+    let change: Option<matron.internal.access.Permit> = if update is .Some { update } else if actions.len() > 0u64 { act } else { .None }
+    let in_update_scope: bool = if change is .Some(p) {
+        match matron.internal.records.detail_pk_in_action_scope(p, pk_name.clone(), pk_check.clone()) {
             .Allowed => true,
             .Denied => false,
             .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
@@ -72,8 +73,8 @@ pub fn screen_detail(
     } else {
         false
     }
-    let in_delete_scope: bool = if can_delete {
-        match matron.internal.records.detail_pk_in_action_scope(who.clone(), matron.Action.Delete, table_name.clone(), pk_name.clone(), pk_check.clone()) {
+    let in_delete_scope: bool = if delete is .Some(p) {
+        match matron.internal.records.detail_pk_in_action_scope(p, pk_name.clone(), pk_check.clone()) {
             .Allowed => true,
             .Denied => false,
             .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
@@ -82,13 +83,13 @@ pub fn screen_detail(
     } else {
         false
     }
-    let edit_button: html.Html = if can_update && in_update_scope {
+    let edit_button: html.Html = if update is .Some && in_update_scope {
         let href = edit_url(m.meta.table, raw_id)
         html"<a class=\"matron-button\" href=\"$href\">Edit</a>"
     } else {
         html""
     }
-    let delete_button: html.Html = if can_delete && in_delete_scope {
+    let delete_button: html.Html = if in_delete_scope {
         let href = delete_url(m.meta.table, raw_id)
         html"<a class=\"matron-button matron-danger\" href=\"$href\">Delete</a>"
     } else {

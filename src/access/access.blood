@@ -1,53 +1,104 @@
-/// Decisions of `Policy`: whether an action is allowed and which rows it covers.
+/// The only place that asks `Policy` about a table. Rows of app tables are read and written with an
+/// `Access`, and only this file creates one, after `Policy` allowed the action. Both structs have
+/// private fields, so the compiler refuses to build them anywhere else (`refusals/access_forged.blood`).
 namespace matron.internal.access
 
-/// Result of asking the `Policy` strategy.
+/// `Policy.allows` answered yes. The rows are not decided yet: `open` asks for them.
+pub struct Permit {
+    priv who: matron.Principal,
+    priv action: matron.Action,
+    priv table: str,
+}
+
+/// Permission for one action on the rows of one table that match `condition`. `None` is every row.
+/// Every query on an app table takes its table name and its row condition from here.
+pub struct Access {
+    priv action: matron.Action,
+    priv table: str,
+    priv condition: Option<sql.Query>,
+}
+
+/// Answer to "may this principal perform this action on this table".
+pub enum Decision {
+    Allowed(Permit),
+    Denied,
+    Failed,
+}
+
+/// Answer of `authorize`: the action is allowed and its rows are known.
+pub enum Authorized {
+    Allowed(Access),
+    Denied,
+    Failed,
+}
+
+/// Answer to "may this principal run this custom action". It permits no table by itself.
 @derive(Copy, Eq)
-pub enum GateDecision {
+pub enum ActionDecision {
     Allowed,
     Denied,
     Failed,
 }
 
-pub fn gate_policy(who: matron.Principal, action: matron.Action, table: str) -> GateDecision needs { matron.Policy } {
+/// Row condition of a table, or a policy that could not decide.
+priv enum Rows {
+    Matching(Option<sql.Query>),
+    Failed,
+}
+
+/// Ask `Policy.allows`.
+pub fn decide(who: matron.Principal, action: matron.Action, table: str) -> Decision needs { matron.Policy } {
     try {
         if matron.Policy.allows(who, action, table)? {
-            GateDecision.Allowed
+            Decision.Allowed(Permit { who: who.clone(), action, table: table.clone() })
         } else {
-            GateDecision.Denied
+            Decision.Denied
         }
     } catch {
-        matron.AuthError { .. } => GateDecision.Failed,
+        matron.AuthError { .. } => Decision.Failed,
     }
 }
 
-pub fn gate_policy_action(who: matron.Principal, action: str, table: str) -> GateDecision needs { matron.Policy } {
+/// Resolve the rows of a permitted action. `None` means Policy could not decide.
+pub fn open(permit: Permit) -> Option<Access> needs { matron.Policy } {
+    match row_condition(permit.who, permit.action, permit.table) {
+        .Matching(condition) => .Some(Access { action: permit.action, table: permit.table.clone(), condition }),
+        .Failed => .None,
+    }
+}
+
+/// `decide` and `open` in one step, for callers with nothing to do in between.
+pub fn authorize(who: matron.Principal, action: matron.Action, table: str) -> Authorized needs { matron.Policy } {
+    match decide(who, action, table) {
+        .Allowed(permit) => match open(permit) {
+            .Some(access) => .Allowed(access),
+            .None => .Failed,
+        },
+        .Denied => .Denied,
+        .Failed => .Failed,
+    }
+}
+
+/// Whether Policy can decide the rows of an action, also when the action itself is denied. The
+/// delete preflight asks this so that a failing scope answers `503` before a denial answers `403`.
+pub fn rows_decidable(who: matron.Principal, action: matron.Action, table: str) -> bool needs { matron.Policy } {
+    match row_condition(who, action, table) {
+        .Matching(_) => true,
+        .Failed => false,
+    }
+}
+
+/// Ask `Policy.allows_action` for a custom action.
+pub fn decide_action(who: matron.Principal, action: str, table: str) -> ActionDecision needs { matron.Policy } {
     try {
         if matron.Policy.allows_action(who, action, table)? {
-            GateDecision.Allowed
+            ActionDecision.Allowed
         } else {
-            GateDecision.Denied
+            ActionDecision.Denied
         }
     } catch {
-        matron.AuthError { .. } => GateDecision.Failed,
+        matron.AuthError { .. } => ActionDecision.Failed,
     }
-}
-
-/// Row condition for one application table. `condition = None` means no restriction; every
-/// application table query takes one of these so a path cannot omit scope by accident.
-pub struct TableScope {
-    pub condition: Option<sql.Query>,
-}
-
-pub fn scope_all() -> TableScope {
-    TableScope { condition: Option<sql.Query>.None }
-}
-
-priv fn scope_from_query(move q: sql.Query) -> Option<TableScope> {
-    if q.is_empty() || !q.is_ok() {
-        return .None
-    }
-    .Some(TableScope { condition: .Some(q) })
 }
 
 /// Whether Policy allows at least one registered page for this principal.
@@ -59,11 +110,6 @@ pub fn pages_any_allowed(who: matron.Principal) -> bool needs { matron.Site, mat
         }
     }
     false
-}
-
-priv enum ScopeOutcome {
-    Scoped(TableScope),
-    Failed,
 }
 
 priv fn combine_scope_queries(
@@ -78,41 +124,36 @@ priv fn combine_scope_queries(
     }
 }
 
-pub fn policy_scope_action(who: matron.Principal, action: matron.Action, table: str) -> ScopeOutcome needs { matron.Policy } {
+/// The table-wide expression and the action-specific expression are combined by AND.
+priv fn row_condition(who: matron.Principal, action: matron.Action, table: str) -> Rows needs { matron.Policy } {
     try {
         // Every action needs the Read row scope so a write response never reveals a row hidden
         // from reading; the table-wide scope applies on top of action-specific conditions. Each
         // predicate is validated before combining because `and_all` drops empty fragments.
         let base: Option<sql.Query> = matron.Policy.scope(who.clone(), table.clone())?;
         if !matron.internal.db.query_option_valid(base.clone()) {
-            return ScopeOutcome.Failed
+            return Rows.Failed
         }
         let read: Option<sql.Query> = matron.Policy.scope_for(who.clone(), matron.Action.Read, table.clone())?;
         if !matron.internal.db.query_option_valid(read.clone()) {
-            return ScopeOutcome.Failed
+            return Rows.Failed
         }
         let combined = combine_scope_queries(base, read);
-        let final_q: Option<sql.Query> = if action is .Read {
+        let all: Option<sql.Query> = if action is .Read {
             combined
         } else {
             let act: Option<sql.Query> = matron.Policy.scope_for(who, action, table)?;
             if !matron.internal.db.query_option_valid(act.clone()) {
-                return ScopeOutcome.Failed
+                return Rows.Failed
             }
             combine_scope_queries(combined, act)
         };
-        match final_q {
-            .None => ScopeOutcome.Scoped(scope_all()),
-            .Some(q) => match scope_from_query(q) {
-                .Some(scope) => ScopeOutcome.Scoped(scope),
-                .None => ScopeOutcome.Failed,
-            },
+        if matron.internal.db.query_option_valid(all.clone()) {
+            Rows.Matching(all)
+        } else {
+            Rows.Failed
         }
     } catch {
-        matron.AuthError { .. } => ScopeOutcome.Failed,
+        matron.AuthError { .. } => Rows.Failed,
     }
-}
-
-pub fn policy_scope(who: matron.Principal, table: str) -> ScopeOutcome needs { matron.Policy } {
-    policy_scope_action(who, matron.Action.Read, table)
 }

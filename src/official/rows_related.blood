@@ -2,14 +2,15 @@
 namespace matron.internal.rows
 
 /// Select child rows matching a foreign-key join to one parent row in a transaction. Using a join
-/// keeps the database's own collation and affinity semantics for the parent key.
+/// keeps the database's own collation and affinity semantics for the parent key. The result holds
+/// child columns only, limited by `child`. The parent row was read with its own access before, so
+/// `parent_table` only joins; filtering it again would hide real children. The second value tells
+/// whether children outside the condition exist.
 pub fn tx_select_fk_children(
     tx: sql.Tx,
-    child_table: str,
-    child_scope: matron.internal.access.TableScope,
+    child: matron.internal.access.Access,
     child_cols: [str],
     parent_table: str,
-    parent_scope: matron.internal.access.TableScope,
     parent_cols: [str],
     child_key_cols: [str],
     parent_key_cols: [str],
@@ -31,11 +32,10 @@ pub fn tx_select_fk_children(
         b.push_ident(child_cols[i])
     }
     b.lit(" FROM (SELECT * FROM ")
-    b.push_ident(child_table)
-    push_scope_where(mut b, child_scope.clone())
+    b.push_ident(child.table)
+    push_scope_where(mut b, child)
     b.lit(") AS matron_c JOIN (SELECT * FROM ")
     b.push_ident(parent_table)
-    push_scope_where(mut b, parent_scope.clone())
     b.lit(") AS matron_p ON ")
     for i in 0u64..child_key_cols.len() {
         if i > 0u64 {
@@ -73,7 +73,7 @@ pub fn tx_select_fk_children(
         .Ok(rows) => rows,
         .Err(_) => return .Err(matron.internal.base.DbFailure {}),
     }
-    let restricted: bool = match child_scope.condition {
+    let restricted: bool = match child.condition {
         .Some(_) => true,
         .None => false,
     }
@@ -82,8 +82,8 @@ pub fn tx_select_fk_children(
     }
     let h = sql.begin(20u64 + child_key_cols.len() * 4u64 + parent_key_cols.len() * 5u64, 384u64)
     h.lit("SELECT 1 FROM (SELECT * FROM ")
-    h.push_ident(child_table)
-    match child_scope.condition {
+    h.push_ident(child.table)
+    match child.condition {
         .Some(q) => {
             h.lit(" WHERE NOT COALESCE((")
             h.push_query(q)
@@ -93,7 +93,6 @@ pub fn tx_select_fk_children(
     }
     h.lit(") AS matron_c JOIN (SELECT * FROM ")
     h.push_ident(parent_table)
-    push_scope_where(mut h, parent_scope)
     h.lit(") AS matron_p ON ")
     for i in 0u64..child_key_cols.len() {
         if i > 0u64 {
@@ -237,7 +236,7 @@ priv fn sqlite_affinity_value(decl_type: str, move v: matron.internal.base.DbVal
 /// are cast parameters. Used by delete preview for `SET NULL` / `SET DEFAULT`.
 pub fn tx_row_matches_scope(
     tx: sql.Tx,
-    table: str,
+    access: matron.internal.access.Access,
     pk_cols: Vec<str>,
     pk_vals: Vec<matron.internal.base.DbValue>,
     cols: Vec<str>,
@@ -245,14 +244,13 @@ pub fn tx_row_matches_scope(
     collations: Vec<str>,
     original_vals: Vec<matron.internal.base.DbValue>,
     planned_vals: Vec<matron.internal.base.DbValue>,
-    scope: matron.internal.access.TableScope,
 ) -> Result<bool, matron.internal.base.DbFailure> needs { sql.Db } {
     if cols.len() != planned_vals.len() || cols.len() != types.len()
         || cols.len() != collations.len() || cols.len() != original_vals.len()
         || pk_cols.len() != pk_vals.len() || pk_cols.len() == 0u64 {
         return .Err(matron.internal.base.DbFailure {})
     }
-    let q: sql.Query = match scope.condition {
+    let q: sql.Query = match access.condition {
         .Some(q) => q,
         .None => return .Ok(true),
     }
@@ -297,7 +295,7 @@ pub fn tx_row_matches_scope(
         }
     }
     b.lit(" FROM ")
-    b.push_ident(table)
+    b.push_ident(access.table)
     b.lit(" WHERE ")
     for i in 0u64..pk_cols.len() {
         if i > 0u64 {
@@ -308,7 +306,7 @@ pub fn tx_row_matches_scope(
         b.push_val(matron.internal.db.param_of(pk_vals[i].clone()))
     }
     b.lit(") AS ")
-    b.push_ident(table)
+    b.push_ident(access.table)
     b.lit(" WHERE (")
     b.push_query(q)
     b.lit(") LIMIT 1")
@@ -322,8 +320,7 @@ pub fn tx_row_matches_scope(
 /// Select rows from one table with equality filters inside a transaction.
 pub fn tx_select_where(
     tx: sql.Tx,
-    table: str,
-    scope: matron.internal.access.TableScope,
+    access: matron.internal.access.Access,
     cols: [str],
     filters: Vec<(str, matron.internal.base.DbValue)>,
     order_cols: [str],
@@ -341,7 +338,7 @@ pub fn tx_select_where(
         b.push_ident(cols[i])
     }
     b.lit(" FROM ")
-    b.push_ident(table)
+    b.push_ident(access.table)
     if filters.len() > 0u64 {
         b.lit(" WHERE ")
         for i in 0u64..filters.len() {
@@ -352,9 +349,9 @@ pub fn tx_select_where(
             b.lit(" = ")
             b.push_val(matron.internal.db.param_of(filters[i].1.clone()))
         }
-        push_scope_and(mut b, scope)
+        push_scope_and(mut b, access)
     } else {
-        push_scope_where(mut b, scope)
+        push_scope_where(mut b, access)
     }
     if order_cols.len() > 0u64 {
         b.lit(" ORDER BY ")
@@ -377,16 +374,18 @@ pub fn tx_select_where(
 /// Delete rows matching equality filters inside a transaction.
 pub fn tx_delete_where(
     tx: sql.Tx,
-    table: str,
-    scope: matron.internal.access.TableScope,
+    access: matron.internal.access.Access,
     filters: Vec<(str, matron.internal.base.DbValue)>,
 ) -> Result<i64, matron.internal.base.DbFailure> needs { sql.Db } {
+    if !(access.action is .Delete) {
+        return .Err(matron.internal.base.DbFailure {})
+    }
     if filters.len() == 0u64 {
         return .Err(matron.internal.base.DbFailure {})
     }
     let b = sql.begin(10u64 + filters.len() * 4u64, 256u64)
     b.lit("DELETE FROM ")
-    b.push_ident(table)
+    b.push_ident(access.table)
     b.lit(" WHERE ")
     for i in 0u64..filters.len() {
         if i > 0u64 {
@@ -396,9 +395,38 @@ pub fn tx_delete_where(
         b.lit(" = ")
         b.push_val(matron.internal.db.param_of(filters[i].1.clone()))
     }
-    push_scope_and(mut b, scope)
+    push_scope_and(mut b, access)
     match (try sql.Tx.exec(tx, b.finish())) {
         .Ok(n) => .Ok(n),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+/// Whether a row still exists, also outside the condition of `access`. Only for checking the effect
+/// of a delete that was allowed: the answer says nothing about the content of the row.
+pub fn tx_row_exists(
+    tx: sql.Tx,
+    access: matron.internal.access.Access,
+    filters: Vec<(str, matron.internal.base.DbValue)>,
+) -> Result<bool, matron.internal.base.DbFailure> needs { sql.Db } {
+    if filters.len() == 0u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    let b = sql.begin(8u64 + filters.len() * 4u64, 256u64)
+    b.lit("SELECT 1 FROM ")
+    b.push_ident(access.table)
+    b.lit(" WHERE ")
+    for i in 0u64..filters.len() {
+        if i > 0u64 {
+            b.lit(" AND ")
+        }
+        b.push_ident(filters[i].0)
+        b.lit(" = ")
+        b.push_val(matron.internal.db.param_of(filters[i].1.clone()))
+    }
+    b.lit(" LIMIT 1")
+    match matron.internal.db.tx_run_rows(tx, b.finish()) {
+        .Ok(rows) => .Ok(rows.len() > 0u64),
         .Err(_) => .Err(matron.internal.base.DbFailure {}),
     }
 }

@@ -263,7 +263,7 @@ priv fn change_draft(who: matron.Principal, move action: str, table: str, now_ns
 pub fn write_create_record(
     m: matron.Model,
     who: matron.Principal,
-    scope: matron.internal.access.TableScope,
+    access: matron.internal.access.Access,
     form: ValidatedForm,
     now_ns: i64,
     csrf_key: str,
@@ -273,8 +273,7 @@ pub fn write_create_record(
     let log_columns: str = matron.internal.base.join_names(form.names)
     let draft: matron.internal.base.ChangeLogDraft = change_draft(who, "create", m.meta.table, now_ns)
     matron.internal.rows.write_create(
-        m.meta.table,
-        scope,
+        access,
         form.names.view_of(),
         form.values,
         pk_name,
@@ -286,7 +285,7 @@ pub fn write_create_record(
 pub fn write_update_record(
     m: matron.Model,
     who: matron.Principal,
-    scope: matron.internal.access.TableScope,
+    access: matron.internal.access.Access,
     pk_val: matron.internal.base.DbValue,
     version_token: str,
     form: ValidatedForm,
@@ -297,8 +296,7 @@ pub fn write_update_record(
     let all_cols = matron.internal.model.columns_csv(m)
     let draft: matron.internal.base.ChangeLogDraft = change_draft(who, "update", m.meta.table, now_ns)
     matron.internal.rows.write_update(
-        m.meta.table,
-        scope,
+        access,
         all_cols.view_of(),
         pk_name,
         pk_val,

@@ -205,6 +205,7 @@ pub fn screen_delete_get(
     m: matron.Model,
     req: http.Request,
     who: matron.Principal,
+    permit: matron.internal.access.Permit,
 ) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
     match menu_preflight(who.clone()) {
         .Ok(_) => {},
@@ -219,7 +220,7 @@ pub fn screen_delete_get(
     }
     let csrf_key: str = matron.Site.csrf_key()
     let registered_names: Vec<str> = matron.internal.model.table_names(matron.Site.models())
-    match matron.internal.relations.load_delete_impact(who.clone(), m.clone(), registered_names, pk_val, csrf_key.clone()) {
+    match matron.internal.relations.load_delete_impact(who.clone(), permit, m.clone(), registered_names, pk_val, csrf_key.clone()) {
         .Ok(impact, version) => {
             let eval: matron.internal.relations.ImpactEvaluation = matron.internal.relations.evaluate_impact(who.clone(), impact.clone())
             if eval.policy_failed {
@@ -238,6 +239,7 @@ pub fn screen_delete_post(
     m: matron.Model,
     req: http.Request,
     who: matron.Principal,
+    permit: matron.internal.access.Permit,
 ) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
     match menu_preflight(who.clone()) {
         .Ok(_) => {},
@@ -265,7 +267,7 @@ pub fn screen_delete_post(
     }
     let now_ns: i64 = matron.internal.base.now_wall_ns()
     let registered_names: Vec<str> = matron.internal.model.table_names(matron.Site.models())
-    match matron.internal.relations.execute_delete_impact(who.clone(), m.clone(), registered_names, pk_val, version, csrf_key.clone(), now_ns) {
+    match matron.internal.relations.execute_delete_impact(who.clone(), permit, m.clone(), registered_names, pk_val, version, csrf_key.clone(), now_ns) {
         .Deleted => matron.internal.web.see_other(list_base_url(m.meta.table)),
         .NotFound => gate_error_page(404u16, "Not found", "This row does not exist."),
         .PolicyFailed => gate_error_page(503u16, "Service unavailable", "Policy could not decide."),

@@ -5,14 +5,14 @@ pub fn screen_new_get(
     m: matron.Model,
     req: http.Request,
     who: matron.Principal,
+    permit: matron.internal.access.Permit,
 ) -> http.Response needs { matron.Site, matron.Views, matron.Identity, matron.Policy, sql.Db, std.sys.Clock } {
     match menu_preflight(who.clone()) {
         .Ok(_) => {},
         .Err(res) => return res,
     }
-    match matron.internal.access.policy_scope_action(who.clone(), matron.Action.Create, m.meta.table.clone()) {
-        .Scoped(_) => {},
-        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    if matron.internal.access.open(permit) is .None {
+        return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
     }
     let _ = req
     let fields = matron.internal.records.form_fields_for(m, false)
@@ -42,6 +42,7 @@ pub fn screen_new_post(
     m: matron.Model,
     req: http.Request,
     who: matron.Principal,
+    permit: matron.internal.access.Permit,
 ) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
     match menu_preflight(who.clone()) {
         .Ok(_) => {},
@@ -57,9 +58,8 @@ pub fn screen_new_post(
     if !matron.internal.records.form_keys_valid(pairs, allowed) {
         return gate_error_page(400u16, "Bad request", "The form contains an unknown or duplicate field.")
     }
-    let scope: matron.internal.access.TableScope = match matron.internal.access.policy_scope_action(who.clone(), matron.Action.Create, m.meta.table.clone()) {
-        .Scoped(s) => s,
-        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    let .Some(access) = matron.internal.access.open(permit) else {
+        return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
     }
     if matron.internal.records.form_is_search(fields.clone(), pairs.clone()) {
         return form_response(
@@ -108,7 +108,7 @@ pub fn screen_new_post(
         .DbFailed => return gate_error_page(500u16, "Database error", "The form could not be read."),
     }
     let now_ns: i64 = matron.internal.base.now_wall_ns()
-    match matron.internal.records.write_create_record(m, who, scope, validated, now_ns, csrf_key) {
+    match matron.internal.records.write_create_record(m, who, access, validated, now_ns, csrf_key) {
         .Ok(res) => matron.internal.web.see_other(detail_url(m.meta.table, res.row_key)),
         .Err(failure) => {
             if failure is .Forbidden {

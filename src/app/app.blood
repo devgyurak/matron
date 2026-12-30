@@ -188,7 +188,7 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, Actions, Pages, sq
             return matron.internal.screens.screen_logout_post(who, req)
         }
         let table: str = matron.internal.web.decoded_param(req, 0u64) ?? ""
-        if gate_not_allowed_status(who, Action.Read, table) is .Some(res) {
+        if gate_permit(who, Action.Read, table) is .Err(res) {
             return res
         }
         let res: http.Response = matron.internal.web.unmatched(mut req) ?? matron.internal.screens.gate_error_page(404u16, "Not found", "No route.")

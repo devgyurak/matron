@@ -104,8 +104,8 @@ priv fn live_pg_log_draft(move action: str) -> matron.internal.base.ChangeLogDra
     }
 }
 
-priv fn live_pg_log_item_row() -> matron.internal.base.DbRow needs { sql.Db } {
-    match matron.internal.rows.detail_row("live_pg_log_items", matron.internal.access.scope_all(), ["id", "name", "note"], "id", .Int(1i64)) {
+priv fn live_pg_log_item_row() -> matron.internal.base.DbRow needs { sql.Db } fails { AuthError } {
+    match matron.internal.rows.detail_row(full_access(.Read, "live_pg_log_items")?, ["id", "name", "note"], "id", .Int(1i64)) {
         .Ok(.Some(row)) => row,
         _ => matron.internal.base.DbRow { vals: [] },
     }
@@ -130,8 +130,7 @@ test "given PostgreSQL, when the change log write fails, then create update and 
     } {
         sql.exec_script("DROP TABLE IF EXISTS live_pg_log_items; DROP TABLE IF EXISTS matron_change_log; DROP TABLE IF EXISTS matron_row_versions; CREATE TABLE live_pg_log_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, note TEXT); CREATE TABLE matron_change_log (at BIGINT NOT NULL CHECK (at < 0), actor_id TEXT NOT NULL, actor_label TEXT NOT NULL, action TEXT NOT NULL, table_name TEXT NOT NULL, row_key TEXT NOT NULL, columns TEXT NOT NULL); CREATE TABLE matron_row_versions (table_name TEXT NOT NULL, row_key TEXT NOT NULL, revision BIGINT NOT NULL, PRIMARY KEY (table_name, row_key))")?
         let created = matron.internal.rows.write_create(
-            "live_pg_log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Create, "live_pg_log_items")?,
             ["id", "name"],
             [.Int(1i64), .Text("Rolled")],
             "id",
@@ -140,11 +139,10 @@ test "given PostgreSQL, when the change log write fails, then create update and 
         )
         let count_after_create: i64 = sql.scalar("SELECT COUNT(*) FROM live_pg_log_items", [])?
         sql.exec("INSERT INTO live_pg_log_items (id, name, note) VALUES (1, 'Before', 'n')", [])?
-        let row = live_pg_log_item_row()
+        let row = live_pg_log_item_row()?
         let version = matron.internal.base.row_version_token(LIVE_PG_VERSION_KEY, "live_pg_log_items", "1", 0i64, ["id", "name", "note"], row)
         let updated = matron.internal.rows.write_update(
-            "live_pg_log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Update, "live_pg_log_items")?,
             ["id", "name", "note"],
             "id",
             .Int(1i64),
@@ -155,9 +153,9 @@ test "given PostgreSQL, when the change log write fails, then create update and 
             live_pg_log_draft("update"),
         )
         let name_after_update: str = sql.scalar("SELECT name FROM live_pg_log_items WHERE id = 1", [])?
-        let delete_row = live_pg_log_item_row()
+        let delete_row = live_pg_log_item_row()?
         let delete_version = matron.internal.base.row_version_token(LIVE_PG_VERSION_KEY, "live_pg_log_items", "1", 0i64, ["id", "name", "note"], delete_row)
-        let deleted = matron.internal.rows.write_delete("live_pg_log_items", matron.internal.access.scope_all(), ["id", "name", "note"], "id", .Int(1i64), LIVE_PG_VERSION_KEY, delete_version, live_pg_log_draft("delete"))
+        let deleted = matron.internal.rows.write_delete(full_access(.Delete, "live_pg_log_items")?, ["id", "name", "note"], "id", .Int(1i64), LIVE_PG_VERSION_KEY, delete_version, live_pg_log_draft("delete"))
         let count_after_delete: i64 = sql.scalar("SELECT COUNT(*) FROM live_pg_log_items", [])?
         // Then
         assert created is .Err(.Database)
@@ -177,8 +175,7 @@ test "given PostgreSQL, when the change log write fails, then create update and 
             table_name: "live_pg_auto",
         }
         let auto_created = matron.internal.rows.write_create(
-            "live_pg_auto",
-            matron.internal.access.scope_all(),
+            full_access(.Create, "live_pg_auto")?,
             ["name"],
             [.Text("Auto")],
             "id",

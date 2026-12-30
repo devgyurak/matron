@@ -128,7 +128,7 @@ priv fn row_matches_scope_planned(
     meta: matron.internal.db.CatalogTable,
     row: ImpactRow,
     vals: Vec<matron.internal.base.DbValue>,
-    scope: matron.internal.access.TableScope,
+    access: matron.internal.access.Access,
 ) -> Result<bool, matron.internal.base.DbFailure> needs { sql.Db } {
     let types: Vec<str> = Vec.with_capacity<str>(row.cols.len())
     let collations: Vec<str> = Vec.with_capacity<str>(row.cols.len())
@@ -143,7 +143,7 @@ priv fn row_matches_scope_planned(
     }
     matron.internal.rows.tx_row_matches_scope(
         tx,
-        row.table.clone(),
+        access,
         row.pk_cols.clone(),
         row.pk_vals.clone(),
         row.cols.clone(),
@@ -151,7 +151,6 @@ priv fn row_matches_scope_planned(
         collations,
         row.vals.clone(),
         vals,
-        scope,
     )
 }
 
@@ -344,19 +343,18 @@ priv fn compute_impact(
     tx: sql.Tx,
     who: matron.Principal,
     cat: matron.internal.db.Catalog,
-    root_table: str,
+    root: matron.internal.access.Access,
     root_pk_col: str,
-    root_scope: matron.internal.access.TableScope,
     move root_pk_val: matron.internal.base.DbValue,
 ) -> ImpactOutcome needs { matron.Policy, sql.Db } {
-    let lock_tables: Vec<str> = impact_lock_tables(cat, root_table.clone())
-    let root_meta: matron.internal.db.CatalogTable = match matron.internal.db.catalog_table_clone(cat, root_table.clone()) {
+    let lock_tables: Vec<str> = impact_lock_tables(cat, root.table.clone())
+    let root_meta: matron.internal.db.CatalogTable = match matron.internal.db.catalog_table_clone(cat, root.table.clone()) {
         .Some(t) => t,
         .None => return .Ok(impact_unresolved(lock_tables)),
     }
     let root_cols: Vec<str> = matron.internal.db.catalog_column_names(root_meta.clone())
     let root_filters: Vec<(str, matron.internal.base.DbValue)> = [(root_pk_col.clone(), root_pk_val)]
-    let root_rows: Vec<matron.internal.base.DbRow> = match matron.internal.rows.tx_select_where(tx, root_table.clone(), root_scope, root_cols, root_filters, [], 2u64) {
+    let root_rows: Vec<matron.internal.base.DbRow> = match matron.internal.rows.tx_select_where(tx, root, root_cols, root_filters, [], 2u64) {
         .Ok(r) => r,
         .Err(_) => return .DbFailed,
     }
@@ -371,6 +369,7 @@ priv fn compute_impact(
         .None => return .Ok(impact_unresolved(lock_tables)),
     }
     let deleted: Vec<ImpactRow> = [root_row]
+    let update_accesses: Vec<matron.internal.access.Access> = []
     let updated: Vec<ImpactUpdateRow> = []
     let blocking: Vec<ImpactBlockRow> = []
     let default_checks: Vec<DefaultCheck> = []
@@ -430,7 +429,10 @@ priv fn compute_impact(
                 child_pk,
                 matron.DELETE_IMPACT_LIMIT + 1u64,
             ) {
-                .Rows(r, hidden) => {
+                .Rows(r, hidden, access) => {
+                    if access.action is .Update && access_find(update_accesses, access.table) is .None {
+                        update_accesses.push(access)
+                    }
                     if hidden {
                         policy_denied = true
                         match fk.on_delete {
@@ -461,11 +463,8 @@ priv fn compute_impact(
                 && matron.internal.db.catalog_table_has_generated(child_meta.clone()) {
                 // Planned post-update values cannot recompute generated columns without evaluating
                 // their expressions; refuse only when the child update scope could be affected.
-                let child_update_scope: matron.internal.access.TableScope = match matron.internal.access.policy_scope_action(who, matron.Action.Update, fk.child_table.clone()) {
-                    .Scoped(scope) => scope,
-                    .Failed => return .PolicyFailed,
-                };
-                if child_update_scope.condition is .Some {
+                let .Some(child_access) = access_find(update_accesses, fk.child_table) else { return .PolicyFailed }
+                if child_access.condition is .Some {
                     unresolved = true
                     break
                 }
@@ -655,14 +654,14 @@ priv fn compute_impact(
             if impact_deleted_index(deleted, check.child_row.table.clone(), check.child_row.key_fp.clone()) is .Some { .. } {
                 continue
             }
-            match matron.internal.access.gate_policy(who, matron.Action.Read, check.parent_table.clone()) {
+            let parent_permit: matron.internal.access.Permit = match matron.internal.access.decide(who, matron.Action.Read, check.parent_table) {
+                .Allowed(p) => p,
                 .Denied => {
                     policy_denied = true
                     hidden_update = true
                     continue
                 },
                 .Failed => return .PolicyFailed,
-                .Allowed => {},
             }
             let values: Vec<matron.internal.base.DbValue> = []
             let mut_valid: bool = true
@@ -748,11 +747,8 @@ priv fn compute_impact(
             for ci in 0u64..check.parent_cols.len() {
                 filters.push((check.parent_cols[ci].clone(), values[ci].clone()))
             }
-            let parent_scope: matron.internal.access.TableScope = match matron.internal.access.policy_scope(who, check.parent_table.clone()) {
-                .Scoped(s) => s,
-                .Failed => return .PolicyFailed,
-            }
-            let parent_rows: Vec<matron.internal.base.DbRow> = match matron.internal.rows.tx_select_where(tx, check.parent_table.clone(), parent_scope, parent_cols, filters, [], 2u64) {
+            let .Some(parent_access) = matron.internal.access.open(parent_permit) else { return .PolicyFailed }
+            let parent_rows: Vec<matron.internal.base.DbRow> = match matron.internal.rows.tx_select_where(tx, parent_access, parent_cols, filters, [], 2u64) {
                 .Ok(r) => r,
                 .Err(_) => return .DbFailed,
             }
@@ -791,11 +787,8 @@ priv fn compute_impact(
                     break
                 },
             }
-            let update_scope: matron.internal.access.TableScope = match matron.internal.access.policy_scope_action(who, matron.Action.Update, update.row.table.clone()) {
-                .Scoped(s) => s,
-                .Failed => return .PolicyFailed,
-            }
-            let scope_ok: bool = match row_matches_scope_planned(tx, child_meta, update.row, update.planned_vals.clone(), update_scope) {
+            let .Some(access) = access_find(update_accesses, update.row.table) else { return .PolicyFailed }
+            let scope_ok: bool = match row_matches_scope_planned(tx, child_meta, update.row, update.planned_vals.clone(), access) {
                 .Ok(b) => b,
                 .Err(_) => return .DbFailed,
             }
@@ -890,7 +883,7 @@ priv fn compute_impact(
                     [],
                     1u64,
                 ) {
-                    .Rows(r, hidden) => {
+                    .Rows(r, hidden, _) => {
                         if hidden {
                             policy_denied = true
                             hidden_update = true

@@ -50,6 +50,7 @@ pub fn screen_list(
     req: http.Request,
     can_create: bool,
     who: matron.Principal,
+    permit: matron.internal.access.Permit,
 ) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
     match menu_preflight(who.clone()) {
         .Ok(_) => {},
@@ -59,13 +60,12 @@ pub fn screen_list(
         .Some(q) => q,
         .None => return gate_error_page(400u16, "Bad request", "The page number or query is invalid."),
     }
-    let scope: matron.internal.access.TableScope = match matron.internal.access.policy_scope(who.clone(), m.meta.table.clone()) {
-        .Scoped(s) => s,
-        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    let .Some(access) = matron.internal.access.open(permit) else {
+        return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
     }
     let search_names = matron.internal.model.search_names(m)
     let term = query.term.clone()
-    let count_i64: i64 = match matron.internal.rows.count_rows(m.meta.table, scope.clone(), search_names.view_of(), term) {
+    let count_i64: i64 = match matron.internal.rows.count_rows(access, search_names.view_of(), term) {
         .Ok(n) => n,
         .Err(_) => return gate_error_page(500u16, "Database error", "The list could not be read."),
     }
@@ -87,8 +87,7 @@ pub fn screen_list(
         .None => [],
     }
     let rows: Vec<matron.internal.base.DbRow> = match matron.internal.rows.list_rows(
-        m.meta.table,
-        scope,
+        access,
         cols.view_of(),
         search_names.view_of(),
         query.term,

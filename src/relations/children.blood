@@ -3,7 +3,8 @@ namespace matron.internal.relations
 
 /// Related foreign-key child query with the table action policy checked before any row is read.
 priv enum FkRowsOutcome {
-    Rows(Vec<matron.internal.base.DbRow>, bool),
+    /// The rows, whether children outside the row scope exist, and the access that read them.
+    Rows(Vec<matron.internal.base.DbRow>, bool, matron.internal.access.Access),
     Denied,
     PolicyFailed,
     DbFailed,
@@ -23,26 +24,16 @@ priv fn fk_children(
     order_cols: [str],
     limit: u64,
 ) -> FkRowsOutcome needs { matron.Policy, sql.Db } {
-    match matron.internal.access.gate_policy(who.clone(), action, child_table.clone()) {
+    let child: matron.internal.access.Access = match matron.internal.access.authorize(who, action, child_table) {
+        .Allowed(a) => a,
         .Denied => return .Denied,
         .Failed => return .PolicyFailed,
-        .Allowed => {},
     }
-    let child_scope: matron.internal.access.TableScope = match matron.internal.access.policy_scope_action(who, action, child_table.clone()) {
-        .Scoped(s) => s,
-        .Failed => return .PolicyFailed,
-    }
-    // The parent row was already selected under its own scope before its key values were passed
-    // in. The join reads only the parent keys for that one row, so the child action scope is the
-    // row restriction on the result; filtering the parent side again would hide real children.
-    let parent_scope: matron.internal.access.TableScope = matron.internal.access.scope_all()
     match matron.internal.rows.tx_select_fk_children(
         tx,
-        child_table,
-        child_scope,
+        child,
         child_cols,
         parent_table,
-        parent_scope,
         parent_cols,
         child_key_cols,
         parent_key_cols,
@@ -50,7 +41,7 @@ priv fn fk_children(
         order_cols,
         limit,
     ) {
-        .Ok(pair) => .Rows(pair.0, pair.1),
+        .Ok(pair) => .Rows(pair.0, pair.1, child),
         .Err(_) => .DbFailed,
     }
 }

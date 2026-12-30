@@ -596,6 +596,30 @@ test "given PostgreSQL column with an explicit collation, when the catalog loads
     }
 }
 
+/// Limits the table of the collation test to the rows whose code equals `east`.
+priv layer LpCollPlanPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        let code_col = sql.internal.derive_col<str>("lp_coll_plan", "code")
+        .Some(sql.eq(code_col, "east"))
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        .None
+    }
+
+    fn validate() -> Option<str> {
+        .None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
 @tag("live_pg")
 test "given PostgreSQL custom collation, when a changed planned row is matched, then the collation is applied" {
     // Given
@@ -619,8 +643,16 @@ test "given PostgreSQL custom collation, when a changed planned row is matched, 
         sql.exec_script("CREATE COLLATION \"x-ci.coll\" (provider = icu, locale = 'und-u-ks-level2', deterministic = false)")?
         sql.exec_script("CREATE TABLE lp_coll_plan (id BIGINT PRIMARY KEY, code TEXT COLLATE \"x-ci.coll\" NOT NULL)")?
         sql.exec_script("INSERT INTO lp_coll_plan (id, code) VALUES (1, 'other')")?
-        let code_col = sql.internal.derive_col<str>("lp_coll_plan", "code")
-        let scope = matron.internal.access.TableScope { condition: .Some(sql.eq(code_col, "east")) }
+        let access: matron.internal.access.Access = provide { LpCollPlanPolicy } {
+            let who = Principal { id: "alice", label: "Alice", roles: [] }
+            match matron.internal.access.authorize(who, Action.Update, "lp_coll_plan") {
+                .Allowed(a) => a,
+                _ => {
+                    assert false
+                    return
+                },
+            }
+        }
         let pk_cols: Vec<str> = ["id"]
         let pk_vals: Vec<matron.internal.base.DbValue> = [.Int(1i64)]
         let cols: Vec<str> = ["id", "code"]
@@ -630,7 +662,7 @@ test "given PostgreSQL custom collation, when a changed planned row is matched, 
         let planned: Vec<matron.internal.base.DbValue> = [.Int(1i64), .Text("EAST")]
         // When
         let matched: bool = sql.tx_with(sql.TxMode.ReadOnly, |mut tx: sql.Tx| -> bool {
-            match matron.internal.rows.tx_row_matches_scope(tx, "lp_coll_plan", pk_cols, pk_vals, cols, types, collations, original, planned, scope) {
+            match matron.internal.rows.tx_row_matches_scope(tx, access, pk_cols, pk_vals, cols, types, collations, original, planned) {
                 .Ok(v) => v,
                 .Err(_) => false,
             }

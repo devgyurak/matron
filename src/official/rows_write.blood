@@ -3,21 +3,20 @@ namespace matron.internal.rows
 
 priv fn tx_row_outside_scope(
     tx: sql.Tx,
-    table: str,
     pk_col: str,
     move pk_val: matron.internal.base.DbValue,
-    scope: matron.internal.access.TableScope,
+    access: matron.internal.access.Access,
 ) -> Result<bool, sql.Error> needs { sql.Db } {
     let b = sql.begin(8u64, 192u64)
     b.lit("SELECT ")
     b.push_ident(pk_col)
     b.lit(" FROM ")
-    b.push_ident(table)
+    b.push_ident(access.table)
     b.lit(" WHERE ")
     b.push_ident(pk_col)
     b.lit(" = ")
     b.push_val(matron.internal.db.param_of(pk_val))
-    if !push_outside_scope_and(mut b, scope) {
+    if !push_outside_scope_and(mut b, access) {
         return .Ok(false)
     }
     b.lit(" LIMIT 1")
@@ -26,17 +25,19 @@ priv fn tx_row_outside_scope(
 }
 
 pub fn write_create(
-    table: str,
-    scope: matron.internal.access.TableScope,
+    access: matron.internal.access.Access,
     insert_cols: [str],
     insert_vals: Vec<matron.internal.base.DbValue>,
     pk_col: str,
     draft: matron.internal.base.ChangeLogDraft,
     log_columns: str,
 ) -> Result<matron.internal.base.WriteResult, matron.internal.base.WriteFailure> needs { sql.Db } {
+    if !(access.action is .Create) {
+        return .Err(matron.internal.base.WriteFailure.Forbidden)
+    }
     let b = sql.begin(8u64 + insert_cols.len() * 2u64, 128u64)
     b.lit("INSERT INTO ")
-    b.push_ident(table)
+    b.push_ident(access.table)
     b.lit(" (")
     for i in 0u64..insert_cols.len() {
         if i > 0u64 {
@@ -69,16 +70,16 @@ pub fn write_create(
             check.lit("SELECT ")
             check.push_ident(pk_col)
             check.lit(" FROM ")
-            check.push_ident(table)
+            check.push_ident(access.table)
             check.lit(" WHERE ")
             check.push_ident(pk_col)
             check.lit(" = ")
             check.push_val(matron.internal.db.param_of(returned.clone()))
-            push_scope_and(mut check, scope.clone())
+            push_scope_and(mut check, access)
             check.lit(" LIMIT 2")
             let verify_rows = matron.internal.db.tx_run_rows(tx, check.finish())?
             if verify_rows.len() != 1u64 || verify_rows[0].vals.len() != 1u64 {
-                match tx_row_outside_scope(tx, table.clone(), pk_col.clone(), returned.clone(), scope.clone()) {
+                match tx_row_outside_scope(tx, pk_col.clone(), returned.clone(), access) {
                     .Ok(true) => fail matron.internal.base.WriteFailure.Forbidden,
                     .Ok(false) | .Err(_) => fail matron.internal.base.WriteFailure.Database,
                 }
@@ -90,11 +91,11 @@ pub fn write_create(
             if stored_key != key {
                 fail matron.internal.base.WriteFailure.Database
             }
-            let revision = match matron.internal.db.tx_row_revision(tx, table, key) {
+            let revision = match matron.internal.db.tx_row_revision(tx, access.table, key) {
                 .Ok(n) => n,
                 .Err(_) => fail matron.internal.base.WriteFailure.Database,
             }
-            let _ = match matron.internal.db.tx_bump_row_revision(tx, table, key, revision) {
+            let _ = match matron.internal.db.tx_bump_row_revision(tx, access.table, key, revision) {
                 .Ok(n) => n,
                 .Err(_) => fail matron.internal.base.WriteFailure.Database,
             }
@@ -136,8 +137,7 @@ pub fn write_create(
 }
 
 pub fn write_update(
-    table: str,
-    scope: matron.internal.access.TableScope,
+    access: matron.internal.access.Access,
     all_cols: [str],
     pk_col: str,
     pk_val: matron.internal.base.DbValue,
@@ -147,6 +147,9 @@ pub fn write_update(
     expected_version: str,
     draft: matron.internal.base.ChangeLogDraft,
 ) -> Result<matron.internal.base.WriteResult, matron.internal.base.WriteFailure> needs { sql.Db } {
+    if !(access.action is .Update) {
+        return .Err(matron.internal.base.WriteFailure.Forbidden)
+    }
     let sel = sql.begin(8u64, 180u64)
     sel.lit("SELECT ")
     for i in 0u64..all_cols.len() {
@@ -156,12 +159,12 @@ pub fn write_update(
         sel.push_ident(all_cols[i])
     }
     sel.lit(" FROM ")
-    sel.push_ident(table)
+    sel.push_ident(access.table)
     sel.lit(" WHERE ")
     sel.push_ident(pk_col)
     sel.lit(" = ")
     sel.push_val(matron.internal.db.param_of(pk_val.clone()))
-    push_scope_and(mut sel, scope.clone())
+    push_scope_and(mut sel, access)
     sel.lit(" LIMIT 2")
     if sql.Db.dialect() is sql.Dialect.Postgres {
         sel.lit(" FOR UPDATE")
@@ -180,10 +183,10 @@ pub fn write_update(
                 .Some(text) => text,
                 .None => fail matron.internal.base.WriteFailure.Database,
             }
-            let revision = matron.internal.db.tx_row_revision(tx, table, stored_key)?
+            let revision = matron.internal.db.tx_row_revision(tx, access.table, stored_key)?
             let current: str = matron.internal.base.row_version_token(
                 version_key,
-                table,
+                access.table,
                 stored_key,
                 revision,
                 all_cols,
@@ -220,7 +223,7 @@ pub fn write_update(
                 return matron.internal.base.WriteResult { row_key: stored_key, changed: "" }
             }
             let blocked: bool = if matron.internal.db.is_postgres() {
-                match tx_pg_incoming_update_fk_modifies(tx, table.clone(), set_cols.clone()) {
+                match tx_pg_incoming_update_fk_modifies(tx, access.table.clone(), set_cols.clone()) {
                     .Ok(v) => v,
                     .Err(_) => fail matron.internal.base.WriteFailure.Database,
                 }
@@ -230,14 +233,14 @@ pub fn write_update(
                     .Ok(c) => c,
                     .Err(_) => fail matron.internal.base.WriteFailure.Database,
                 }
-                fk_update_modifies_rows(cat, table.clone(), set_cols.clone())
+                fk_update_modifies_rows(cat, access.table.clone(), set_cols.clone())
             }
             if blocked {
                 fail matron.internal.base.WriteFailure.Related
             }
             let up = sql.begin(12u64 + set_cols.len() * 2u64, 180u64)
             up.lit("UPDATE ")
-            up.push_ident(table)
+            up.push_ident(access.table)
             up.lit(" SET ")
             for i in 0u64..set_cols.len() {
                 if i > 0u64 {
@@ -251,7 +254,7 @@ pub fn write_update(
             up.push_ident(pk_col)
             up.lit(" = ")
             up.push_val(matron.internal.db.param_of(pk_val.clone()))
-            push_scope_and(mut up, scope.clone())
+            push_scope_and(mut up, access)
             let affected = sql.Tx.exec(tx, up.finish())?
             if affected != 1i64 {
                 fail matron.internal.base.WriteFailure.Database
@@ -260,16 +263,16 @@ pub fn write_update(
             check.lit("SELECT ")
             check.push_ident(pk_col)
             check.lit(" FROM ")
-            check.push_ident(table)
+            check.push_ident(access.table)
             check.lit(" WHERE ")
             check.push_ident(pk_col)
             check.lit(" = ")
             check.push_val(matron.internal.db.param_of(pk_val.clone()))
-            push_scope_and(mut check, scope.clone())
+            push_scope_and(mut check, access)
             check.lit(" LIMIT 2")
             let verify_rows = matron.internal.db.tx_run_rows(tx, check.finish())?
             if verify_rows.len() != 1u64 || verify_rows[0].vals.len() != 1u64 {
-                match tx_row_outside_scope(tx, table.clone(), pk_col.clone(), pk_val.clone(), scope.clone()) {
+                match tx_row_outside_scope(tx, pk_col.clone(), pk_val.clone(), access) {
                     .Ok(true) => fail matron.internal.base.WriteFailure.Forbidden,
                     .Ok(false) | .Err(_) => fail matron.internal.base.WriteFailure.Database,
                 }
@@ -281,7 +284,7 @@ pub fn write_update(
             if verify_key != stored_key {
                 fail matron.internal.base.WriteFailure.Database
             }
-            let _ = match matron.internal.db.tx_bump_row_revision(tx, table, stored_key, revision) {
+            let _ = match matron.internal.db.tx_bump_row_revision(tx, access.table, stored_key, revision) {
                 .Ok(n) => n,
                 .Err(_) => fail matron.internal.base.WriteFailure.Database,
             }
@@ -323,8 +326,7 @@ pub fn write_update(
 }
 
 pub fn write_delete(
-    table: str,
-    scope: matron.internal.access.TableScope,
+    access: matron.internal.access.Access,
     all_cols: [str],
     pk_col: str,
     pk_val: matron.internal.base.DbValue,
@@ -332,6 +334,9 @@ pub fn write_delete(
     expected_version: str,
     draft: matron.internal.base.ChangeLogDraft,
 ) -> Result<matron.internal.base.WriteResult, matron.internal.base.WriteFailure> needs { sql.Db } {
+    if !(access.action is .Delete) {
+        return .Err(matron.internal.base.WriteFailure.Forbidden)
+    }
     let sel = sql.begin(8u64, 180u64)
     sel.lit("SELECT ")
     for i in 0u64..all_cols.len() {
@@ -341,12 +346,12 @@ pub fn write_delete(
         sel.push_ident(all_cols[i])
     }
     sel.lit(" FROM ")
-    sel.push_ident(table)
+    sel.push_ident(access.table)
     sel.lit(" WHERE ")
     sel.push_ident(pk_col)
     sel.lit(" = ")
     sel.push_val(matron.internal.db.param_of(pk_val.clone()))
-    push_scope_and(mut sel, scope.clone())
+    push_scope_and(mut sel, access)
     sel.lit(" LIMIT 2")
     if sql.Db.dialect() is sql.Dialect.Postgres {
         sel.lit(" FOR UPDATE")
@@ -354,12 +359,12 @@ pub fn write_delete(
     let sel_q = sel.finish()
     let del = sql.begin(8u64, 160u64)
     del.lit("DELETE FROM ")
-    del.push_ident(table)
+    del.push_ident(access.table)
     del.lit(" WHERE ")
     del.push_ident(pk_col)
     del.lit(" = ")
     del.push_val(matron.internal.db.param_of(pk_val.clone()))
-    push_scope_and(mut del, scope)
+    push_scope_and(mut del, access)
     let del_q = del.finish()
     let out: matron.internal.base.WriteResult = try {
         sql.tx_write(|mut tx: sql.Tx| -> matron.internal.base.WriteResult {
@@ -374,10 +379,10 @@ pub fn write_delete(
                 .Some(text) => text,
                 .None => fail matron.internal.base.WriteFailure.Database,
             }
-            let revision = matron.internal.db.tx_row_revision(tx, table, stored_key)?
+            let revision = matron.internal.db.tx_row_revision(tx, access.table, stored_key)?
             let current: str = matron.internal.base.row_version_token(
                 version_key,
-                table,
+                access.table,
                 stored_key,
                 revision,
                 all_cols,
@@ -390,7 +395,7 @@ pub fn write_delete(
             if affected != 1i64 {
                 fail matron.internal.base.WriteFailure.Database
             }
-            let _ = match matron.internal.db.tx_bump_row_revision(tx, table, stored_key, revision) {
+            let _ = match matron.internal.db.tx_bump_row_revision(tx, access.table, stored_key, revision) {
                 .Ok(n) => n,
                 .Err(_) => fail matron.internal.base.WriteFailure.Database,
             }
@@ -508,10 +513,13 @@ pub fn action_transaction(
     action_name: str,
     move pk_val: matron.internal.base.DbValue,
     submitted_version: str,
-    scope: matron.internal.access.TableScope,
+    access: matron.internal.access.Access,
     csrf_key: str,
     now_ns: i64,
 ) -> ActionExecOutcome needs { matron.Actions, sql.Db } {
+    if !(access.action is .Update) {
+        return .Forbidden
+    }
     let .Some(pk_name) = m.meta.pk else { return .DbFailed }
     let pk_check: matron.internal.base.DbValue = pk_val.clone()
     let all_cols: Vec<str> = matron.internal.model.columns_csv(m.clone())
@@ -524,24 +532,23 @@ pub fn action_transaction(
         sel.push_ident(all_cols[i])
     }
     sel.lit(" FROM ")
-    sel.push_ident(m.meta.table)
+    sel.push_ident(access.table)
     sel.lit(" WHERE ")
     sel.push_ident(pk_name.clone())
     sel.lit(" = ")
     sel.push_val(matron.internal.db.param_of(pk_val))
-    push_scope_and(mut sel, scope)
+    push_scope_and(mut sel, access)
     sel.lit(" LIMIT 2")
     if matron.internal.db.is_postgres() {
         sel.lit(" FOR UPDATE")
     }
     let sel_q = sel.finish()
-    let table: str = m.meta.table.clone()
+    let table: str = access.table.clone()
     let who_c: matron.Principal = who.clone()
     let action_c: str = action_name.clone()
     let version_c: str = submitted_version.clone()
     let key_c: str = csrf_key.clone()
     let pk_name_c: str = pk_name.clone()
-    let scope_c: matron.internal.access.TableScope = scope.clone()
     let result: ActionExecOutcome = try {
         let out: ActionExecOutcome = sql.tx_write(|mut tx: sql.Tx| -> ActionExecOutcome {
             let rows = matron.internal.db.tx_run_rows(tx, sel_q.clone())?
@@ -593,7 +600,7 @@ pub fn action_transaction(
             scoped_q.push_ident(pk_name_c.clone())
             scoped_q.lit(" = ")
             scoped_q.push_val(matron.internal.db.param_of(pk_check.clone()))
-            push_scope_and(mut scoped_q, scope_c.clone())
+            push_scope_and(mut scoped_q, access)
             scoped_q.lit(" LIMIT 1")
             let scoped_rows = matron.internal.db.tx_run_rows(tx, scoped_q.finish())?
             if scoped_rows.len() != 1u64 {

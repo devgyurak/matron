@@ -31,8 +31,8 @@ priv fn log_entries() -> Vec<LogEntryRow> needs { sql.Db } fails { sql.Error } {
     )?
 }
 
-priv fn log_item_row() -> matron.internal.base.DbRow needs { sql.Db } {
-    match matron.internal.rows.detail_row("log_items", matron.internal.access.scope_all(), ["id", "name", "note"], "id", .Int(1i64)) {
+priv fn log_item_row() -> matron.internal.base.DbRow needs { sql.Db } fails { AuthError } {
+    match matron.internal.rows.detail_row(full_access(.Read, "log_items")?, ["id", "name", "note"], "id", .Int(1i64)) {
         .Ok(.Some(row)) => row,
         _ => matron.internal.base.DbRow { vals: [] },
     }
@@ -55,8 +55,7 @@ test "given a create, when the transaction commits, then the row and one log ent
         setup_log_items()?
         // When
         let result = matron.internal.rows.write_create(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Create, "log_items")?,
             ["id", "name"],
             [.Int(1i64), .Text("Secret Value")],
             "id",
@@ -84,22 +83,20 @@ test "given a row, when an update changes one column, then the log names only th
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_log_items()?
         let _ = matron.internal.rows.write_create(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Create, "log_items")?,
             ["id", "name", "note"],
             [.Int(1i64), .Text("Old"), .Text("keep")],
             "id",
             log_draft("create"),
             "id,name,note",
         )?
-        let row = log_item_row()
+        let row = log_item_row()?
         let version = matron.internal.base.row_version_token(LOG_VERSION_KEY, "log_items", "1", 1i64, ["id", "name", "note"], row)
         let draft = log_draft("update")
         draft.at = 2000i64
         // When
         let result = matron.internal.rows.write_update(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Update, "log_items")?,
             ["id", "name", "note"],
             "id",
             .Int(1i64),
@@ -126,8 +123,7 @@ test "given a row, when a delete commits, then the row is gone and the log has a
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_log_items()?
         let _ = matron.internal.rows.write_create(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Create, "log_items")?,
             ["id", "name"],
             [.Int(7i64), .Text("Delete Me")],
             "id",
@@ -136,13 +132,13 @@ test "given a row, when a delete commits, then the row is gone and the log has a
         )?
         let draft = log_draft("delete")
         draft.at = 3000i64
-        let row = match matron.internal.rows.detail_row("log_items", matron.internal.access.scope_all(), ["id", "name", "note"], "id", .Int(7i64)) {
+        let row = match matron.internal.rows.detail_row(full_access(.Read, "log_items")?, ["id", "name", "note"], "id", .Int(7i64)) {
             .Ok(.Some(r)) => r,
             _ => matron.internal.base.DbRow { vals: [] },
         }
         let version = matron.internal.base.row_version_token(LOG_VERSION_KEY, "log_items", "7", 1i64, ["id", "name", "note"], row)
         // When
-        let result = matron.internal.rows.write_delete("log_items", matron.internal.access.scope_all(), ["id", "name", "note"], "id", .Int(7i64), LOG_VERSION_KEY, version, draft)
+        let result = matron.internal.rows.write_delete(full_access(.Delete, "log_items")?, ["id", "name", "note"], "id", .Int(7i64), LOG_VERSION_KEY, version, draft)
         let entries = log_entries()?
         let count: i64 = sql.scalar("SELECT COUNT(*) FROM log_items", [])?
         // Then
@@ -161,8 +157,7 @@ test "given a failing log, when create fails, then the row is rolled back" {
         setup_bad_log()?
         // When
         let result = matron.internal.rows.write_create(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Create, "log_items")?,
             ["id", "name"],
             [.Int(1i64), .Text("Rolled Back")],
             "id",
@@ -181,12 +176,11 @@ test "given a failing log, when update fails, then the old row remains" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_bad_log()?
         sql.exec("INSERT INTO log_items (id, name, note) VALUES (1, 'Before', 'n')", [])?
-        let row = log_item_row()
+        let row = log_item_row()?
         let version = matron.internal.base.row_version_token(LOG_VERSION_KEY, "log_items", "1", 0i64, ["id", "name", "note"], row)
         // When
         let result = matron.internal.rows.write_update(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Update, "log_items")?,
             ["id", "name", "note"],
             "id",
             .Int(1i64),
@@ -208,10 +202,10 @@ test "given a failing log, when delete fails, then the row remains" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_bad_log()?
         sql.exec("INSERT INTO log_items (id, name, note) VALUES (1, 'Still Here', 'n')", [])?
-        let row = log_item_row()
+        let row = log_item_row()?
         let version = matron.internal.base.row_version_token(LOG_VERSION_KEY, "log_items", "1", 0i64, ["id", "name", "note"], row)
         // When
-        let result = matron.internal.rows.write_delete("log_items", matron.internal.access.scope_all(), ["id", "name", "note"], "id", .Int(1i64), LOG_VERSION_KEY, version, log_draft("delete"))
+        let result = matron.internal.rows.write_delete(full_access(.Delete, "log_items")?, ["id", "name", "note"], "id", .Int(1i64), LOG_VERSION_KEY, version, log_draft("delete"))
         let count: i64 = sql.scalar("SELECT COUNT(*) FROM log_items", [])?
         // Then
         assert result is .Err(.Database)
@@ -226,8 +220,7 @@ test "given an outdated version, when update is attempted, then it conflicts wit
         sql.exec("INSERT INTO log_items (id, name, note) VALUES (1, 'Current', 'n')", [])?
         // When
         let result = matron.internal.rows.write_update(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Update, "log_items")?,
             ["id", "name", "note"],
             "id",
             .Int(1i64),
@@ -251,8 +244,7 @@ test "given a trigger that ignores the audit insert, when create commits, then t
         sql.exec_script("CREATE TRIGGER ignore_log BEFORE INSERT ON matron_change_log BEGIN SELECT RAISE(IGNORE); END")?
         // When
         let result = matron.internal.rows.write_create(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Create, "log_items")?,
             ["id", "name"],
             [.Int(1i64), .Text("No Audit")],
             "id",
@@ -275,8 +267,7 @@ test "given a trigger that ignores the row insert, when create commits, then no 
         sql.exec_script("CREATE TRIGGER ignore_items BEFORE INSERT ON log_items BEGIN SELECT RAISE(IGNORE); END")?
         // When
         let result = matron.internal.rows.write_create(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Create, "log_items")?,
             ["id", "name"],
             [.Int(1i64), .Text("Not Inserted")],
             "id",
@@ -297,21 +288,19 @@ test "given a trigger that ignores the audit insert, when update commits, then t
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_log_items()?
         let _ = matron.internal.rows.write_create(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Create, "log_items")?,
             ["id", "name", "note"],
             [.Int(1i64), .Text("Before"), .Text("n")],
             "id",
             log_draft("create"),
             "id,name,note",
         )?
-        let row = log_item_row()
+        let row = log_item_row()?
         let version = matron.internal.base.row_version_token(LOG_VERSION_KEY, "log_items", "1", 1i64, ["id", "name", "note"], row)
         sql.exec_script("CREATE TRIGGER ignore_log BEFORE INSERT ON matron_change_log BEGIN SELECT RAISE(IGNORE); END")?
         // When
         let result = matron.internal.rows.write_update(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Update, "log_items")?,
             ["id", "name", "note"],
             "id",
             .Int(1i64),
@@ -335,19 +324,18 @@ test "given a trigger that ignores the audit insert, when delete commits, then t
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_log_items()?
         let _ = matron.internal.rows.write_create(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Create, "log_items")?,
             ["id", "name", "note"],
             [.Int(1i64), .Text("Keep"), .Text("n")],
             "id",
             log_draft("create"),
             "id,name,note",
         )?
-        let row = log_item_row()
+        let row = log_item_row()?
         let version = matron.internal.base.row_version_token(LOG_VERSION_KEY, "log_items", "1", 1i64, ["id", "name", "note"], row)
         sql.exec_script("CREATE TRIGGER ignore_log BEFORE INSERT ON matron_change_log BEGIN SELECT RAISE(IGNORE); END")?
         // When
-        let result = matron.internal.rows.write_delete("log_items", matron.internal.access.scope_all(), ["id", "name", "note"], "id", .Int(1i64), LOG_VERSION_KEY, version, log_draft("delete"))
+        let result = matron.internal.rows.write_delete(full_access(.Delete, "log_items")?, ["id", "name", "note"], "id", .Int(1i64), LOG_VERSION_KEY, version, log_draft("delete"))
         let count: i64 = sql.scalar("SELECT COUNT(*) FROM log_items", [])?
         let entries = log_entries()?
         // Then
@@ -364,8 +352,7 @@ test "given an after insert trigger that rewrites the key, when create runs, the
         sql.exec_script("CREATE TRIGGER rewrite_key AFTER INSERT ON log_items BEGIN UPDATE log_items SET id = NEW.id + 100 WHERE id = NEW.id; END")?
         // When
         let result = matron.internal.rows.write_create(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Create, "log_items")?,
             ["id", "name"],
             [.Int(1i64), .Text("Rewritten")],
             "id",
@@ -386,21 +373,19 @@ test "given an after update trigger that rewrites the key, when update commits, 
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_log_items()?
         let _ = matron.internal.rows.write_create(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Create, "log_items")?,
             ["id", "name", "note"],
             [.Int(1i64), .Text("Before"), .Text("n")],
             "id",
             log_draft("create"),
             "id,name,note",
         )?
-        let row = log_item_row()
+        let row = log_item_row()?
         let version = matron.internal.base.row_version_token(LOG_VERSION_KEY, "log_items", "1", 1i64, ["id", "name", "note"], row)
         sql.exec_script("CREATE TRIGGER rewrite_update_key AFTER UPDATE ON log_items BEGIN UPDATE log_items SET id = NEW.id + 100 WHERE id = NEW.id; END")?
         // When
         let result = matron.internal.rows.write_update(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Update, "log_items")?,
             ["id", "name", "note"],
             "id",
             .Int(1i64),
@@ -424,21 +409,19 @@ test "given a trigger that ignores an update, when the row update runs, then it 
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_log_items()?
         let _ = matron.internal.rows.write_create(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Create, "log_items")?,
             ["id", "name", "note"],
             [.Int(1i64), .Text("Before"), .Text("n")],
             "id",
             log_draft("create"),
             "id,name,note",
         )?
-        let row = log_item_row()
+        let row = log_item_row()?
         let version = matron.internal.base.row_version_token(LOG_VERSION_KEY, "log_items", "1", 1i64, ["id", "name", "note"], row)
         sql.exec_script("CREATE TRIGGER ignore_update BEFORE UPDATE ON log_items BEGIN SELECT RAISE(IGNORE); END")?
         // When
         let result = matron.internal.rows.write_update(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Update, "log_items")?,
             ["id", "name", "note"],
             "id",
             .Int(1i64),
@@ -462,19 +445,18 @@ test "given a trigger that ignores a delete, when the row delete runs, then it f
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         setup_log_items()?
         let _ = matron.internal.rows.write_create(
-            "log_items",
-            matron.internal.access.scope_all(),
+            full_access(.Create, "log_items")?,
             ["id", "name", "note"],
             [.Int(1i64), .Text("Keep"), .Text("n")],
             "id",
             log_draft("create"),
             "id,name,note",
         )?
-        let row = log_item_row()
+        let row = log_item_row()?
         let version = matron.internal.base.row_version_token(LOG_VERSION_KEY, "log_items", "1", 1i64, ["id", "name", "note"], row)
         sql.exec_script("CREATE TRIGGER ignore_delete BEFORE DELETE ON log_items BEGIN SELECT RAISE(IGNORE); END")?
         // When
-        let result = matron.internal.rows.write_delete("log_items", matron.internal.access.scope_all(), ["id", "name", "note"], "id", .Int(1i64), LOG_VERSION_KEY, version, log_draft("delete"))
+        let result = matron.internal.rows.write_delete(full_access(.Delete, "log_items")?, ["id", "name", "note"], "id", .Int(1i64), LOG_VERSION_KEY, version, log_draft("delete"))
         let count: i64 = sql.scalar("SELECT COUNT(*) FROM log_items", [])?
         let entries = log_entries()?
         // Then

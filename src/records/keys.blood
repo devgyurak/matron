@@ -39,17 +39,12 @@ priv enum DetailScopeResult {
 }
 
 pub fn detail_pk_in_action_scope(
-    who: matron.Principal,
-    action: matron.Action,
-    table: str,
+    permit: matron.internal.access.Permit,
     pk_name: str,
     pk_val: matron.internal.base.DbValue,
 ) -> DetailScopeResult needs { matron.Policy, sql.Db } {
-    let scope: matron.internal.access.TableScope = match matron.internal.access.policy_scope_action(who, action, table.clone()) {
-        .Scoped(s) => s,
-        .Failed => return .PolicyFailed,
-    }
-    match matron.internal.rows.detail_row(table, scope, [pk_name.clone()], pk_name, pk_val.clone()) {
+    let .Some(access) = matron.internal.access.open(permit) else { return .PolicyFailed }
+    match matron.internal.rows.detail_row(access, [pk_name.clone()], pk_name, pk_val.clone()) {
         .Ok(.Some(_)) => .Allowed,
         .Ok(.None) => .Denied,
         .Err(_) => .DbFailed,

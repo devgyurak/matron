@@ -58,6 +58,7 @@ pub fn screen_action_get(
     act: matron.ModelAction,
     req: http.Request,
     who: matron.Principal,
+    permit: matron.internal.access.Permit,
 ) -> http.Response needs { matron.Site, matron.Views, matron.Identity, matron.Policy, sql.Db, std.sys.Clock } {
     match menu_preflight(who.clone()) {
         .Ok(_) => {},
@@ -73,12 +74,11 @@ pub fn screen_action_get(
     let .Some(pk_name) = m.meta.pk else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
-    let scope: matron.internal.access.TableScope = match matron.internal.access.policy_scope_action(who.clone(), matron.Action.Update, m.meta.table.clone()) {
-        .Scoped(s) => s,
-        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    let .Some(access) = matron.internal.access.open(permit) else {
+        return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
     }
     let all_cols = matron.internal.model.columns_csv(m)
-    let versioned: Option<matron.internal.base.RevisionedRow> = match matron.internal.rows.detail_row_revision(m.meta.table, scope, all_cols.view_of(), pk_name, pk_val) {
+    let versioned: Option<matron.internal.base.RevisionedRow> = match matron.internal.rows.detail_row_revision(access, all_cols.view_of(), pk_name, pk_val) {
         .Ok(r) => r,
         .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
     }
@@ -104,6 +104,7 @@ pub fn screen_action_post(
     act: matron.ModelAction,
     req: http.Request,
     who: matron.Principal,
+    permit: matron.internal.access.Permit,
 ) -> http.Response needs { matron.Site, matron.Views, matron.Identity, matron.Policy, matron.Actions, sql.Db, std.sys.Clock } {
     match menu_preflight(who.clone()) {
         .Ok(_) => {},
@@ -129,9 +130,8 @@ pub fn screen_action_post(
     let .Some(pk_val) = matron.internal.records.row_pk_value(m, raw_id.clone()) else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
     }
-    let scope: matron.internal.access.TableScope = match matron.internal.access.policy_scope_action(who.clone(), matron.Action.Update, m.meta.table.clone()) {
-        .Scoped(s) => s,
-        .Failed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    let .Some(access) = matron.internal.access.open(permit) else {
+        return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
     }
     let now_ns: i64 = matron.internal.base.now_wall_ns()
     match matron.internal.rows.action_transaction(
@@ -140,7 +140,7 @@ pub fn screen_action_post(
         act.name,
         pk_val,
         version,
-        scope,
+        access,
         csrf_key,
         now_ns,
     ) {
