@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import layers
-from common import ROOT, SECRET, clean_env, doc_map, files, run
+from common import ROOT, SECRET, clean_env, doc_map, files, git, run
 
 # Which files each group depends on. The Stop hook reruns a group only when one of them changed.
 GROUPS = {
@@ -97,7 +97,9 @@ def static(root=ROOT):
     problems += [f"{n} may hold secrets; add it to .gitignore" for n in names if SECRET.search(n)]
     for name in (n for n in names if n.endswith(".blood")):
         problems += lint_source(name, Path(root, name).read_text(encoding="utf-8"))
-    problems += [f"{n} is a symbolic link; Blood cannot fetch a package that contains one" for n in names if Path(root, n).is_symlink()]
+    links = {n for n in names if Path(root, n).is_symlink()}  # Git may also check one out as a plain file (core.symlinks).
+    links |= {e.split("\t", 1)[1] for e in git("ls-files", "-sz", cwd=root).split("\0") if e.startswith("120000 ")} & set(names)
+    problems += [f"{n} is a symbolic link; Blood cannot fetch a package that contains one" for n in sorted(links)]
     problems += layers.check(root, names)
     for entry in doc_map(root):
         if not Path(root, entry["doc"]).is_file():

@@ -142,7 +142,9 @@ Package {
 }
 ```
 
-실행한 뒤 <http://127.0.0.1:8080>에서 `admin` / `try-matron`으로 로그인하세요.
+`blood` 명령이 `PATH`에 있어야 합니다. 없으면 [Blood를 설치](https://github.com/anomalyco/blood#get-started)하세요. 고정된 0.0.25는 Blood가 알아서 내려받습니다.
+
+실행한 뒤 <http://127.0.0.1:8080>에서 `admin` / `try-matron`으로 로그인하세요. 첫 실행은 전체를 컴파일하느라 1분쯤 걸릴 수 있습니다.
 
 ```sh
 blood pkg lock

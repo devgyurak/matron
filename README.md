@@ -142,7 +142,9 @@ Package {
 }
 ```
 
-Then run it, and sign in at <http://127.0.0.1:8080> as `admin` with `try-matron`:
+You need the `blood` command on your `PATH`: [install Blood](https://github.com/anomalyco/blood#get-started). It downloads the pinned 0.0.25 by itself.
+
+Then run the app, and sign in at <http://127.0.0.1:8080> as `admin` with `try-matron`. The first run compiles everything, which can take a minute:
 
 ```sh
 blood pkg lock

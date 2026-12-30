@@ -309,17 +309,32 @@ class Hook(Project):
         for name in ("blood/SKILL.md", "extra/SKILL.md", "blood/references/new.md"):
             self.assertIn(f".claude/skills/{name}", problems)
 
-    def test_the_generator_replaces_an_old_skills_link_and_keeps_the_sources(self):
+    def test_the_generator_replaces_links_and_keeps_the_sources(self):
         source = self.root / ".agents/skills/blood/SKILL.md"
         before = source.read_text(encoding="utf-8")
-        shutil.rmtree(self.root / ".claude/skills")
-        (self.root / ".claude/skills").symlink_to("../.agents/skills")
-        self.assertIn(".claude/skills is a symbolic link", "\n".join(checks.static(self.root)))
+        for name in (".claude/skills", ".claude/skills/blood", ".claude/skills/blood/SKILL.md"):
+            with self.subTest(name):
+                link = self.root / name
+                shutil.rmtree(link) if link.is_dir() else link.unlink()
+                link.symlink_to(self.root / name.replace(".claude", ".agents"))
+                self.assertIn(f"{name} is a symbolic link", "\n".join(checks.static(self.root)))
+                code, out = run([sys.executable, "scripts/agentic/gen_agents.py"], cwd=self.root)
+                self.assertEqual(code, 0, out)
+                self.assertFalse(link.is_symlink())
+                self.assertEqual(source.read_text(encoding="utf-8"), before)
+                self.assertEqual(checks.static(self.root), [])
+
+    def test_a_link_that_git_wrote_as_a_plain_file_is_found(self):
+        (self.root / "docs/link").symlink_to("spec.md")
+        git("add", "docs/link", cwd=self.root)
+        (self.root / "docs/link").unlink()
+        self.write("docs/link", "spec.md")
+        self.assertIn("docs/link is a symbolic link", "\n".join(checks.static(self.root)))
+
+    def test_the_generator_fails_while_a_copy_has_no_source(self):
+        (self.root / ".agents/skills/blood").rename(self.root / ".agents/skills/facts")
         code, out = run([sys.executable, "scripts/agentic/gen_agents.py"], cwd=self.root)
-        self.assertEqual(code, 0, out)
-        self.assertFalse((self.root / ".claude/skills").is_symlink())
-        self.assertEqual(source.read_text(encoding="utf-8"), before)
-        self.assertEqual(checks.static(self.root), [])
+        self.assertEqual((code, ".claude/skills/blood/SKILL.md: has no source" in out), (1, True), out)
 
     def test_korean_belongs_in_translations_only(self):
         self.write("docs/new.md", "\ud55c\uad6d\uc5b4")

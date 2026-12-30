@@ -43,13 +43,19 @@ def generated():
     return {str(p.relative_to(ROOT)) for d in folders for p in d.rglob("*") if p.is_file() and p.name != ".DS_Store"}
 
 
+def links(names):
+    """Symbolic links at or above the generated files, such as the former .claude/skills. Writing through one would change a source."""
+    paths = {p for n in names for p in (ROOT / n, *(ROOT / n).parents) if p.is_relative_to(ROOT) and len(p.relative_to(ROOT).parts) > 1}
+    return [p for p in sorted(paths) if p.is_symlink()]
+
+
 def main(check):
-    if SKILLS.is_symlink():  # From before the copies. Writing through it would change the sources.
+    want, problems, orphans = render(), [], False
+    for path in links(want):
         if check:
-            print(".claude/skills is a symbolic link. Run python3 scripts/agentic/gen_agents.py")
+            print(f"{path.relative_to(ROOT)} is a symbolic link. Run python3 scripts/agentic/gen_agents.py")
             return 1
-        SKILLS.unlink()
-    want, problems = render(), []
+        path.unlink()
     for name in sorted(generated() | set(want)):
         path = ROOT / name
         if name in want and path.is_file() and path.read_text(encoding="utf-8") == want[name]:
@@ -59,6 +65,7 @@ def main(check):
             continue
         if name not in want:
             print(f"{name}: has no source in .agents/; delete it or add one", file=sys.stderr)
+            orphans = True
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(want[name], encoding="utf-8")
@@ -66,7 +73,7 @@ def main(check):
     if check and problems:
         print("Out of date: " + ", ".join(problems) + ". Run python3 scripts/agentic/gen_agents.py")
         return 1
-    return 0
+    return int(orphans)
 
 
 if __name__ == "__main__":
