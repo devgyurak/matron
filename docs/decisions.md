@@ -19,6 +19,7 @@ What the [spec](spec.md) does not decide. The user can overturn any row.
 | PostgreSQL is required for the first release, together with SQLite | The user decided it on 2026-12-29. Phase 1 is not done until the example app works on both |
 | The library is the root package and also the workspace member `"."` | Apps depend on the repository without naming a folder. Without the member entry, Blood 0.0.25 reported `ok: check` for a root package it had not loaded |
 | Compiler 0.0.28 (0.0.25 until 2026-12-30), pinned in `workspace.blood`, run through `scripts/blood` | Blood releases almost daily. A `blood` on PATH may be another version |
+| The example and the PostgreSQL tests provide `tls.Unaudited` and `crypto.Unaudited` | Since Blood 0.0.27 `sql.pg` leaves the choice to the app. These are the implementations it used before, and `tls.awslc` would add native archives to a demo |
 | Calls to `sql` and `http` only in `src/official/`; types anywhere | The spec wants official API calls in one folder. Public signatures cannot be moved there |
 | "Must not compile" is tested by `refusals/`, like in the official packages | Two goals of the spec are compile errors. Nothing else would notice when they stop being errors |
 | Test names `given ..., when ..., then ...` with marked parts | The convention of killerwhale |
@@ -150,4 +151,3 @@ What the [spec](spec.md) does not decide. The user can overturn any row.
 | The logo is an m of two arches with a dot in `#dc1f3a`, the red of Blood's logo; the default accent stays `#c52b30` ([logo](assets/brand/README.md)) | The user chose it on 2026-12-30: the arches stand for `Identity` and `Policy`, and the red shows the relation to Blood without using its drop |
 | Releases merge `develop` into `main`, and tags go only on that merge commit | The user decided it on 2026-12-30. Apps fetch Matron by tag, so the tag is the publication |
 | ORM support and production use are postponed, not excluded | The user decided it on 2026-12-30, after the first wording of the non-goals ruled both out for good |
-| The example and the PostgreSQL tests provide `tls.Unaudited` and `crypto.Unaudited` | Since Blood 0.0.27 `sql.pg` leaves the choice to the app. These are the implementations it used before, and `tls.awslc` would add native archives to a demo |

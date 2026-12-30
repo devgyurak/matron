@@ -45,7 +45,7 @@ It doesn't need a User table: your app says who is asking and what they may do.
 ## Try it
 
 You need Git and a [platform that Blood supports](https://github.com/anomalyco/blood#get-started), with its C toolchain.
-The setup script installs Blood 0.0.28 (about 250 MB) into `~/.blood` and leaves your `PATH` alone.
+The setup script installs the Blood version that the release pins (about 250 MB) into `~/.blood` and leaves your `PATH` alone.
 
 ```sh
 git clone --branch v0.0.1 https://github.com/devgyurak/matron.git

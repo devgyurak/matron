@@ -45,7 +45,7 @@ User 테이블은 필요 없습니다. 누가 요청했는지, 무엇을 할 수
 ## 실행해 보기
 
 Git과 [Blood가 지원하는 플랫폼](https://github.com/anomalyco/blood#get-started), 그리고 그 플랫폼의 C 도구가 필요합니다.
-설치 스크립트는 Blood 0.0.28(약 250 MB)를 `~/.blood`에 설치하고 `PATH`는 건드리지 않습니다.
+설치 스크립트는 그 릴리스에 고정된 버전의 Blood(약 250 MB)를 `~/.blood`에 설치하고 `PATH`는 건드리지 않습니다.
 
 ```sh
 git clone --branch v0.0.1 https://github.com/devgyurak/matron.git
