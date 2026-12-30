@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="200" viewBox="0 0 640 200" role="img" aria-label="Placeholder: Matron">
+  <rect x="2" y="2" width="636" height="196" rx="12" fill="#c52b30" fill-opacity="0.06" stroke="#c52b30" stroke-width="2" stroke-dasharray="10 8"/>
+  <text x="50%" y="98" text-anchor="middle" font-family="system-ui, sans-serif" font-size="56" font-weight="600" fill="#c52b30">Matron</text>
+  <text x="50%" y="161" text-anchor="middle" font-family="system-ui, sans-serif" font-size="30" fill="#808080">logo placeholder, 640 x 200</text>
+</svg>
