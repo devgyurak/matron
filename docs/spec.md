@@ -36,12 +36,15 @@ Success means attaching an admin to an existing Blood app without writing screen
 - It depends only on the official `sql`, `http` and `html` packages.
 - The app can change the brand, how columns are shown, and some areas.
 
-**Non-goals**
+**Later** (decided on 2026-12-30)
 
-- No new ORM, router or migration tool.
-- No screens for end users, no CMS.
-- No dashboards or charts.
-- No exposure to the public internet until Blood's cryptography and TLS have been audited.
+- First-class support for the one or two ORMs that establish themselves in Blood. Matron works without one today and will keep doing so.
+- Production use as a full admin for real users, on public networks too, once Blood's cryptography and TLS have been audited. Until then: localhost and internal networks only.
+
+**Outside the scope for now**
+
+- Being an ORM, a router or a migration tool itself. Matron works with what the app uses.
+- A CMS, and dashboards or charts. Custom pages cover single cases.
 
 ## How it is used
 

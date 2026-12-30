@@ -25,7 +25,13 @@ python3 scripts/agentic/gen_agents.py        # after editing .agents/subagents/ 
 
 ## Branches and pull requests
 
-Until the first release, every pull request targets `develop`; never push to `main` or open a PR against it. Work on a feature branch and do not push directly to `develop`. Merging, version tags and releases wait for the user.
+Work on a feature branch and open its pull request against `develop`. Never push directly to `develop` or `main`. Merging, version tags and releases wait for the user.
+
+A release collects what is on `develop`:
+
+1. A pull request to `develop` raises `version` in `package.blood` and the tag in both READMEs.
+2. A pull request `release: X.Y.Z` merges `develop` into `main`. It is the only kind of pull request against `main`.
+3. The merge commit on `main` gets the tag `vX.Y.Z`. Tag nowhere else, and never move a published tag. Tag soon after step 1, because the READMEs already name the tag.
 
 ## Absolute rules
 
