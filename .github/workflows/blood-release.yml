@@ -2,7 +2,7 @@ name: Blood release
 
 on:
   schedule:
-    - cron: "17 1 * * *"
+    - cron: "17 * * * *" # Not on the full hour, when GitHub delays schedules most.
   workflow_dispatch:
 
 permissions:
