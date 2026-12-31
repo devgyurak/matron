@@ -12,6 +12,7 @@
 [![CI](https://github.com/devgyurak/matron/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/devgyurak/matron/actions/workflows/ci.yml)
 [![Blood 0.0.28](https://img.shields.io/badge/Blood-0.0.28-c52b30)](workspace.blood)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![BloodPkg](https://bloodpkg.org/badge/devgyurak/matron.svg)](https://bloodpkg.org/pkg/devgyurak/matron/)
 
 </div>
 
