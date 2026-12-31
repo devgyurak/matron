@@ -1,7 +1,7 @@
 /// Reads and validates registered models, actions and pages.
 namespace matron.internal.model
 
-priv fn action_name_valid(name: str) -> bool {
+pub fn action_name_valid(name: str) -> bool {
     if name.len() == 0u64 || name.len() > 64u64 {
         return false
     }
@@ -494,6 +494,54 @@ priv fn list_index(m: matron.Model, name: str) -> Option<u64> {
 
 pub fn has_form(m: matron.Model) -> bool {
     m.form.len() > 0u64
+}
+
+/// Storage class expected for a scoped log query's key comparison on SQLite.
+@derive(Copy, Eq)
+pub enum LogKeyKind {
+    None,
+    Text,
+    Integer,
+}
+
+/// Primary key column and storage kind that scoped log queries may compare with logged row keys by
+/// text cast. Unsupported key types return an empty column and `LogKeyKind.None` so scoped queries
+/// hide the table's records.
+pub struct LogKey {
+    pub column: str,
+    pub kind: LogKeyKind,
+}
+
+pub fn log_key(m: matron.Model) -> LogKey {
+    let .Some(pk_name) = m.meta.pk else {
+        return LogKey { column: "", kind: .None }
+    }
+    for i in 0u64..m.meta.columns.len() {
+        if m.meta.columns[i].name == pk_name {
+            let base: str = sql_type_base(m.meta.columns[i].sql_type.clone())
+            if base == "TEXT" || base == "VARCHAR" || base == "NVARCHAR"
+                || base == "CHARACTER VARYING" || base == "VARYING CHARACTER" || base == "CLOB" {
+                return LogKey { column: pk_name.clone(), kind: .Text }
+            }
+            if base == "BIGINT" || base == "INTEGER" || base == "INT" || base == "SMALLINT" || base == "TINYINT"
+                || base == "MEDIUMINT" || base == "INT2" || base == "INT4" || base == "INT8"
+                || base == "SERIAL" || base == "BIGSERIAL" || base == "SMALLSERIAL" {
+                return LogKey { column: pk_name.clone(), kind: .Integer }
+            }
+            return LogKey { column: "", kind: .None }
+        }
+    }
+    LogKey { column: "", kind: .None }
+}
+
+/// Whether any registered model can write, so the change log table exists.
+pub fn has_writes(models: Vec<matron.Model>) -> bool {
+    for i in 0u64..models.len() {
+        if has_form(models[i].clone()) || has_actions(models[i].clone()) {
+            return true
+        }
+    }
+    false
 }
 
 pub fn has_editable_form(m: matron.Model) -> bool {

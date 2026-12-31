@@ -40,12 +40,7 @@ priv fn start_error(session_screens: bool) -> Option<str> needs { Site, Identity
 
 /// Writes need a CSRF key, the change log and the row revisions.
 priv fn write_tables_error(models: Vec<Model>) -> Option<str> needs { Site, sql.Db } {
-    let has_writes: bool = false
-    for i in 0u64..models.len() {
-        if matron.internal.model.has_form(models[i]) || matron.internal.model.has_actions(models[i]) {
-            has_writes = true
-        }
-    }
+    let has_writes: bool = matron.internal.model.has_writes(models)
     if has_writes {
         if !matron.internal.session.csrf_key_valid(Site.csrf_key()) {
             return .Some("Site.csrf_key must be at least 32 bytes when a model has form fields")

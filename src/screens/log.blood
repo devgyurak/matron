@@ -1,0 +1,386 @@
+/// Change log screens: history of one row and recent changes.
+namespace matron.internal.screens
+
+priv fn column_name_eq(registered: str, name: str, case_insensitive: bool) -> bool {
+    if registered == name {
+        return true
+    }
+    case_insensitive && std.text.eq_ignore_ascii_case(registered, name)
+}
+
+priv fn registered_column_name(m: matron.Model, name: str, case_insensitive: bool) -> Option<str> {
+    for i in 0u64..m.list.len() {
+        if column_name_eq(m.list[i].name, name, case_insensitive) {
+            return .Some(m.list[i].name.clone())
+        }
+    }
+    for i in 0u64..m.search.len() {
+        if column_name_eq(m.search[i].name, name, case_insensitive) {
+            return .Some(m.search[i].name.clone())
+        }
+    }
+    for i in 0u64..m.form.len() {
+        if column_name_eq(m.form[i].name, name, case_insensitive) {
+            return .Some(m.form[i].name.clone())
+        }
+    }
+    .None
+}
+
+priv fn render_columns(model: Option<matron.Model>, csv: str, case_insensitive: bool) -> html.Html {
+    if csv.len() == 0u64 {
+        return html""
+    }
+    let shown: str = ""
+    let has_other: bool = false
+    let check_models: Vec<matron.Model> = match model {
+        .Some(m) => [m.clone()],
+        .None => Vec.with_capacity<matron.Model>(0u64),
+    }
+    let parts: Vec<str> = csv.split(",")
+    for i in 0u64..parts.len() {
+        let name: str = parts[i].trim().clone()
+        if name.len() == 0u64 {
+            continue
+        }
+        let known: Option<str> = if check_models.len() > 0u64 {
+            registered_column_name(check_models[0], name, case_insensitive)
+        } else {
+            .None
+        }
+        match known {
+            .Some(canonical) => {
+                if shown.len() > 0u64 {
+                    shown.push(", ")
+                }
+                shown.push(canonical)
+            },
+            .None => has_other = true,
+        }
+    }
+    if has_other {
+        if shown.len() > 0u64 {
+            shown.push(", ")
+        }
+        shown.push("other columns")
+    }
+    html"$shown"
+}
+
+priv fn model_for_table(models: Vec<matron.Model>, table: str) -> Option<matron.Model> {
+    for i in 0u64..models.len() {
+        if models[i].meta.table == table {
+            return .Some(models[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn actor_text(entry: matron.internal.rows.LogEntry) -> str {
+    if entry.actor_label == entry.actor_id {
+        entry.actor_label.clone()
+    } else {
+        "${entry.actor_label} (${entry.actor_id})"
+    }
+}
+
+priv fn render_log_table(
+    models: Vec<matron.Model>,
+    entries: Vec<matron.internal.rows.LogEntry>,
+) -> html.Html needs { sql.Db, matron.Site } {
+    let case_insensitive: bool = !matron.internal.db.is_postgres()
+    let rows: Vec<html.Html> = Vec.with_capacity<html.Html>(entries.len())
+    for i in 0u64..entries.len() {
+        let entry = entries[i].clone()
+        let time: str = std.time.format_rfc3339(std.time.Timestamp { ns: entry.at })
+        let actor: str = actor_text(entry.clone())
+        let action: str = entry.action.clone()
+        let table: str = entry.table_name.clone()
+        let table_shown: str = table_label(table.clone())
+        let table_href: str = list_base_url(table.clone())
+        let key: str = entry.row_key.clone()
+        let model: Option<matron.Model> = model_for_table(models, table)
+        let cols: html.Html = render_columns(model, entry.columns.clone(), case_insensitive)
+        rows.push(html"<tr><td>$time</td><td>$actor</td><td>$action</td><td><a href=\"$table_href\">$table_shown</a></td><td>$key</td><td>$cols</td></tr>")
+    }
+    html"<div class=\"matron-scroll\"><table><thead><tr><th>Time</th><th>Person</th><th>Action</th><th>Table</th><th>Row key</th><th>Columns</th></tr></thead><tbody>$rows</tbody></table></div>"
+}
+
+priv fn log_pager(
+    total: u64,
+    pages: u64,
+    page: u64,
+    prev_link: html.Html,
+    next_link: html.Html,
+) -> html.Html {
+    if total == 0u64 {
+        return html"<p class=\"matron-empty\">No changes are visible.</p>"
+    }
+    html"<div class=\"matron-pager\"><span>Page $page of $pages ($total changes)</span>$prev_link$next_link</div>"
+}
+
+priv fn hidden_history_notice(hidden: bool) -> html.Html {
+    if hidden {
+        return html"<p class=\"matron-notice\">Some changes are hidden for this key.</p>"
+    }
+    html""
+}
+
+priv fn hidden_log_notice(hidden: bool) -> html.Html {
+    if hidden {
+        return html"<p class=\"matron-notice\">Some tables' changes cannot be shown.</p>"
+    }
+    html""
+}
+
+pub fn screen_log(
+    query: matron.internal.records.LogQuery,
+    all_tables: Vec<str>,
+    selected_tables: Vec<str>,
+    selected_accesses: Vec<matron.internal.access.Access>,
+    nav: Nav,
+) -> http.Response needs { sql.Db, matron.Site, matron.Views } {
+    let models: Vec<matron.Model> = matron.Site.models()
+    let scopes: Vec<matron.internal.rows.LogScope> = Vec.with_capacity<matron.internal.rows.LogScope>(selected_tables.len())
+    for i in 0u64..selected_tables.len() {
+        let table: str = selected_tables[i].clone()
+        let access = selected_accesses[i].clone()
+        let declared_pk: str = ""
+        let writable: bool = false
+        let key: matron.internal.model.LogKey = match model_for_table(models, table) {
+            .Some(m) => {
+                match m.meta.pk {
+                    .Some(pk) => declared_pk = pk.clone(),
+                    .None => {},
+                }
+                writable = matron.internal.model.has_form(m.clone()) || matron.internal.model.has_actions(m.clone())
+                matron.internal.model.log_key(m)
+            },
+            .None => matron.internal.model.LogKey { column: "", kind: .None },
+        }
+        scopes.push(matron.internal.rows.LogScope { access, declared_pk, writable, pk_col: key.column, pk_kind: key.kind, hidden: false, distinct_key: false })
+    }
+    let size: u64 = matron.DEFAULT_PAGE_SIZE
+    let page: u64 = query.page
+    let reserved_tables: Vec<str> = matron.internal.model.table_names(models)
+    let outcome = match matron.internal.rows.log_page(
+        scopes,
+        reserved_tables,
+        .None,
+        .None,
+        query.actor_id.clone(),
+        query.action.clone(),
+        size,
+        page,
+    ) {
+        .Ok(p) => p,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The change log could not be read."),
+    }
+    let total: u64 = if outcome.total < 0i64 { 0u64 } else { outcome.total.to_u64() }
+    let pages: u64 = if total == 0u64 { 0u64 } else { (total - 1u64) / size + 1u64 }
+    if total == 0u64 {
+        if page > 1u64 {
+            return gate_error_page(404u16, "Not found", "This page does not exist.")
+        }
+    } else if page > pages {
+        return gate_error_page(404u16, "Not found", "This page does not exist.")
+    }
+    let prev_link: html.Html = if page > 1u64 && total > 0u64 {
+        let href: str = recent_log_url(query.table.clone(), query.actor_id.clone(), query.action.clone(), page - 1u64)
+        html"<a class=\"matron-button\" rel=\"prev\" href=\"$href\">Previous</a>"
+    } else {
+        html""
+    }
+    let next_link: html.Html = if page < pages {
+        let href: str = recent_log_url(query.table.clone(), query.actor_id.clone(), query.action.clone(), page + 1u64)
+        html"<a class=\"matron-button\" rel=\"next\" href=\"$href\">Next</a>"
+    } else {
+        html""
+    }
+    let wanted_table: str = match query.table.clone() {
+        .Some(chosen) => chosen,
+        .None => "",
+    }
+    let select_options: Vec<SelectOption> = [SelectOption { key: "", label: "All tables", selected: query.table is .None }]
+    for i in 0u64..all_tables.len() {
+        let table: str = all_tables[i].clone()
+        if nav.log_tables.contains(table) {
+            let label: str = table_label(table.clone())
+            let selected: bool = wanted_table.len() > 0u64 && wanted_table == table
+            select_options.push(SelectOption { key: table, label, selected })
+        }
+    }
+    let table_select: html.Html = render_select("table", select_options)
+    let actor_value: str = match query.actor_id.clone() {
+        .Some(v) => v,
+        .None => "",
+    }
+    let action_value: str = match query.action.clone() {
+        .Some(v) => v,
+        .None => "",
+    }
+    let clear_href: str = log_url()
+    let filters = html"""
+<form class="matron-search" method="get" action="$clear_href">
+<label>Table $table_select</label>
+<label>Person <input type="text" name="actor_id" value="$actor_value"></label>
+<label>Action <input type="text" name="action" value="$action_value"></label>
+<button type="submit">Filter</button>
+<a href="$clear_href">Clear</a>
+</form>
+"""
+    let table_html: html.Html = render_log_table(models, outcome.entries)
+    let pager: html.Html = log_pager(total, pages, page, prev_link, next_link)
+    let notice: html.Html = hidden_log_notice(outcome.hidden_scoped)
+    let title: str = "Change log"
+    let head: html.Html = screen_head([], title, title, "", html"")
+    let content = html"""
+$head
+<div class="matron-panel">
+$filters
+$notice
+$table_html
+$pager
+</div>
+"""
+    let theme: matron.Theme = matron.Site.theme()
+    let banner: html.Html = matron.Views.top_banner()
+    matron.internal.web.html_response(200u16, page_shell(theme, title, banner, content, nav))
+}
+
+pub fn screen_history(
+    m: matron.Model,
+    req: http.Request,
+    who: matron.Principal,
+    permit: matron.internal.access.Permit,
+) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
+    let nav: Nav = match nav_for(who.clone(), list_base_url(m.meta.table)) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    if !nav.log_tables.contains(m.meta.table.clone()) {
+        return gate_error_page(403u16, "Forbidden", "You may not view the change log for this table.")
+    }
+    let access = match matron.internal.access.open(permit) {
+        .Some(a) => a,
+        .None => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+    }
+    let query = match matron.internal.records.parse_history_query(req) {
+        .Some(q) => q,
+        .None => return gate_error_page(400u16, "Bad request", "The page number or query is invalid."),
+    }
+    let raw_id: str = match query.id {
+        .Some(id) => id,
+        .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+    }
+    let .Some(pk_name) = m.meta.pk else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let .Some(pk_val) = matron.internal.records.row_pk_value(m, raw_id.clone()) else {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let size: u64 = matron.DEFAULT_PAGE_SIZE
+    let page: u64 = query.page
+    let ambiguous: bool = false
+    let row = match matron.internal.rows.detail_row(access.clone(), [pk_name.clone()], pk_name.clone(), pk_val.clone()) {
+        .Ok(r) => r,
+        .Err(_) => match matron.internal.rows.any_row_by_key(access.clone(), pk_name.clone(), pk_val.clone()) {
+            .Ok(true) => {
+                ambiguous = true
+                Option<matron.internal.base.DbRow>.None
+            },
+            .Ok(false) | .Err(_) => return gate_error_page(500u16, "Database error", "The row could not be read."),
+        },
+    }
+    let has_detail: bool = row is .Some
+    let exists: bool = has_detail || ambiguous
+    let key: str = match row {
+        .Some(found) => {
+            if found.vals.len() != 1u64 {
+                return gate_error_page(500u16, "Database error", "The row could not be read.")
+            }
+            match matron.internal.base.db_value_text(found.vals[0].clone()) {
+                .Some(text) => text,
+                .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+            }
+        },
+        .None => {
+            if !ambiguous && access.condition is .Some {
+                return gate_error_page(404u16, "Not found", "This row does not exist.")
+            }
+            match matron.internal.base.db_value_text(pk_val.clone()) {
+                .Some(text) => text,
+                .None => return gate_error_page(404u16, "Not found", "This row does not exist."),
+            }
+        },
+    }
+    let key_info: matron.internal.model.LogKey = matron.internal.model.log_key(m.clone())
+    let writable: bool = matron.internal.model.has_form(m.clone()) || matron.internal.model.has_actions(m.clone())
+    let scope = matron.internal.rows.LogScope { access, declared_pk: pk_name.clone(), writable, pk_col: key_info.column, pk_kind: key_info.kind, hidden: false, distinct_key: false }
+    let scopes: Vec<matron.internal.rows.LogScope> = [scope]
+    let reserved_tables: Vec<str> = matron.internal.model.table_names(matron.Site.models())
+    let outcome = match matron.internal.rows.log_page(scopes, reserved_tables, .Some(pk_val.clone()), .Some(key.clone()), .None, .None, size, page) {
+        .Ok(p) => p,
+        .Err(_) => return gate_error_page(500u16, "Database error", "The change log could not be read."),
+    }
+    let total: u64 = if outcome.total < 0i64 { 0u64 } else { outcome.total.to_u64() }
+    let pages: u64 = if total == 0u64 { 0u64 } else { (total - 1u64) / size + 1u64 }
+    if !exists && total == 0u64 {
+        return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    if total == 0u64 {
+        if page > 1u64 {
+            return gate_error_page(404u16, "Not found", "This page does not exist.")
+        }
+    } else if page > pages {
+        return gate_error_page(404u16, "Not found", "This page does not exist.")
+    }
+    let prev_link: html.Html = if page > 1u64 && total > 0u64 {
+        let href: str = history_page_url(m.meta.table.clone(), key.clone(), page - 1u64)
+        html"<a class=\"matron-button\" rel=\"prev\" href=\"$href\">Previous</a>"
+    } else {
+        html""
+    }
+    let next_link: html.Html = if page < pages {
+        let href: str = history_page_url(m.meta.table.clone(), key.clone(), page + 1u64)
+        html"<a class=\"matron-button\" rel=\"next\" href=\"$href\">Next</a>"
+    } else {
+        html""
+    }
+    let models: Vec<matron.Model> = [m.clone()]
+    let table_html: html.Html = render_log_table(models, outcome.entries)
+    let pager: html.Html = log_pager(total, pages, page, prev_link, next_link)
+    let notice: html.Html = hidden_history_notice(outcome.hidden_scoped)
+    let title: str = "History"
+    let table_title: str = table_label(m.meta.table)
+    let list_href: str = list_base_url(m.meta.table)
+    let head: html.Html = if has_detail {
+        let detail_href: str = detail_url(m.meta.table, key.clone())
+        screen_head(
+            [(table_title.clone(), list_href.clone()), (key.clone(), detail_href)],
+            title,
+            title,
+            "",
+            html"",
+        )
+    } else {
+        screen_head(
+            [(table_title.clone(), list_href)],
+            title,
+            title,
+            key.clone(),
+            html"",
+        )
+    }
+    let content = html"""
+$head
+<div class="matron-panel">
+$notice
+$table_html
+$pager
+</div>
+"""
+    let theme: matron.Theme = matron.Site.theme()
+    let banner: html.Html = matron.Views.top_banner()
+    matron.internal.web.html_response(200u16, page_shell(theme, title, banner, content, nav))
+}

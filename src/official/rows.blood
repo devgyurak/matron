@@ -414,6 +414,26 @@ pub fn count_rows(
     }
 }
 
+/// Whether at least one row matches the primary-key predicate and Read scope, without requiring
+/// uniqueness. Used by history when a non-unique model key makes `detail_row` ambiguous.
+pub fn any_row_by_key(
+    access: matron.internal.access.Access,
+    pk_col: str,
+    move pk_val: matron.internal.base.DbValue,
+) -> Result<bool, matron.internal.base.DbFailure> needs { sql.Db } {
+    let b = sql.begin(6u64, 128u64)
+    b.lit("SELECT 1 FROM ")
+    b.push_ident(access.table)
+    b.lit(" WHERE ")
+    b.push_ident(pk_col)
+    b.lit(" = ")
+    b.push_val(matron.internal.db.param_of(pk_val))
+    push_scope_and(mut b, access)
+    b.lit(" LIMIT 1")
+    let rows = matron.internal.db.run_rows(b.finish())?
+    .Ok(rows.len() > 0u64)
+}
+
 /// Fetch one row by primary key value.
 pub fn detail_row(
     access: matron.internal.access.Access,

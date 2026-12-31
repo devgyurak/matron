@@ -284,6 +284,10 @@ priv layer ShopPolicy: matron.Policy needs { matron.Policy } {
         page == "branch-summary" && who.roles.contains("admin")
     }
 
+    fn allows_log(who: matron.Principal, _table: str) -> bool {
+        who.roles.contains("admin")
+    }
+
     ..
 }
 
@@ -398,6 +402,7 @@ priv fn setup_database() needs { sql.Db, std.sys.Random, std.sys.Env } fails { s
     }
     let _ = sql.migrate(matron.role_migrations(5i64))?
     let _ = sql.migrate([matron.role_fk_migration(6i64)])?
+    let _ = sql.migrate([matron.log_index_migration(7i64)])?
     sql.exec_script(
         "CREATE TABLE IF NOT EXISTS products (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, category TEXT NOT NULL, price DOUBLE PRECISION NOT NULL, note TEXT)",
     )?

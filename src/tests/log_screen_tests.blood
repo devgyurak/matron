@@ -1,0 +1,1881 @@
+/// Change log screens on SQLite: history of one row and recent changes.
+namespace matron
+
+priv const LOG_SCREEN_KEY: str = "0123456789abcdef0123456789abcdef"
+
+@derive(sql.Table)
+@sql.Table(name: "log_items")
+priv struct LogItem {
+    priv id: i64,
+    priv name: str,
+    priv branch: str,
+    priv unlisted_col: Option<str>,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "log_other")
+priv struct LogOther {
+    priv id: i64,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "log_secret")
+priv struct LogSecret {
+    priv id: i64,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "log_real")
+priv struct LogReal {
+    priv id: f64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "log_collide")
+priv struct LogCollide {
+    priv id: i64,
+    priv actor_id: str,
+    priv row_key: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "log_text")
+priv struct LogText {
+    @sql.Table(pk: true)
+    priv key: str,
+    priv branch: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "Matron_Scope_0")
+priv struct LogScopeName {
+    priv id: i64,
+    priv branch: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "log_composite")
+priv struct LogComposite {
+    priv id: i64,
+    priv branch: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "log_ro_view")
+priv struct LogReadOnlyMismatch {
+    priv id: i64,
+    priv branch: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "log_ro_listed")
+priv struct LogReadOnlyListed {
+    priv id: i64,
+    priv branch: str,
+}
+
+priv layer LogTestSite: Site {
+    fn models() -> Vec<Model> {
+        let i = LogItem.c()
+        let o = LogOther.c()
+        let s = LogSecret.c()
+        [
+            matron.model<LogItem>(.{
+                list: [matron.col(i.id), matron.col(i.name), matron.col(i.branch)],
+                search: [matron.col(i.name)],
+                form: [matron.input(i.id), matron.input(i.name), matron.input(i.branch)],
+            }),
+            matron.model<LogOther>(.{
+                list: [matron.col(o.id), matron.col(o.label)],
+                search: [matron.col(o.label)],
+                form: [matron.input(o.id), matron.input(o.label)],
+            }),
+            matron.model<LogSecret>(.{
+                list: [matron.col(s.id), matron.col(s.label)],
+                search: [matron.col(s.label)],
+            }),
+            matron.model<LogReal>(.{
+                list: [matron.col(LogReal.c().id), matron.col(LogReal.c().name)],
+                search: [matron.col(LogReal.c().name)],
+                form: [matron.input(LogReal.c().id), matron.input(LogReal.c().name)],
+            }),
+            matron.model<LogCollide>(.{
+                list: [matron.col(LogCollide.c().id), matron.col(LogCollide.c().actor_id)],
+                form: [matron.input(LogCollide.c().id), matron.input(LogCollide.c().actor_id)],
+            }),
+            matron.model<LogText>(.{
+                list: [matron.col(LogText.c().key), matron.col(LogText.c().branch)],
+                form: [matron.input(LogText.c().key), matron.input(LogText.c().branch)],
+            }),
+            matron.model<LogScopeName>(.{
+                list: [matron.col(LogScopeName.c().id), matron.col(LogScopeName.c().branch)],
+                form: [matron.input(LogScopeName.c().id), matron.input(LogScopeName.c().branch)],
+            }),
+            matron.model<LogComposite>(.{
+                list: [matron.col(LogComposite.c().id), matron.col(LogComposite.c().branch)],
+                form: [matron.input(LogComposite.c().id), matron.input(LogComposite.c().branch)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { LOG_SCREEN_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LogReadOnlySite: Site {
+    fn models() -> Vec<Model> {
+        let i = LogItem.c()
+        let r = LogReadOnlyMismatch.c()
+        [
+            matron.model<LogItem>(.{
+                list: [matron.col(i.id), matron.col(i.name), matron.col(i.branch)],
+                search: [matron.col(i.name)],
+                form: [matron.input(i.id), matron.input(i.name), matron.input(i.branch)],
+            }),
+            matron.model<LogReadOnlyMismatch>(.{
+                list: [matron.col(r.id), matron.col(r.branch)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { LOG_SCREEN_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LogReadOnlyListedSite: Site {
+    fn models() -> Vec<Model> {
+        let i = LogItem.c()
+        let r = LogReadOnlyListed.c()
+        [
+            matron.model<LogItem>(.{
+                list: [matron.col(i.id), matron.col(i.name), matron.col(i.branch)],
+                search: [matron.col(i.name)],
+                form: [matron.input(i.id), matron.input(i.name), matron.input(i.branch)],
+            }),
+            matron.model<LogReadOnlyListed>(.{
+                list: [matron.col(r.id), matron.col(r.branch)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { LOG_SCREEN_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LogNoWriteSite: Site {
+    fn models() -> Vec<Model> {
+        let i = LogItem.c()
+        [
+            matron.model<LogItem>(.{
+                list: [matron.col(i.id), matron.col(i.name)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LogEmptySite: Site {
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LogIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "east", label: "East User" })
+    }
+}
+
+priv layer LogNoIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .None
+    }
+}
+
+@derive(Copy, Eq)
+priv enum LogPolicyMode {
+    Allow,
+    DenyRead,
+    DenySecretRead,
+    FailRead,
+    DenyLog,
+    FailLog,
+    FailScope,
+    ScopeEast,
+    ScopeReadOnly,
+    AllowItemsLog,
+    CollideActor,
+    CollideRowKey,
+}
+
+priv layer LogPolicy(move mode: LogPolicyMode): Policy {
+    fn allows(_who: Principal, action: Action, table: str) -> bool fails { AuthError } {
+        match mode {
+            .DenyRead => false,
+            .DenySecretRead => if action is .Read && table == "log_secret" { false } else { true },
+            .FailRead => if action is .Read { fail AuthError { message: "read policy down" } } else { true },
+            _ => true,
+        }
+    }
+
+    fn allows_log(_who: Principal, table: str) -> bool fails { AuthError } {
+        match mode {
+            .DenyLog => false,
+            .FailLog => fail AuthError { message: "log policy down" },
+            .AllowItemsLog => table == "log_items",
+            _ => true,
+        }
+    }
+
+    fn scope(who: Principal, table: str) -> Option<sql.Query> fails { AuthError } {
+        match mode {
+            .FailScope => fail AuthError { message: "scope down" },
+            .CollideActor => if table == "log_collide" {
+                .Some(sql.eq(LogCollide.c().actor_id, who.id.clone()))
+            } else {
+                .None
+            },
+            .CollideRowKey => if table == "log_collide" {
+                .Some(sql.eq(LogCollide.c().row_key, "1"))
+            } else {
+                .None
+            },
+            .ScopeEast => if table == "log_items" {
+                .Some(sql.eq(LogItem.c().branch, who.id.clone()))
+            } else if table == "log_real" {
+                .Some(sql.eq(LogReal.c().id, 1.0f64))
+            } else if table == "log_text" {
+                .Some(sql.eq(LogText.c().branch, who.id.clone()))
+            } else if table == "Matron_Scope_0" {
+                .Some(sql.eq(LogScopeName.c().branch, who.id.clone()))
+            } else if table == "log_composite" {
+                .Some(sql.eq(LogComposite.c().branch, who.id.clone()))
+            } else {
+                .None
+            },
+            .ScopeReadOnly => if table == "log_ro_view" {
+                .Some(sql.eq(LogReadOnlyMismatch.c().branch, who.id.clone()))
+            } else {
+                .None
+            },
+            _ => .None,
+        }
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer LogOncePolicy: Policy {
+    let used: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0u64)
+
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn allows_log(_who: Principal, _table: str) -> bool {
+        let n: u64 = used.with(|mut n: u64| -> u64 { n += 1u64; n })
+        n <= 1u64
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        .None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        .None
+    }
+
+    fn validate() -> Option<str> {
+        .None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer LogLimitPolicy(move allowed_calls: u64): Policy {
+    let used: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0u64)
+
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn allows_log(_who: Principal, _table: str) -> bool {
+        let n: u64 = used.with(|mut n: u64| -> u64 { n += 1u64; n })
+        n <= allowed_calls
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        .None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        .None
+    }
+
+    fn validate() -> Option<str> {
+        .None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer LogGhostPolicy(move fail_ghost: bool): Policy {
+    fn allows(_who: Principal, _action: Action, table: str) -> bool fails { AuthError } {
+        if table == "missing_table" {
+            if fail_ghost {
+                fail AuthError { message: "ghost policy down" }
+            }
+            return true
+        }
+        false
+    }
+
+    fn allows_log(_who: Principal, table: str) -> bool fails { AuthError } {
+        if table == "missing_table" {
+            if fail_ghost {
+                fail AuthError { message: "ghost policy down" }
+            }
+            return true
+        }
+        false
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        .None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        .None
+    }
+
+    fn validate() -> Option<str> {
+        .None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv fn log_get(path: str) -> http.TestRes needs { App } {
+    http.call_req(http.TestReq.get(path))
+}
+
+priv fn log_body(res: http.TestRes) -> str {
+    res.body_text() ?? ""
+}
+
+priv fn log_post_form(path: str, body: str) -> http.TestRes needs { App } {
+    http.call_req(
+        http.TestReq.post(path)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body_text(body),
+    )
+}
+
+priv fn log_hidden(body: str, name: str) -> str {
+    let marker: str = "name=\"${name}\" value=\""
+    let start: u64 = match (try std.text.find(body, marker)) {
+        .Ok(pos) => pos + marker.len(),
+        .Err(_) => return "",
+    }
+    let end: u64 = match (try std.text.find_from(body, "\"", start)) {
+        .Ok(pos) => pos,
+        .Err(_) => return "",
+    }
+    body[start..end].clone()
+}
+
+priv fn log_db_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE log_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, branch TEXT NOT NULL, secret_col TEXT, unlisted_col TEXT); CREATE TABLE log_other (id BIGINT PRIMARY KEY, label TEXT NOT NULL); CREATE TABLE log_secret (id BIGINT PRIMARY KEY, label TEXT NOT NULL); CREATE TABLE log_collide (id BIGINT PRIMARY KEY); CREATE TABLE log_text (key TEXT PRIMARY KEY, branch TEXT NOT NULL); CREATE TABLE Matron_Scope_0 (id BIGINT PRIMARY KEY, branch TEXT NOT NULL); CREATE TABLE log_real (id DOUBLE PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE log_composite (branch TEXT NOT NULL, id BIGINT NOT NULL, name TEXT, PRIMARY KEY (branch, id))")?
+    let _ = sql.migrate(migrations(1i64))?
+}
+
+priv fn log_insert(
+    at: i64,
+    actor_id: str,
+    actor_label: str,
+    action: str,
+    table_name: str,
+    key: str,
+    columns: str,
+) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "INSERT INTO matron_change_log (at, actor_id, actor_label, action, table_name, row_key, columns) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            sql.Val.Int(at),
+            sql.Val.Text(actor_id.clone()),
+            sql.Val.Text(actor_label.clone()),
+            sql.Val.Text(action.clone()),
+            sql.Val.Text(table_name.clone()),
+            sql.Val.Text(key.clone()),
+            sql.Val.Text(columns.clone()),
+        ],
+    )?
+}
+
+priv fn log_seed_item_row(id: i64, name: str, branch: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "INSERT INTO log_items (id, name, branch, secret_col, unlisted_col) VALUES (?, ?, ?, 's', 'u')",
+        [sql.Val.Int(id), sql.Val.Text(name.clone()), sql.Val.Text(branch.clone())],
+    )?
+}
+
+priv fn log_seed_recent_pages(count: u64) needs { sql.Db } fails { sql.Error } {
+    for i in 1u64..=count {
+        let label: str = "Page "
+        std.text.push_u64(mut label, i)
+        let key: str = "entry-"
+        std.text.push_u64(mut key, i)
+        log_insert(i.to_i64() * 1000i64, "pager", label, "create", "log_items", key, "")?
+    }
+}
+
+priv fn log_seed_history_pages(count: u64) needs { sql.Db } fails { sql.Error } {
+    for i in 1u64..=count {
+        let label: str = "Hist "
+        std.text.push_u64(mut label, i)
+        log_insert(i.to_i64() * 1000i64, "pager", label, "update", "log_items", "1", "name")?
+    }
+}
+
+test "given a write model with a log entry, when recent changes is requested, then the entry shows time person action table key and columns" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(1_700_000_000_000_000_000i64, "alice", "Alice", "create", "log_items", "1", "id,name,branch")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Alice")
+        assert body.contains("create")
+        assert body.contains("log_items")
+        assert body.contains("2023-11-14T22:13:20Z")
+        assert body.contains("<td>1</td>")
+        assert body.contains("id, name, branch")
+    }
+}
+
+test "given no identity, when recent changes is requested, then it redirects to login" {
+    // Given
+    provide { LogTestSite, LogNoIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log")
+        // Then
+        assert res.status == 302u16
+        assert res.header("location") == Option<view str>.Some("/login")
+    }
+}
+
+test "given no identity, when a history is requested, then it redirects to login" {
+    // Given
+    provide { LogTestSite, LogNoIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log_items/history?id=1")
+        // Then
+        assert res.status == 302u16
+        assert res.header("location") == Option<view str>.Some("/login")
+    }
+}
+
+test "given Read is denied, when recent changes is requested, then it answers 403" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.DenyRead), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given allows_log is denied, when recent changes is requested, then it answers 403" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.DenyLog), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given Read fails to decide, when recent changes is requested, then it answers 503" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.FailRead), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given allows_log fails to decide, when recent changes is requested, then it answers 503" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.FailLog), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given scope fails to decide, when recent changes is requested, then it answers 503" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.FailScope), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given Read is denied, when a history is requested, then it answers 403" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.DenyRead), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log_items/history?id=1")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given allows_log is denied, when a history is requested, then it answers 403" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.DenyLog), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log_items/history?id=1")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given Read fails to decide, when a history is requested, then it answers 503" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.FailRead), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log_items/history?id=1")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given allows_log fails to decide, when a history is requested, then it answers 503" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.FailLog), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log_items/history?id=1")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given scope fails to decide, when a history is requested, then it answers 503" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.FailScope), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log_items/history?id=1")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given scope fails to decide, when recent changes has an invalid action, then it answers 503" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.FailScope), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?action=invalid")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given scope fails to decide, when history has an invalid page, then it answers 503" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.FailScope), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log_items/history?id=1&page=maybe")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given log permission is allowed, when detail renders, then the History link and Change log menu link appear" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_seed_item_row(1i64, "One", "east")?
+        // When
+        let res = log_get("/log_items/1")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("href=\"/~matron/log_items/history?id=1\"")
+        assert body.contains(">History</a>")
+        assert body.contains("href=\"/~matron/log\"")
+        assert body.contains(">Change log</a>")
+    }
+}
+
+test "given allows_log is denied, when detail and list render, then the history and log links are absent" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.DenyLog), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_seed_item_row(1i64, "One", "east")?
+        // When
+        let detail = log_get("/log_items/1")
+        let list = log_get("/log_items")
+        let detail_body = log_body(detail)
+        let list_body = log_body(list)
+        // Then
+        assert detail.status == 200u16
+        assert list.status == 200u16
+        assert !detail_body.contains("/~matron/log_items/history")
+        assert !detail_body.contains(">History</a>")
+        assert !detail_body.contains("href=\"/~matron/log\"")
+        assert !list_body.contains("href=\"/~matron/log\"")
+    }
+}
+
+test "given an out-of-scope row, when recent changes is requested, then its key record and count are hidden" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_seed_item_row(1i64, "One", "east")?
+        log_seed_item_row(2i64, "Two", "west")?
+        log_insert(1000i64, "visible", "Visible Person", "create", "log_items", "1", "name")?
+        log_insert(2000i64, "hidden", "Hidden Person", "create", "log_items", "2", "name")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Visible Person")
+        assert !body.contains("Hidden Person")
+        assert !body.contains("<td>2</td>")
+        assert body.contains("(1 changes)")
+        assert !body.contains("(2 changes)")
+        assert body.contains("Page 1 of 1")
+    }
+}
+
+test "given an out-of-scope row, when its history is requested, then it answers 404" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_seed_item_row(1i64, "One", "east")?
+        log_seed_item_row(2i64, "Two", "west")?
+        log_insert(2000i64, "hidden", "Hidden Person", "create", "log_items", "2", "name")?
+        // When
+        let res = log_get("/~matron/log_items/history?id=2")
+        let body = log_body(res)
+        // Then
+        assert res.status == 404u16
+        assert !body.contains("Hidden Person")
+    }
+}
+
+test "given a table without Read, when recent changes is requested, then its entries and count are hidden" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.DenySecretRead), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_seed_item_row(1i64, "One", "east")?
+        log_insert(1000i64, "visible", "Visible Logger", "create", "log_items", "1", "name")?
+        log_insert(2000i64, "secret", "Secret Logger", "create", "log_secret", "7", "label")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Visible Logger")
+        assert !body.contains("Secret Logger")
+        assert !body.contains("log_secret")
+        assert !body.contains("Log secret")
+        assert body.contains("(1 changes)")
+    }
+}
+
+test "given a table without Read, when it is used as the table filter, then it answers 403" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.DenySecretRead), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?table=log_secret")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given a table without Read, when its history is requested, then it answers 403" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.DenySecretRead), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log_secret/history?id=7")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given Read fails to decide, when recent changes has an invalid page, then it answers 503 before parsing" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.FailRead), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?page=abc")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given an unregistered table filter and policy allows it, when recent changes is requested, then it answers 404" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?table=missing_table")
+        // Then
+        assert res.status == 404u16
+    }
+}
+
+test "given an unregistered table filter and policy denies its log, when recent changes is requested, then it answers 403" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.AllowItemsLog), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?table=missing_table")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given no row condition and a deleted row, when its history is requested, then its log entries appear" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(1000i64, "creator", "Created Person", "create", "log_items", "1", "name")?
+        log_insert(3000i64, "deleter", "Deleted Person", "delete", "log_items", "1", "")?
+        // When
+        let res = log_get("/~matron/log_items/history?id=1")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Created Person")
+        assert body.contains("Deleted Person")
+        assert !body.contains("href=\"/log_items/1\"")
+    }
+}
+
+test "given no row condition and a deleted row, when recent changes is requested, then its log entries appear" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(3000i64, "deleter", "Deleted Person", "delete", "log_items", "1", "")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Deleted Person")
+        assert body.contains("(1 changes)")
+    }
+}
+
+test "given a row condition and a deleted row, when its history is requested, then it answers 404" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(3000i64, "deleter", "Deleted Person", "delete", "log_items", "1", "")?
+        // When
+        let res = log_get("/~matron/log_items/history?id=1")
+        let body = log_body(res)
+        // Then
+        assert res.status == 404u16
+        assert !body.contains("Deleted Person")
+    }
+}
+
+test "given a row condition and a deleted row, when recent changes is requested, then its entries are hidden" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(3000i64, "deleter", "Deleted Person", "delete", "log_items", "1", "")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert !body.contains("Deleted Person")
+        assert body.contains("No changes are visible.")
+    }
+}
+
+test "given a reused key, when a scoped person views history and recent changes, then only records after the last delete appear" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_seed_item_row(1i64, "Recreated", "east")?
+        log_insert(1000i64, "old", "Old Person", "create", "log_items", "1", "name")?
+        log_insert(2000i64, "del", "Delete Person", "delete", "log_items", "1", "")?
+        log_insert(3000i64, "new", "Reused Person", "create", "log_items", "1", "name")?
+        log_insert(4000i64, "later", "Later Person", "update", "log_items", "1", "name")?
+        // When
+        let history = log_get("/~matron/log_items/history?id=1")
+        let recent = log_get("/~matron/log")
+        let history_body = log_body(history)
+        let recent_body = log_body(recent)
+        // Then
+        assert history.status == 200u16
+        assert history_body.contains("Reused Person")
+        assert history_body.contains("Later Person")
+        assert !history_body.contains("Old Person")
+        assert !history_body.contains("Delete Person")
+        assert recent.status == 200u16
+        assert recent_body.contains("Reused Person")
+        assert !recent_body.contains("Old Person")
+        assert !recent_body.contains("Delete Person")
+        assert recent_body.contains("(2 changes)")
+    }
+}
+
+test "given real Matron writes, when a key is deleted and reused, then a scoped log hides the old records" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        let first_form = log_get("/~matron/log_items/new")
+        let first_csrf = log_hidden(log_body(first_form), "csrf_token")
+        let first_create = log_post_form("/~matron/log_items/new", "csrf_token=${first_csrf}&id=1&name=Old&branch=east")
+        std.sys.Clock.Test.advance(std.time.nanos(2_000_000_000u64))
+        let delete_form = log_get("/~matron/log_items/delete?id=1")
+        let delete_body = log_body(delete_form)
+        let delete_csrf = log_hidden(delete_body, "csrf_token")
+        let delete_version = log_hidden(delete_body, "version")
+        let deleted = log_post_form("/~matron/log_items/delete?id=1", "csrf_token=${delete_csrf}&version=${delete_version}")
+        std.sys.Clock.Test.advance(std.time.nanos(2_000_000_000u64))
+        let second_form = log_get("/~matron/log_items/new")
+        let second_csrf = log_hidden(log_body(second_form), "csrf_token")
+        let second_create = log_post_form("/~matron/log_items/new", "csrf_token=${second_csrf}&id=1&name=New&branch=east")
+        // When
+        let history = log_get("/~matron/log_items/history?id=1")
+        let recent = log_get("/~matron/log")
+        let history_body = log_body(history)
+        let recent_body = log_body(recent)
+        let real_log_rows: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log WHERE table_name = 'log_items' AND row_key = '1'", [])?
+        let latest_at: i64 = sql.scalar("SELECT MAX(at) FROM matron_change_log WHERE table_name = 'log_items' AND row_key = '1'", [])?
+        let latest_shown: str = std.time.format_rfc3339(std.time.Timestamp { ns: latest_at })
+        // Then
+        assert first_form.status == 200u16
+        assert first_create.status == 303u16
+        assert delete_form.status == 200u16
+        assert deleted.status == 303u16
+        assert second_form.status == 200u16
+        assert second_create.status == 303u16
+        assert real_log_rows == 3i64
+        assert history.status == 200u16
+        assert history_body.contains("(1 changes)")
+        assert history_body.contains(latest_shown)
+        assert !history_body.contains("<td>delete</td>")
+        assert recent.status == 200u16
+        assert recent_body.contains("(1 changes)")
+        assert recent_body.contains(latest_shown)
+        assert !recent_body.contains("(3 changes)")
+        assert !recent_body.contains("<td>delete</td>")
+    }
+}
+
+test "given a delete and a change with the same timestamp, when a scoped person views history and recent changes, then the change is hidden" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_seed_item_row(1i64, "Same", "east")?
+        log_insert(1000i64, "old", "Old Same Person", "create", "log_items", "1", "name")?
+        log_insert(2000i64, "del", "Delete Same Person", "delete", "log_items", "1", "")?
+        log_insert(2000i64, "same", "Same Time Person", "create", "log_items", "1", "name")?
+        // When
+        let history = log_get("/~matron/log_items/history?id=1")
+        let recent = log_get("/~matron/log")
+        let history_body = log_body(history)
+        let recent_body = log_body(recent)
+        // Then
+        assert history.status == 200u16
+        assert !history_body.contains("Old Same Person")
+        assert !history_body.contains("Delete Same Person")
+        assert !history_body.contains("Same Time Person")
+        assert history_body.contains("No changes are visible.")
+        assert recent.status == 200u16
+        assert !recent_body.contains("Old Same Person")
+        assert !recent_body.contains("Delete Same Person")
+        assert !recent_body.contains("Same Time Person")
+        assert recent_body.contains("No changes are visible.")
+    }
+}
+
+test "given two deletes for a reused key, when a scoped person views history and recent changes, then only records after the latest delete appear" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_seed_item_row(1i64, "Final", "east")?
+        log_insert(1000i64, "old", "Old Multi Person", "create", "log_items", "1", "name")?
+        log_insert(2000i64, "del1", "First Delete Person", "delete", "log_items", "1", "")?
+        log_insert(2500i64, "middle", "Middle Multi Person", "create", "log_items", "1", "name")?
+        log_insert(3000i64, "del2", "Second Delete Person", "delete", "log_items", "1", "")?
+        log_insert(4000i64, "final", "Final Multi Person", "create", "log_items", "1", "name")?
+        // When
+        let history = log_get("/~matron/log_items/history?id=1")
+        let recent = log_get("/~matron/log")
+        let history_body = log_body(history)
+        let recent_body = log_body(recent)
+        // Then
+        assert history.status == 200u16
+        assert history_body.contains("Final Multi Person")
+        assert !history_body.contains("Middle Multi Person")
+        assert !history_body.contains("Old Multi Person")
+        assert !history_body.contains("First Delete Person")
+        assert !history_body.contains("Second Delete Person")
+        assert history_body.contains("(1 changes)")
+        assert recent.status == 200u16
+        assert recent_body.contains("Final Multi Person")
+        assert !recent_body.contains("Middle Multi Person")
+        assert !recent_body.contains("Old Multi Person")
+        assert recent_body.contains("(1 changes)")
+        assert !recent_body.contains("(2 changes)")
+    }
+}
+
+test "given a reused key, when an unscoped person views history, then earlier records remain visible" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(1000i64, "old", "Old Person", "create", "log_items", "1", "name")?
+        log_insert(2000i64, "del", "Delete Person", "delete", "log_items", "1", "")?
+        log_insert(3000i64, "new", "Reused Person", "create", "log_items", "1", "name")?
+        // When
+        let res = log_get("/~matron/log_items/history?id=1")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Old Person")
+        assert body.contains("Delete Person")
+        assert body.contains("Reused Person")
+    }
+}
+
+test "given a script in the actor label, when both log screens render, then it is escaped" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(1000i64, "mallory", "<script>alert(1)</script>", "update", "log_items", "1", "name")?
+        // When
+        let recent = log_get("/~matron/log")
+        let history = log_get("/~matron/log_items/history?id=1")
+        let recent_body = log_body(recent)
+        let history_body = log_body(history)
+        // Then
+        assert recent.status == 200u16
+        assert history.status == 200u16
+        assert recent_body.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+        assert !recent_body.contains("<script>alert(1)</script>")
+        assert history_body.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+        assert !history_body.contains("<script>alert(1)</script>")
+    }
+}
+
+test "given unregistered column names, when both log screens render, then names are replaced with other columns" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(1000i64, "actor", "Column Person", "update", "log_items", "1", "BRANCH,secret_col,unlisted_col")?
+        // When
+        let recent = log_get("/~matron/log")
+        let history = log_get("/~matron/log_items/history?id=1")
+        let recent_body = log_body(recent)
+        let history_body = log_body(history)
+        // Then
+        assert recent.status == 200u16
+        assert history.status == 200u16
+        assert recent_body.contains("branch, other columns")
+        assert !recent_body.contains("secret_col")
+        assert !recent_body.contains("unlisted_col")
+        assert history_body.contains("branch, other columns")
+        assert !history_body.contains("secret_col")
+        assert !history_body.contains("unlisted_col")
+    }
+}
+
+test "given two tables, when the table filter selects one, then entries of the other are absent" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(1000i64, "item", "Item Person", "create", "log_items", "1", "name")?
+        log_insert(2000i64, "other", "Other Person", "create", "log_other", "1", "label")?
+        // When
+        let res = log_get("/~matron/log?table=log_other")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Other Person")
+        assert !body.contains("Item Person")
+        assert body.contains("All tables")
+        assert body.contains("<option value=\"log_other\" selected>Log other</option>")
+    }
+}
+
+test "given two actors, when the person filter matches one actor_id exactly, then only that actor appears" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(1000i64, "alice", "Alice Exact", "create", "log_items", "1", "name")?
+        log_insert(2000i64, "alice2", "Alice Longer", "create", "log_items", "1", "name")?
+        // When
+        let res = log_get("/~matron/log?actor_id=alice")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Alice Exact")
+        assert !body.contains("Alice Longer")
+    }
+}
+
+test "given all action kinds, when each action filter is requested, then only that action appears" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(1000i64, "a", "Create Entry", "create", "log_items", "1", "name")?
+        log_insert(2000i64, "b", "Update Entry", "update", "log_items", "1", "name")?
+        log_insert(3000i64, "c", "Delete Entry", "delete", "log_items", "1", "")?
+        log_insert(4000i64, "d", "Action Entry", "action:escalate", "log_items", "1", "")?
+        // When
+        let create = log_get("/~matron/log?action=create")
+        let update = log_get("/~matron/log?action=update")
+        let delete = log_get("/~matron/log?action=delete")
+        let action = log_get("/~matron/log?action=action%3Aescalate")
+        let create_body = log_body(create)
+        let update_body = log_body(update)
+        let delete_body = log_body(delete)
+        let action_body = log_body(action)
+        // Then
+        assert create.status == 200u16
+        assert create_body.contains("Create Entry")
+        assert !create_body.contains("Update Entry")
+        assert update_body.contains("Update Entry")
+        assert !update_body.contains("Create Entry")
+        assert delete_body.contains("Delete Entry")
+        assert !delete_body.contains("Create Entry")
+        assert action_body.contains("Action Entry")
+        assert !action_body.contains("Create Entry")
+    }
+}
+
+test "given an invalid action filter, when recent changes is requested, then it answers 400" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?action=invalid")
+        // Then
+        assert res.status == 400u16
+    }
+}
+
+test "given several timestamps, when recent changes is requested, then entries are newest first" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(1000i64, "a", "Old Entry", "create", "log_items", "1", "name")?
+        log_insert(3000i64, "b", "Newest Entry", "create", "log_items", "1", "name")?
+        log_insert(2000i64, "c", "Middle Entry", "create", "log_items", "1", "name")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert std.text.find(body, "Newest Entry")? < std.text.find(body, "Middle Entry")?
+        assert std.text.find(body, "Middle Entry")? < std.text.find(body, "Old Entry")?
+    }
+}
+
+test "given entries with the same time, when recent changes is requested, then their order is fixed" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(5000i64, "bob", "Second Entry", "create", "log_items", "1", "name")?
+        log_insert(5000i64, "alice", "First Entry", "create", "log_items", "1", "name")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert std.text.find(body, "First Entry")? < std.text.find(body, "Second Entry")?
+    }
+}
+
+test "given a huge page number, when recent changes is requested, then it answers 404 without trapping" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_seed_recent_pages(1u64)?
+        // When
+        let huge = log_get("/~matron/log?page=9999999999999999999")
+        let large = log_get("/~matron/log?page=500000000000000000")
+        let boundary = log_get("/~matron/log?page=461168601842738791")
+        let beyond = log_get("/~matron/log?page=461168601842738792")
+        // Then
+        assert huge.status == 404u16
+        assert large.status == 404u16
+        assert boundary.status == 404u16
+        assert beyond.status == 404u16
+    }
+}
+
+test "given a huge page number, when a history is requested, then it answers 404 without trapping" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_seed_history_pages(1u64)?
+        // When
+        let huge = log_get("/~matron/log_items/history?id=1&page=9999999999999999999")
+        let large = log_get("/~matron/log_items/history?id=1&page=500000000000000000")
+        let boundary = log_get("/~matron/log_items/history?id=1&page=461168601842738791")
+        let beyond = log_get("/~matron/log_items/history?id=1&page=461168601842738792")
+        // Then
+        assert huge.status == 404u16
+        assert large.status == 404u16
+        assert boundary.status == 404u16
+        assert beyond.status == 404u16
+    }
+}
+
+test "given many entries, when recent changes pages are requested, then boundaries and invalid pages follow the list rules" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_seed_recent_pages(21u64)?
+        // When
+        let page1 = log_get("/~matron/log?page=1")
+        let page2 = log_get("/~matron/log?page=2")
+        let page3 = log_get("/~matron/log?page=3")
+        let zero = log_get("/~matron/log?page=0")
+        let bad = log_get("/~matron/log?page=abc")
+        let body1 = log_body(page1)
+        let body2 = log_body(page2)
+        // Then
+        assert page1.status == 200u16
+        assert body1.contains("<td>entry-21</td>")
+        assert !body1.contains("<td>entry-1</td>")
+        assert body1.contains("Page 1 of 2")
+        assert body1.contains("(21 changes)")
+        assert page2.status == 200u16
+        assert body2.contains("<td>entry-1</td>")
+        assert !body2.contains("<td>entry-2</td>")
+        assert body2.contains("Page 2 of 2")
+        assert page3.status == 404u16
+        assert zero.status == 400u16
+        assert bad.status == 400u16
+    }
+}
+
+test "given filtered entries, when page one renders, then the next link keeps every filter" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_seed_recent_pages(21u64)?
+        // When
+        let res = log_get("/~matron/log?table=log_items&actor_id=pager&action=create&page=1")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("href=\"/~matron/log?table=log_items&amp;actor_id=pager&amp;action=create&amp;page=2\"")
+    }
+}
+
+test "given many entries for one row, when history pages are requested, then boundaries follow the list rules" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_seed_history_pages(21u64)?
+        // When
+        let page1 = log_get("/~matron/log_items/history?id=1&page=1")
+        let page2 = log_get("/~matron/log_items/history?id=1&page=2")
+        let page3 = log_get("/~matron/log_items/history?id=1&page=3")
+        let zero = log_get("/~matron/log_items/history?id=1&page=0")
+        let body1 = log_body(page1)
+        let body2 = log_body(page2)
+        // Then
+        assert page1.status == 200u16
+        assert body1.contains("Hist 21 (pager)")
+        assert !body1.contains("Hist 1 (pager)</td>")
+        assert body1.contains("href=\"/~matron/log_items/history?id=1&amp;page=2\"")
+        assert page2.status == 200u16
+        assert body2.contains("Hist 1 (pager)</td>")
+        assert !body2.contains("Hist 2 (pager)</td>")
+        assert body2.contains("href=\"/~matron/log_items/history?id=1&amp;page=1\"")
+        assert page3.status == 404u16
+        assert zero.status == 400u16
+    }
+}
+
+test "given an app with no write model and failing Read, when both log routes are requested, then they answer 503" {
+    // Given
+    provide { LogNoWriteSite, LogIdentity, LogPolicy(.FailRead), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        // When
+        let recent = log_get("/~matron/log")
+        let history = log_get("/~matron/log_items/history?id=1")
+        // Then
+        assert recent.status == 503u16
+        assert history.status == 503u16
+    }
+}
+
+test "given an app with no write model and failing scope, when both log routes are requested, then they answer 503" {
+    // Given
+    provide { LogNoWriteSite, LogIdentity, LogPolicy(.FailScope), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        // When
+        let recent = log_get("/~matron/log")
+        let history = log_get("/~matron/log_items/history?id=1")
+        // Then
+        assert recent.status == 503u16
+        assert history.status == 503u16
+    }
+}
+
+test "given no allowed registered table, when an unregistered filter policy fails, then recent changes answers 503" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogGhostPolicy(true), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?table=missing_table")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given no allowed registered table, when an unregistered filter policy allows it, then recent changes answers 404" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogGhostPolicy(false), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?table=missing_table")
+        // Then
+        assert res.status == 404u16
+    }
+}
+
+test "given no models and read-only policy, when both log routes are requested, then they answer 403" {
+    // Given
+    provide { LogEmptySite, LogIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        // When
+        let recent = log_get("/~matron/log")
+        let history = log_get("/~matron/log_items/history?id=1")
+        // Then
+        assert recent.status == 403u16
+        assert history.status == 403u16
+    }
+}
+
+test "given no models, when recent changes filters an unregistered table, then the filter table is authorized" {
+    // Given
+    provide { LogEmptySite, LogIdentity, LogGhostPolicy(false), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        // When
+        let res = log_get("/~matron/log?table=missing_table")
+        // Then
+        assert res.status == 404u16
+    }
+}
+
+test "given scope fails to decide, when recent changes filters an unregistered table, then it answers 503" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.FailScope), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?table=missing_table")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given scope fails to decide, when an unregistered history is requested, then it answers 503" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.FailScope), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/missing_table/history?id=1")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given an app with no write model, when log links and screens are requested, then they are off and no log is read" {
+    // Given
+    provide { LogNoWriteSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE log_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, branch TEXT NOT NULL, secret_col TEXT, unlisted_col TEXT); INSERT INTO log_items VALUES (1, 'One', 'east', 's', 'u')")?
+        // When
+        let start = log_get("/")
+        let detail = log_get("/log_items/1")
+        let recent = log_get("/~matron/log")
+        let history = log_get("/~matron/log_items/history?id=1")
+        let start_body = log_body(start)
+        let detail_body = log_body(detail)
+        // Then
+        assert start.status == 200u16
+        assert detail.status == 200u16
+        assert !start_body.contains("/~matron/log")
+        assert !detail_body.contains("History")
+        assert recent.status == 404u16
+        assert history.status == 404u16
+    }
+}
+
+test "given existing log rows, when log_index_migration runs, then rows remain and indexes exist" {
+    // Given
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        let base = migrations(1i64)
+        assert base.len() == 4u64
+        let _ = sql.migrate(base)?
+        log_insert(1000i64, "alice", "Alice", "create", "log_items", "1", "name")?
+        let migration = log_index_migration(5i64)
+        // When
+        let _ = sql.migrate([migration.clone()])?
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log", [])?
+        let indexes: i64 = sql.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'matron_change_log_sort'", [])?
+        // Then
+        assert migration.version == 5i64
+        assert migration.name == "matron_change_log_index"
+        assert count == 1i64
+        assert indexes == 1i64
+    }
+}
+
+test "given the optional log index, when recent changes and history page, then results and paging stay correct" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        let _ = sql.migrate([log_index_migration(5i64)])?
+        log_seed_recent_pages(20u64)?
+        log_seed_item_row(1i64, "One", "east")?
+        log_insert(500i64, "pager", "History Entry", "update", "log_items", "1", "name")?
+        // When
+        let recent = log_get("/~matron/log?page=2")
+        let history = log_get("/~matron/log_items/history?id=1")
+        let recent_body = log_body(recent)
+        let history_body = log_body(history)
+        // Then
+        assert recent.status == 200u16
+        assert recent_body.contains("History Entry")
+        assert recent_body.contains("Page 2 of 2")
+        assert recent_body.contains("(21 changes)")
+        assert history.status == 200u16
+        assert history_body.contains("History Entry")
+    }
+}
+
+test "given the optional log index and a row scope, when recent changes page, then results stay correct and hidden rows stay hidden" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        let _ = sql.migrate([log_index_migration(5i64)])?
+        log_seed_item_row(1i64, "One", "east")?
+        log_seed_item_row(2i64, "Two", "west")?
+        log_insert(1000i64, "visible", "Visible Person", "create", "log_items", "1", "name")?
+        log_insert(2000i64, "hidden", "Hidden Person", "create", "log_items", "2", "name")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Visible Person")
+        assert !body.contains("Hidden Person")
+        assert body.contains("(1 changes)")
+    }
+}
+
+test "given the optional log index and a row scope, when a key is reused, then only records after the delete and their total show" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        let _ = sql.migrate([log_index_migration(5i64)])?
+        log_seed_item_row(1i64, "Recreated", "east")?
+        log_insert(1000i64, "old", "Old Indexed Person", "create", "log_items", "1", "name")?
+        log_insert(2000i64, "del", "Delete Indexed Person", "delete", "log_items", "1", "")?
+        log_insert(3000i64, "new", "Reused Indexed Person", "create", "log_items", "1", "name")?
+        log_insert(4000i64, "later", "Later Indexed Person", "update", "log_items", "1", "name")?
+        // When
+        let history = log_get("/~matron/log_items/history?id=1")
+        let recent = log_get("/~matron/log")
+        let history_body = log_body(history)
+        let recent_body = log_body(recent)
+        // Then
+        assert history.status == 200u16
+        assert history_body.contains("Reused Indexed Person")
+        assert history_body.contains("Later Indexed Person")
+        assert !history_body.contains("Old Indexed Person")
+        assert !history_body.contains("Delete Indexed Person")
+        assert history_body.contains("(2 changes)")
+        assert recent.status == 200u16
+        assert recent_body.contains("Reused Indexed Person")
+        assert !recent_body.contains("Old Indexed Person")
+        assert !recent_body.contains("Delete Indexed Person")
+        assert recent_body.contains("(2 changes)")
+    }
+}
+
+test "given the optional log index and a row scope, when a deleted row is hidden, then the visible row and total stay correct" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        let _ = sql.migrate([log_index_migration(5i64)])?
+        log_seed_item_row(1i64, "Visible", "east")?
+        log_insert(1000i64, "visible", "Visible Indexed Person", "create", "log_items", "1", "name")?
+        log_insert(2000i64, "deleted", "Deleted Indexed Person", "delete", "log_items", "9", "")?
+        // When
+        let recent = log_get("/~matron/log")
+        let history = log_get("/~matron/log_items/history?id=9")
+        let recent_body = log_body(recent)
+        let history_body = log_body(history)
+        // Then
+        assert recent.status == 200u16
+        assert recent_body.contains("Visible Indexed Person")
+        assert !recent_body.contains("Deleted Indexed Person")
+        assert recent_body.contains("(1 changes)")
+        assert !recent_body.contains("(2 changes)")
+        assert history.status == 404u16
+        assert !history_body.contains("Deleted Indexed Person")
+    }
+}
+
+test "given a real primary key, when a scoped person views recent changes, then its entries are hidden" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(1000i64, "real", "Real Key Person", "create", "log_real", "1.0", "name")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("No changes are visible.")
+        assert body.contains("Some tables' changes cannot be shown.")
+        assert !body.contains("Real Key Person")
+    }
+}
+
+test "given a real primary key under row scope, when detail and history render, then the link is hidden and history says changes are hidden" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        sql.exec_script("INSERT INTO log_real (id, name) VALUES (1.0, 'Real Row')")?
+        // When
+        let detail = log_get("/log_real/1.0")
+        let history = log_get("/~matron/log_real/history?id=1.0")
+        let detail_body = log_body(detail)
+        let history_body = log_body(history)
+        // Then
+        assert detail.status == 200u16
+        assert !detail_body.contains("/~matron/log_real/history")
+        assert history.status == 200u16
+        assert history_body.contains("Some changes are hidden for this key.")
+    }
+}
+
+test "given a real primary key, when an unscoped person views recent changes, then its entries appear" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(1000i64, "real", "Real Key Person", "create", "log_real", "1.0", "name")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Real Key Person")
+    }
+}
+
+test "given log permission is withdrawn before navigation, when recent changes is requested, then it answers 403" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogOncePolicy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(1000i64, "visible", "Visible Person", "create", "log_items", "1", "name")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 403u16
+        assert !body.contains("Visible Person")
+    }
+}
+
+test "given log permission is withdrawn before navigation, when a history is requested, then it answers 403" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogOncePolicy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_seed_item_row(1i64, "One", "east")?
+        log_insert(1000i64, "visible", "Visible Person", "create", "log_items", "1", "name")?
+        // When
+        let res = log_get("/~matron/log_items/history?id=1")
+        let body = log_body(res)
+        // Then
+        assert res.status == 403u16
+        assert !body.contains("Visible Person")
+    }
+}
+
+test "given log permission is withdrawn before navigation, when recent changes has an invalid page, then it answers 403" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogOncePolicy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?page=0")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given log permission is withdrawn before navigation, when history has an invalid page, then it answers 403" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogOncePolicy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log_items/history?id=1&page=0")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given a scope column missing from the app table, when recent changes is requested, then the audit column cannot satisfy it" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.CollideActor), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(1000i64, "east", "Collision Person", "create", "log_collide", "1", "id")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 500u16
+        assert !body.contains("Collision Person")
+    }
+}
+
+test "given a scope column named row_key is missing from the app table, when recent changes is requested, then it cannot bind to the CTE alias" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.CollideRowKey), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        sql.exec_script("INSERT INTO log_collide (id) VALUES (1)")?
+        log_insert(1000i64, "east", "Row Key Collision Person", "create", "log_collide", "1", "id")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 500u16
+        assert !body.contains("Row Key Collision Person")
+    }
+}
+
+test "given a denied table filter with an invalid page, when recent changes is requested, then denial wins" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.AllowItemsLog), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?table=log_secret&page=0")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given a denied table filter with a malformed other parameter, when recent changes is requested, then denial wins" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.AllowItemsLog), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?table=log_secret&actor_id=%C3%28")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given log permission is revoked for another table, when the table selector renders, then the revoked table is absent" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogLimitPolicy(9u64), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        log_insert(1000i64, "item", "Item Person", "create", "log_items", "1", "name")?
+        // When
+        let res = log_get("/~matron/log?table=log_items")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("value=\"log_items\"")
+        assert !body.contains("value=\"log_other\"")
+        assert !body.contains("value=\"log_secret\"")
+    }
+}
+
+test "given a SQLite blob and text key with the same bytes, when a scoped person views recent changes, then the blob row cannot leak the text row's history" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        sql.exec_script("INSERT INTO log_text (key, branch) VALUES (X'6B', 'east'), ('k', 'west'), ('z', 'east')")?
+        log_insert(1000i64, "blob", "Blob Collision Person", "create", "log_text", "k", "key")?
+        log_insert(2000i64, "text", "Text Key Person", "create", "log_text", "z", "key")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Text Key Person")
+        assert !body.contains("Blob Collision Person")
+    }
+}
+
+test "given a composite database key, when a scoped person views recent changes, then another row with the model key is hidden" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        sql.exec_script("INSERT INTO log_composite (branch, id, name) VALUES ('east', 5, 'East Row'), ('west', 5, 'West Row')")?
+        log_insert(1000i64, "west", "West Composite Person", "update", "log_composite", "5", "name")?
+        log_insert(2000i64, "east", "East Composite Person", "update", "log_composite", "5", "name")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert !body.contains("West Composite Person")
+        assert !body.contains("East Composite Person")
+        assert body.contains("No changes are visible.")
+        assert body.contains("Some tables' changes cannot be shown.")
+    }
+}
+
+test "given a model table named like a scope CTE, when a scoped person views recent changes, then the query still succeeds" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.ScopeEast), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        sql.exec_script("INSERT INTO Matron_Scope_0 (id, branch) VALUES (1, 'east')")?
+        log_insert(1000i64, "actor", "Scope Name Person", "create", "Matron_Scope_0", "1", "id")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Scope Name Person")
+    }
+}
+
+test "given a database key that differs from the model key, when an unscoped person opens history, then matching deletes and rows are hidden with notices" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        sql.exec_script("INSERT INTO log_composite (branch, id, name) VALUES ('east', 5, 'East Row')")?
+        log_insert(1000i64, "creator", "Composite Create Person", "create", "log_composite", "5", "name")?
+        log_insert(2000i64, "deleter", "Composite Delete Person", "delete", "log_composite", "5", "")?
+        // When
+        let history = log_get("/~matron/log_composite/history?id=5")
+        let recent = log_get("/~matron/log")
+        let history_body = log_body(history)
+        let recent_body = log_body(recent)
+        // Then
+        assert history.status == 200u16
+        assert !history_body.contains("Composite Create Person")
+        assert !history_body.contains("Composite Delete Person")
+        assert history_body.contains("Some changes are hidden for this key.")
+        assert recent.status == 200u16
+        assert !recent_body.contains("Composite Create Person")
+        assert !recent_body.contains("Composite Delete Person")
+        assert recent_body.contains("Some tables' changes cannot be shown.")
+    }
+}
+
+test "given a read-only model over a view absent from the catalog, when recent changes is requested, then its entries show without a notice" {
+    // Given
+    provide { LogReadOnlySite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        sql.exec_script("CREATE TABLE log_ro_base (id BIGINT, branch TEXT); INSERT INTO log_ro_base (id, branch) VALUES (1, 'east'), (1, 'east'); CREATE VIEW log_ro_view AS SELECT id, branch FROM log_ro_base")?
+        log_insert(1000i64, "viewer", "Visible Read Only View Person", "create", "log_ro_view", "1", "branch")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Visible Read Only View Person")
+        assert body.contains("(1 changes)")
+        assert !body.contains("Some tables' changes cannot be shown.")
+    }
+}
+
+test "given a scoped read-only view with duplicate keys, when the log and history render, then each entry counts once" {
+    // Given
+    provide { LogReadOnlySite, LogIdentity, LogPolicy(.ScopeReadOnly), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        sql.exec_script("CREATE TABLE log_ro_base (id BIGINT, branch TEXT); INSERT INTO log_ro_base (id, branch) VALUES (1, 'east'), (1, 'east'); CREATE VIEW log_ro_view AS SELECT id, branch FROM log_ro_base")?
+        log_insert(1000i64, "viewer", "Duplicate View Person", "create", "log_ro_view", "1", "branch")?
+        log_insert(2000i64, "hidden", "Hidden View Person", "create", "log_ro_view", "2", "branch")?
+        // When
+        let recent = log_get("/~matron/log")
+        let history = log_get("/~matron/log_ro_view/history?id=1")
+        let recent_body = log_body(recent)
+        let history_body = log_body(history)
+        // Then
+        assert recent.status == 200u16
+        assert recent_body.contains("Duplicate View Person")
+        assert !recent_body.contains("Hidden View Person")
+        assert recent_body.contains("(1 changes)")
+        assert !recent_body.contains("(2 changes)")
+        assert history.status == 200u16
+        assert history_body.contains("Duplicate View Person")
+        assert history_body.contains("(1 changes)")
+        assert !history_body.contains("(2 changes)")
+    }
+}
+
+test "given duplicate rows for a mismatched model key, when unscoped history is requested, then it hides the entries without a 500" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        sql.exec_script("INSERT INTO log_composite (branch, id, name) VALUES ('east', 5, 'East Row'), ('west', 5, 'West Row')")?
+        log_insert(1000i64, "creator", "Duplicate Composite Person", "create", "log_composite", "5", "name")?
+        // When
+        let history = log_get("/~matron/log_composite/history?id=5")
+        let history_body = log_body(history)
+        // Then
+        assert history.status == 200u16
+        assert !history_body.contains("Duplicate Composite Person")
+        assert history_body.contains("Some changes are hidden for this key.")
+        assert !history_body.contains("href=\"/log_composite/5\"")
+    }
+}
+
+test "given a listed read-only table without a primary key, when log screens are requested, then records are hidden with notices" {
+    // Given
+    provide { LogReadOnlyListedSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        sql.exec_script("CREATE TABLE log_ro_listed (id BIGINT, branch TEXT); INSERT INTO log_ro_listed (id, branch) VALUES (1, 'east')")?
+        log_insert(1000i64, "reader", "Listed Read Only Person", "create", "log_ro_listed", "1", "branch")?
+        // When
+        let recent = log_get("/~matron/log")
+        let history = log_get("/~matron/log_ro_listed/history?id=1")
+        let recent_body = log_body(recent)
+        let history_body = log_body(history)
+        // Then
+        assert recent.status == 200u16
+        assert !recent_body.contains("Listed Read Only Person")
+        assert recent_body.contains("Some tables' changes cannot be shown.")
+        assert history.status == 200u16
+        assert !history_body.contains("Listed Read Only Person")
+        assert history_body.contains("Some changes are hidden for this key.")
+    }
+}
+
+test "given an index named like the log index on another table, when recent changes is requested, then the page still renders" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        sql.exec_script("CREATE INDEX matron_change_log_sort ON log_items (name)")?
+        log_insert(1000i64, "writer", "Unrelated Index Person", "create", "log_items", "1", "name")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Unrelated Index Person")
+    }
+}
+
+test "given a NUL byte in the table selector, when recent changes is requested, then the unknown table answers 404" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?table=%00")
+        // Then
+        assert res.status == 404u16
+    }
+}
+
+test "given a partial index named like the log index, when recent changes is requested, then the page still renders" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        sql.exec_script("CREATE INDEX matron_change_log_sort ON matron_change_log (at DESC) WHERE action = 'delete'")?
+        log_insert(1000i64, "writer", "Partial Index Person", "create", "log_items", "1", "name")?
+        // When
+        let res = log_get("/~matron/log")
+        let body = log_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Partial Index Person")
+    }
+}
+
+test "given a NUL table selector and a denying log policy, when recent changes is requested, then it answers 403" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.DenyLog), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?table=%00")
+        // Then
+        assert res.status == 403u16
+    }
+}
+
+test "given a NUL table selector and a failing log policy, when recent changes is requested, then it answers 503" {
+    // Given
+    provide { LogTestSite, LogIdentity, LogPolicy(.FailLog), std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?table=%00")
+        // Then
+        assert res.status == 503u16
+    }
+}
+
+test "given a NUL byte in the actor filter, when recent changes is requested, then it answers 400" {
+    // Given
+    provide { LogTestSite, LogIdentity, Policy.Full, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        log_db_setup()?
+        // When
+        let res = log_get("/~matron/log?actor_id=%00")
+        // Then
+        assert res.status == 400u16
+    }
+}
+
+test "given built-in policies, when log permission is asked, then only Policy.Full allows it" {
+    // Given
+    let who = Principal { id: "alice", label: "Alice", roles: ["admin"] }
+    // When / Then
+    provide { Policy.Full } {
+        assert Policy.allows_log(who.clone(), "log_items")?
+    }
+    provide { Policy.ReadOnly } {
+        assert !Policy.allows_log(who.clone(), "log_items")?
+    }
+    let rule = matron.role_rule("admin", LogItem.c().id, [.Read])
+    provide { Policy.ByRole([rule]) } {
+        assert !Policy.allows_log(who.clone(), "log_items")?
+    }
+}

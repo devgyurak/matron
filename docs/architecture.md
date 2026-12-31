@@ -62,7 +62,10 @@ in `matron.internal.rows` takes an `Access` and reads the table name and the con
 write refuses an `Access` for another action, and lists, counts and foreign-key choices accept only one
 for `Read`. Both structs have private fields, so the compiler
 refuses to build one elsewhere (`refusals/access_forged.blood`, `access_widened.blood`,
-`permit_forged.blood`).
+`permit_forged.blood`). `matron.internal.rows.log_page` also accepts only `Read` accesses because its
+scoped branches query the app table. Change log viewing has the separate table permission
+`Policy.allows_log(who, table)`; only `matron.internal.access.decide_log` asks it, and both log
+screens require `Read` and `allows_log`.
 
 ## Request flow
 
@@ -82,10 +85,11 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 - Identity or Policy fails to decide: `503`.
 - Policy denies: `403`.
 - The menu asks `Policy.allows` with `Read` for every registered table and `Policy.allows_page` for
-  every registered page. This happens before list, detail, form, delete-preview, action and page
-  renderer database queries, so a policy that fails for any of them answers `503` without touching
-  application rows. When it denies the table of the request, the answer is `403`, although the route
-  was allowed just before.
+  every registered page. When any model has a form or action, it also asks `Policy.allows_log` for
+  each readable table to decide whether the Change log menu link shows. This happens before list,
+  detail, form, delete-preview, action, history, log and page renderer database queries, so a policy
+  that fails for any of them answers `503` without touching application rows. When it denies the
+  table of the request, the answer is `403`, although the route was allowed just before.
 - Registered table screens and custom `Views` areas are reached only after both strategies
   allow the request. Unknown tables still run Policy before `404`.
 - Every response Matron produces carries `Content-Security-Policy` with `default-src 'none'`
@@ -111,6 +115,8 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 | `GET /~matron/action/{table}/{action}?id=...` | Confirmation screen for one registered row action |
 | `POST /~matron/action/{table}/{action}?id=...` | CSRF/version/scope-checked action handler in one transaction with its log entry |
 | `GET /~matron/page/{page}/show` | Custom page rendered inside the common layout and menu |
+| `GET /~matron/{table}/history?id=...` | Change log history of one row, newest first, with paging |
+| `GET /~matron/log` | Recent changes across readable tables with `table`, `actor_id`, `action` and `page` filters |
 | `GET /~matron/login` | Built-in login form when `Identity.session_enabled()` is true |
 | `POST /~matron/login` | Session login, then `303` |
 | `POST /~matron/logout` | CSRF-protected logout that deletes the server session |
@@ -253,6 +259,113 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   `Principal.id`, `Principal.label`, action, table, row key and the comma-separated changed column
   names. Values are never logged. A failed log insert rolls the change back on SQLite and
   PostgreSQL.
+
+## Change log screens
+
+Both screens are read-only and run after `Identity` and `Policy`. Both require `Read` and
+`allows_log` for the table; a missing identity redirects to login, either denial is `403`, and
+either decision failure or row-scope failure is `503`. The detail screen shows a `History` link only
+when the log is enabled, `allows_log` allows the table, and either the caller has no row condition
+or the model key has a supported key type; the menu shows a `Change log` link when at least one
+readable table allows it. After the gate authorizes selected tables, it checks the
+later menu decisions against them before opening row scopes or validating the remaining query, and
+the screen filters the table selector through the same menu set, so a revoked permission answers
+`403` even with invalid filter input.
+
+- `/~matron/log` lists entries from registered models where both `Read` and `allows_log` allow the
+  table; when none remains it answers `403`. A `table` filter naming a registered denied table is
+  `403`; an unregistered table is asked to `Policy` (Read, `allows_log` and its row scope), where
+  a denial is `403`, a failure (including a scope failure) is `503`, and all allowed then answer
+  `404`. Filter parsing runs after the
+  table-permission loop, the table selector is resolved and authorized before the remaining
+  filters, and selected row scopes are opened before the remaining filters are validated, so a
+  policy failure, a scope failure, a denied table or an unknown table keeps its `503`/`403`/`404`
+  answer instead of a `400` (except request-target bytes rejected by the `http` layer before
+  Matron runs). `actor_id` matches the logged actor ID exactly and no list of people is shown.
+  `action` accepts `create`, `update`, `delete` or `action:<name>`; an empty filter is ignored,
+  a remaining filter such as `actor_id` containing a NUL byte, malformed action syntax and
+  malformed or zero pages are `400`, while a NUL table selector follows the table-selector Policy
+  path (`403`/`503`/`404`), and a well-formed `action:<name>` for a custom action name without
+  entries returns no matches. The table selector shows only
+  tables still allowed by the menu recheck.
+- `/~matron/{table}/history?id=...` resolves the row under its Read scope. A row outside the scope
+  or missing is `404`, except that a principal with no row condition sees a deleted row when the log
+  has records for its key. A model key matching multiple rows is treated as an existing ambiguous
+  row and continues to the log query (which hides it on a catalog key mismatch) instead of failing
+  with `500`; its history breadcrumb shows the key without a detail link. An existing unique row
+  shows its stored key even when the log is empty.
+- Order is `at DESC` followed by `actor_id`, `actor_label`, `action`, `table_name`, `row_key` and
+  `columns` ascending, so equal timestamps have a fixed order on both databases. Times are rendered
+  in UTC with `std.time.format_rfc3339`. Changed column values are never shown; actor IDs and
+  labels and row keys are displayed. Changed column names are shown only
+  when registered in the model's `list`, `search` or `form`, matched exactly on PostgreSQL and
+  ASCII case-insensitively on SQLite, and the registered spelling is printed; any other name is
+  collapsed to `other columns`.
+- Pages use `DEFAULT_PAGE_SIZE` (20), malformed or zero pages are `400`, and pages past the end are
+  `404`; a page whose offset would not fit `i64` answers `404` before any multiplication. On
+  PostgreSQL the total and page rows come from one statement with a count CTE and a page subquery
+  guarded by that count, so they share one snapshot without a session isolation command and an
+  out-of-range page skips the page scan. On SQLite the count and page rows run as separate
+  statements inside one read-only transaction with the same table and scope filters. Totals, page
+  counts and rows never include hidden records, and an out-of-range page answers `404` before
+  executing any page query or offset.
+- Whenever a writable model (one with form fields or actions) declares a primary key, the database
+  catalog must show that it is the table's whole single-column primary key; PostgreSQL resolves
+  the table through `search_path`. A missing, composite or mismatched catalog key hides that
+  writable table's log records for every viewer, because Matron logs creates, updates and actions
+  under the model key but deletes under the catalog key. A listed read-only table (no form fields
+  and no actions) still uses the key check because cascade and `SET NULL` writes can log its rows;
+  a read-only model whose table is absent from the catalog, such as a SQL view, is not hidden or
+  announced; its scoped key CTE selects `DISTINCT` keys and SQLite filters with an `IN` key set,
+  so a non-unique view key cannot multiply log rows. A shared `search_path` table resolves on
+  PostgreSQL. The site-wide screen
+  says "Some tables' changes cannot be shown." and history says "Some changes are hidden for this
+  key." when the check hides a table.
+- For a table with a row condition, a `Read` access adds a non-correlated app-table CTE
+  `CAST(pk AS TEXT)` for variable-length text and integer primary keys (other key types, including
+  fixed-length characters and floating point, hide their records from scoped principals). On
+  SQLite the CTE also requires the expected `text` or `integer` storage class, so a BLOB key
+  cannot match a text key with the same bytes. Generated CTE names avoid registered table names.
+  The scope is combined with the latest logged `delete` timestamp per table and row key from a
+  grouped derived table; only entries strictly after that delete are visible. Because the key CTE
+  cannot correlate to the outer audit query and evaluates the scope in an inner subquery without
+  output aliases, a missing app column fails the query instead of binding to an audit column or
+  the CTE's `row_key` alias. Row history also adds the typed key predicate inside the key CTE and
+  restricts the latest-delete lookup to that table and key. The derived table is joined only when
+  at least one scope has a row condition. A table without a row condition skips the CTE cast and
+  delete-cutoff checks, and when its catalog key matches keeps deleted rows and earlier records
+  of a reused key. PostgreSQL evaluates the key CTE for both the count CTE and the page
+  subquery of one statement; SQLite evaluates it in each of its count and page statements. On
+  PostgreSQL the query left-joins each key CTE so a scoped key set uses a hash join instead of an
+  `IN` subquery under an `OR`, while SQLite's indexed site-wide page checks the key once inside
+  its derived table and the outer query keeps only the delete cutoff. A deleted row's history shows its key without a link to the
+  missing detail row.
+- When no model has a form or action, the log table may not exist: both routes still run `Policy`
+  (Read, `allows_log` and row scopes), answer a decision failure `503`, a denial `403`, and an
+  allowed request `404`; both links are omitted and no log query runs. The `table` filter is resolved
+  and authorized even when no registered table is currently allowed.
+
+Limitations of the change log screens:
+
+- A scoped table query scans the app table's key CTE for both the count and page parts
+  (PostgreSQL in both CTEs of one statement; SQLite in its count and page statements, with the
+  indexed page query reading it once inside its derived table), which can be slow on a large
+  table.
+- A row moved from another scope still shows records from before it moved, because its key is now in
+  the current scope.
+- A row deleted outside Matron leaves no `delete` log entry, and a custom action handler that
+  deletes another row logs only its target as `action:<name>` with no `delete` entry for the other
+  row, so key reuse cannot be told apart and older records stay visible to a scoped principal.
+- Ordering and key reuse depend on the server clock; equal timestamps are ordered by the secondary
+  columns, and a delete with the same timestamp as a change hides that change for scoped readers.
+- The optional timestamp index serves the site-wide page query's `at DESC` order when present and
+  no row key filter is set (SQLite forces it with `INDEXED BY` only then and only when
+  `sqlite_master` records a non-partial index on `matron_change_log`; PostgreSQL can choose it).
+  Single-row history leaves index choice to the planner, but Matron creates no `(table_name,
+  row_key)` index, so history can scan the log unless the app adds one. The count still reads all
+  matching entries, and ties at the same timestamp still need a sort over the remaining columns.
+  A large log can remain expensive for counts, tie-heavy timestamps or filters that skip most
+  rows.
 
 ## Relations, choices and delete impact
 
@@ -435,10 +548,15 @@ Every query that reads or writes an application table is listed here. Each takes
 | Detail action buttons | `detail_pk_in_action_scope` | Test one row against the Update/Delete scope before rendering a button | `detail_row` |
 | Custom action confirmation | `screen_action_get` | One row and its revision under the Update scope | `detail_row_revision` |
 | Custom action execution | `screen_action_post` | Lock/read target under Update scope, verify existence/scope after handler | `action_transaction` |
+| Recent changes | `screen_log` | Per-table scoped `CAST(pk AS TEXT)` subquery inside the change log query | `log_page` |
+| Row history | `screen_history` | One row's primary key under the Read scope | `detail_row` |
+| Row history | `screen_history` | Existence of one ambiguous key under the Read scope | `any_row_by_key` |
+| Row history | `screen_history` | Per-table scoped `CAST(pk AS TEXT)` subquery inside the change log query | `log_page` |
 
 Schema and catalog reads (`table_exists`, `table_has_columns` and the catalog loaders in
 `src/official/catalog*.blood`) read metadata, not application rows. `matron_*` tables are Matron internals
-and are not subject to row scope.
+and are not subject to row scope, except that `rows_log.blood` reads `matron_change_log` while also
+querying an app-table scope subquery, so its queries live in `matron.internal.rows`.
 
 The condition of an `Access` combines `Policy.scope(who, table)`, `Policy.scope_for(who, Read,
 table)` and the action-specific `scope_for` by AND. `None` allows every row, an empty or
@@ -543,6 +661,10 @@ key.
   `start_version` (`matron_admin_accounts`, `matron_admin_sessions`, `matron_change_log`,
   `matron_row_versions`); the app owns the numbers, so `sql.migrate` never sees a pending Matron
   version below an already applied app migration. Matron never creates tables at request time.
+  `matron_change_log` has no primary key. `matron.log_index_migration(version)` optionally creates
+  one index on `at DESC` over existing rows with no required startup check; it indexes only the
+  fixed-width timestamp so long logged text never exceeds PostgreSQL's B-tree entry limit.
+  `matron.migrations` itself stays at four.
   Missing required tables or columns fail app startup with a `http.RouteConflict.InvalidPattern`
   reason naming the table (and startup also verifies the single-column username
   `ON DELETE CASCADE ON UPDATE CASCADE` account foreign key on `matron_admin_roles`; PostgreSQL
@@ -630,11 +752,14 @@ key.
   rendering only and cannot be registered as form fields or widgets.
 - `Action` has `Read`, `Create`, `Update`, `Delete`. `Policy` requires `allows`, `scope`,
   action-specific `scope_for` (`None` allows every row / adds no condition), `validate` and
-  `roles_required`; `allows_action` and `allows_page` default to deny. `Policy.ReadOnly` allows
-  `Read` only; `Policy.Full` allows every action. A custom non-wrapping `Policy` implements all
+  `roles_required`; `allows_action`, `allows_page` and `allows_log` default to deny. `Policy.ReadOnly`
+  allows `Read` only; `Policy.Full` allows every action and `allows_log`; `Policy.ByRole` leaves
+  `allows_log` denied so an app wrapper enables it deliberately. A custom non-wrapping `Policy` implements all
   required methods; a wrapping `Policy` layer (`needs { Policy }`) must end with `..` so the
   required hooks delegate, and omitting a hook without forwarding fails compilation instead of
-  silently allowing all rows. `Policy.ByRole(rules)` takes typed rules built with
+  silently allowing all rows. A wrapper around `Policy.Full` that narrows permissions must also
+  override `allows_log`, because forwarding `..` otherwise keeps `Full`'s log allow.
+  `Policy.ByRole(rules)` takes typed rules built with
   `role_rule(role, column, actions)` or `role_rule_scoped(role, column, actions, condition)` where
   the condition comes from `role_eq`, `role_ne`, `role_lt`, `role_le`, `role_gt`, `role_ge`,
   `role_is_null`, `role_is_not_null`, `role_all` and `role_any`; a condition whose
@@ -650,7 +775,7 @@ key.
   `assign_admin_role`, `revoke_admin_role`, `AccountError`,
   `LoginGrant { principal, credential }` and `SessionTicket { token, principal }` (public fields
   so app-written session strategies can return them), `migrations(start_version)`,
-  `role_migrations(start_version)`, `role_fk_migration(version)`,
+  `role_migrations(start_version)`, `role_fk_migration(version)`, `log_index_migration(version)`,
   `CHANGE_LOG_TABLE`, `ADMIN_ACCOUNTS_TABLE`,
   `ADMIN_SESSIONS_TABLE`, `ADMIN_ROLES_TABLE`, `ROW_VERSIONS_TABLE`,
   `CSRF_KEY_MIN_BYTES`, `CSRF_TOKEN_TTL_NS`, `MAX_FORM_BODY_BYTES`, `LOGIN_PATH`, `LOGOUT_PATH`,
@@ -696,7 +821,7 @@ key.
 | `catalog*.blood`, `sqlite_collation.blood` | Tables, columns and foreign keys from the database catalog |
 | `accounts.blood`, `log.blood` | The `matron_*` tables: accounts, sessions, roles, change log, row revisions |
 | `readonly.blood` | SELECT-only queries of custom pages |
-| `rows*.blood` | Queries on app tables |
+| `rows*.blood` | Queries on app tables and the change log screens (`rows_log.blood`) |
 | `http.blood` | Routes, bounded forms, query strings, responses, redirects, cookies and security headers |
 
 ## Design check

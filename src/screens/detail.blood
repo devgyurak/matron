@@ -104,7 +104,14 @@ pub fn screen_detail(
             action_links.push(html"<a class=\"matron-button\" href=\"$href\">${act.label}</a>")
         }
     }
-    let head: html.Html = screen_head([(title.clone(), list_base_url(m.meta.table))], raw_id, title, raw_id, html"$action_links$delete_button$edit_button")
+    let log_history_hidden: bool = access.condition is .Some && matron.internal.model.log_key(m.clone()).kind is .None
+    let history_link: html.Html = if nav.log_tables.contains(m.meta.table.clone()) && !log_history_hidden {
+        let href: str = history_url(m.meta.table, raw_id.clone())
+        html"<a class=\"matron-button\" href=\"$href\">History</a>"
+    } else {
+        html""
+    }
+    let head: html.Html = screen_head([(title.clone(), list_base_url(m.meta.table))], raw_id, title, raw_id, html"$history_link$action_links$delete_button$edit_button")
     let content = html"""
 $head
 <div class="matron-detail">

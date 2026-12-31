@@ -9,6 +9,57 @@ pub fn page_url(name: str) -> str {
     "/~matron/page/${enc_part(name)}/show"
 }
 
+pub fn log_url() -> str {
+    "/~matron/log"
+}
+
+priv fn push_query_sep(mut out: str) {
+    if !out.contains("?") {
+        out.push("?")
+    } else {
+        out.push("&")
+    }
+}
+
+priv fn recent_log_url(
+    table: Option<str>,
+    actor_id: Option<str>,
+    action: Option<str>,
+    page: u64,
+) -> str {
+    let out: str = log_url()
+    if table is .Some(value) {
+        push_query_sep(mut out)
+        out.push("table=")
+        std.url.encode_component(mut out, value)
+    }
+    if actor_id is .Some(value) {
+        push_query_sep(mut out)
+        out.push("actor_id=")
+        std.url.encode_component(mut out, value)
+    }
+    if action is .Some(value) {
+        push_query_sep(mut out)
+        out.push("action=")
+        std.url.encode_component(mut out, value)
+    }
+    push_query_sep(mut out)
+    out.push("page=")
+    std.text.push_u64(mut out, page)
+    out
+}
+
+priv fn history_url(table: str, id: str) -> str {
+    "/~matron/${enc_part(table)}/history?id=${enc_part(id)}"
+}
+
+priv fn history_page_url(table: str, id: str, page: u64) -> str {
+    let out: str = history_url(table, id)
+    out.push("&page=")
+    std.text.push_u64(mut out, page)
+    out
+}
+
 priv fn sort_param(term: matron.internal.base.SortTerm) -> str {
     if term.descending {
         "-${term.column}"

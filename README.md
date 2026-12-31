@@ -36,7 +36,7 @@ It doesn't need a User table: your app says who is asking and what they may do.
 
 - **Mistakes stop the build.** A misspelt column or a missing permission strategy is a compile error.
 - **Closed by default.** No request reaches your tables before identity and permission have both allowed it. If either can't decide, the answer is `503`.
-- **Every change is logged.** A change and its log entry share one transaction, so neither exists without the other.
+- **Every change is logged.** A change and its log entry share one transaction, so neither exists without the other. Open a row's `History` or the site-wide `Change log` when `Policy.allows_log` permits it.
 - **Deletes show their effect first.** The preview lists the rows that go too, the rows that change and the rows that block the delete.
 - **SQLite and PostgreSQL.** The same screens run on both.
 - **No ORM or web framework needed.** Matron depends only on Blood's own `sql`, `http` and `html` packages, so it ties your app to nothing else.
@@ -185,6 +185,8 @@ Two services decide about every request to a table, page or action. You choose a
 | | Your own | Any other rule, alone or around one of these |
 
 A row outside someone's scope is missing from lists, search, detail pages, choices and delete previews, and can't be changed.
+
+The change log uses the separate table permission `Policy.allows_log`, which defaults to deny. `Policy.Full` allows it; a policy wrapper around `Policy.Full` must override `allows_log` if the log should stay closed, because forwarding with `..` keeps that allow.
 
 ## Make it yours
 

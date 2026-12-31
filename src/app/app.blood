@@ -20,6 +20,8 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, Actions, Pages, sq
         matron.internal.web.add_get(mut b, "/~matron/action/{table}/{action}", 30u32)?
         matron.internal.web.add_post(mut b, "/~matron/action/{table}/{action}", 31u32)?
         matron.internal.web.add_get(mut b, "/~matron/page/{page}/show", 40u32)?
+        matron.internal.web.add_get(mut b, "/~matron/log", 50u32)?
+        matron.internal.web.add_get(mut b, "/~matron/{table}/history", 51u32)?
         if session_screens {
             matron.internal.web.add_get(mut b, LOGIN_PATH, 20u32)?
             matron.internal.web.add_post(mut b, LOGIN_PATH, 21u32)?
@@ -67,6 +69,12 @@ priv layer AppLayer: http.App needs { Site, Identity, Policy, Actions, Pages, sq
         }
         if rid == 40u32 {
             return screen_page(who, req)
+        }
+        if rid == 50u32 {
+            return gate_log(who, req)
+        }
+        if rid == 51u32 {
+            return gate_history(who, req)
         }
         if rid == 22u32 {
             return matron.internal.screens.screen_logout_post(who, req)

@@ -71,6 +71,30 @@ pub fn decoded_param(req: http.Request, idx: u64) -> Option<str> {
     .Some(out)
 }
 
+/// Decode only the query segment that carries `name`, ignoring malformed other parameters. Used to
+/// authorize a table selector before the full query is validated.
+pub fn raw_query_value(req: http.Request, name: str) -> Option<str> {
+    let raw: [u8] = req.query()
+    let text: str = match (try std.bytes.to_str(raw)) {
+        .Ok(s) => s,
+        .Err(_) => return .None,
+    }
+    let value: Option<str> = .None
+    let segments: Vec<str> = text.split("&")
+    for i in 0u64..segments.len() {
+        let pairs: Vec<(str, str)> = match (try http.parse_query_pairs(segments[i].clone())) {
+            .Ok(p) => p,
+            .Err(_) => continue,
+        }
+        for j in 0u64..pairs.len() {
+            if pairs[j].0 == name {
+                value = .Some(pairs[j].1.clone())
+            }
+        }
+    }
+    value
+}
+
 /// First decoded query value for `name`, if present.
 pub fn query_value(req: http.Request, name: str) -> Option<str> {
     let pairs: Vec<(str, str)> = match query_pairs(req) {

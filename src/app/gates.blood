@@ -19,6 +19,19 @@ priv fn gate_optional(who: Principal, action: Action, table: str) -> Result<Opti
     }
 }
 
+/// Read plus change log permission for one table.
+priv fn gate_log_permit(who: Principal, table: str) -> Result<matron.internal.access.Permit, http.Response> needs { Policy } {
+    let permit: matron.internal.access.Permit = match gate_permit(who.clone(), Action.Read, table.clone()) {
+        .Ok(p) => p,
+        .Err(res) => return .Err(res),
+    }
+    match matron.internal.access.decide_log(who, table) {
+        .Allowed => .Ok(permit),
+        .Denied => .Err(matron.internal.screens.gate_error_page(403u16, "Forbidden", "You may not view the change log for this table.")),
+        .Failed => .Err(matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide.")),
+    }
+}
+
 priv fn login_same_page(login: str, request_path: str, request_host: str) -> bool {
     if login.len() == 0u64 {
         return false
@@ -238,6 +251,160 @@ priv fn gate_model(
         }
     }
     matron.internal.screens.screen_detail(model, req, who, permit, update, delete, act_permit, allowed_actions)
+}
+
+priv fn gate_log(
+    who: Principal,
+    req: http.Request,
+) -> http.Response needs { Site, Identity, Policy, Views, sql.Db, std.sys.Clock } {
+    let models: Vec<Model> = Site.models()
+    let has_writes: bool = matron.internal.model.has_writes(models.clone())
+    if models.len() == 0u64 {
+        let table: str = match matron.internal.records.parse_log_table(req) {
+            .Some(t) => t,
+            .None => "",
+        }
+        let permit: matron.internal.access.Permit = match gate_log_permit(who, table) {
+            .Ok(p) => p,
+            .Err(res) => return res,
+        }
+        match matron.internal.access.open(permit) {
+            .Some(_) => {},
+            .None => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        }
+        return matron.internal.screens.gate_error_page(404u16, "Not found", "The change log is not available.")
+    }
+    let allowed_tables: Vec<str> = []
+    let allowed_permits: Vec<matron.internal.access.Permit> = []
+    for i in 0u64..models.len() {
+        let table: str = models[i].meta.table.clone()
+        match matron.internal.access.decide(who, Action.Read, table) {
+            .Allowed(permit) => match matron.internal.access.decide_log(who, table) {
+                .Allowed => {
+                    allowed_tables.push(table.clone())
+                    allowed_permits.push(permit)
+                },
+                .Denied => {},
+                .Failed => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            },
+            .Denied => {},
+            .Failed => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        }
+    }
+    let table_filter: Option<str> = matron.internal.records.parse_log_table(req)
+    let selected_tables: Vec<str> = []
+    let selected_permits: Vec<matron.internal.access.Permit> = []
+    match table_filter.clone() {
+        .Some(wanted) => {
+            let in_allowed: bool = false
+            let matched: u64 = 0u64
+            for i in 0u64..allowed_tables.len() {
+                if allowed_tables[i] == wanted {
+                    in_allowed = true
+                    matched = i
+                }
+            }
+            if in_allowed {
+                selected_tables.push(allowed_tables[matched].clone())
+                selected_permits.push(allowed_permits[matched].clone())
+            } else {
+                let registered: bool = false
+                for i in 0u64..models.len() {
+                    if models[i].meta.table == wanted {
+                        registered = true
+                    }
+                }
+                if registered {
+                    return matron.internal.screens.gate_error_page(403u16, "Forbidden", "You may not view the change log for this table.")
+                }
+                match gate_log_permit(who, wanted) {
+                    .Ok(permit) => match matron.internal.access.open(permit) {
+                        .Some(_) => return matron.internal.screens.gate_error_page(404u16, "Not found", "There is no registered model for this table."),
+                        .None => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+                    },
+                    .Err(res) => return res,
+                }
+            }
+        },
+        .None => {
+            if allowed_tables.len() == 0u64 {
+                return matron.internal.screens.gate_error_page(403u16, "Forbidden", "You may not view the change log for any table.")
+            }
+            for i in 0u64..allowed_tables.len() {
+                selected_tables.push(allowed_tables[i].clone())
+                selected_permits.push(allowed_permits[i].clone())
+            }
+        },
+    }
+    if !has_writes {
+        for i in 0u64..selected_permits.len() {
+            match matron.internal.access.open(selected_permits[i].clone()) {
+                .Some(_) => {},
+                .None => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            }
+        }
+        return matron.internal.screens.gate_error_page(404u16, "Not found", "The change log is not available.")
+    }
+    let nav: matron.internal.screens.Nav = match matron.internal.screens.nav_for(who.clone(), matron.internal.screens.log_url()) {
+        .Ok(n) => n,
+        .Err(res) => return res,
+    }
+    for i in 0u64..selected_tables.len() {
+        if !nav.log_tables.contains(selected_tables[i].clone()) {
+            return matron.internal.screens.gate_error_page(403u16, "Forbidden", "You may not view the change log for this table.")
+        }
+    }
+    let selected_accesses: Vec<matron.internal.access.Access> = []
+    for i in 0u64..selected_permits.len() {
+        match matron.internal.access.open(selected_permits[i].clone()) {
+            .Some(access) => selected_accesses.push(access),
+            .None => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        }
+    }
+    let query = match matron.internal.records.parse_log_query(req) {
+        .Some(q) => q,
+        .None => return matron.internal.screens.gate_error_page(400u16, "Bad request", "The page number or query is invalid."),
+    }
+    matron.internal.screens.screen_log(query, allowed_tables, selected_tables, selected_accesses, nav)
+}
+
+priv fn gate_history(
+    who: Principal,
+    req: http.Request,
+) -> http.Response needs { Site, Identity, Policy, Views, sql.Db, std.sys.Clock } {
+    let models: Vec<Model> = Site.models()
+    let table: str = matron.internal.web.decoded_param(req, 0u64) ?? ""
+    if !matron.internal.model.has_writes(models.clone()) {
+        let permit: matron.internal.access.Permit = match gate_log_permit(who, table) {
+            .Ok(p) => p,
+            .Err(res) => return res,
+        }
+        match matron.internal.access.open(permit) {
+            .Some(_) => {},
+            .None => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        }
+        return matron.internal.screens.gate_error_page(404u16, "Not found", "The change log is not available.")
+    }
+    let idx = match gate_model_index(models.clone(), table.clone()) {
+        .Some(i) => i,
+        .None => {
+            let permit: matron.internal.access.Permit = match gate_log_permit(who, table) {
+                .Ok(p) => p,
+                .Err(res) => return res,
+            }
+            match matron.internal.access.open(permit) {
+                .Some(_) => {},
+                .None => return matron.internal.screens.gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+            }
+            return matron.internal.screens.gate_error_page(404u16, "Not found", "There is no registered model for this table.")
+        },
+    }
+    let model = models[idx]
+    let permit: matron.internal.access.Permit = match gate_log_permit(who, model.meta.table) {
+        .Ok(p) => p,
+        .Err(res) => return res,
+    }
+    matron.internal.screens.screen_history(model, req, who, permit)
 }
 
 priv fn gate_action(
