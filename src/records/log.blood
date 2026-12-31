@@ -1,0 +1,112 @@
+/// Query parameters of the change log screens.
+namespace matron.internal.records
+
+pub struct LogQuery {
+    pub table: Option<str>,
+    pub actor_id: Option<str>,
+    pub action: Option<str>,
+    pub page: u64,
+}
+
+pub struct HistoryQuery {
+    pub id: Option<str>,
+    pub page: u64,
+}
+
+priv fn contains_nul(value: str) -> bool {
+    let bs: [u8] = value
+    for i in 0u64..bs.len() {
+        if bs[i] == 0u8 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn clean_filter(value: str) -> Option<str> {
+    if value.len() == 0u64 { .None } else { .Some(value.clone()) }
+}
+
+priv fn action_filter_valid(value: str) -> bool {
+    if value == "create" || value == "update" || value == "delete" {
+        return true
+    }
+    let prefix: str = "action:"
+    if !value.starts_with(prefix) {
+        return false
+    }
+    let name: str = value[prefix.len()..value.len()].clone()
+    matron.internal.model.action_name_valid(name)
+}
+
+pub fn parse_log_table(req: http.Request) -> Option<str> {
+    let raw: Option<str> = matron.internal.web.raw_query_value(req, "table")
+    match raw {
+        .Some(value) => clean_filter(value),
+        .None => .None,
+    }
+}
+
+pub fn parse_log_query(req: http.Request) -> Option<LogQuery> {
+    let pairs: Vec<(str, str)> = matron.internal.web.query_pairs(req) ?? return .None
+    let table: Option<str> = .None
+    let actor_id: Option<str> = .None
+    let action: Option<str> = .None
+    let page_text: Option<str> = .None
+    for i in 0u64..pairs.len() {
+        let key: str = pairs[i].0.clone()
+        let value: str = pairs[i].1.clone()
+        if contains_nul(value.clone()) {
+            return .None
+        }
+        if key == "table" {
+            table = clean_filter(value)
+        } else if key == "actor_id" {
+            actor_id = clean_filter(value)
+        } else if key == "action" {
+            if value.len() == 0u64 {
+                action = .None
+            } else if action_filter_valid(value.clone()) {
+                action = .Some(value)
+            } else {
+                return .None
+            }
+        } else if key == "page" {
+            page_text = .Some(value)
+        }
+    }
+    let page: u64 = match page_text {
+        .None => 1u64,
+        .Some(text) => match parse_positive_page(text) {
+            .Some(n) => n,
+            .None => return .None,
+        },
+    }
+    .Some(LogQuery { table, actor_id, action, page })
+}
+
+pub fn parse_history_query(req: http.Request) -> Option<HistoryQuery> {
+    let pairs: Vec<(str, str)> = matron.internal.web.query_pairs(req) ?? return .None
+    let id: Option<str> = .None
+    let page_text: Option<str> = .None
+    for i in 0u64..pairs.len() {
+        let key: str = pairs[i].0.clone()
+        let value: str = pairs[i].1.clone()
+        if contains_nul(value.clone()) {
+            return .None
+        }
+        if key == "id" {
+            id = .Some(value)
+        } else if key == "page" {
+            page_text = .Some(value)
+        }
+    }
+    let page: u64 = match page_text {
+        .None => 1u64,
+        .Some(text) => match parse_positive_page(text) {
+            .Some(n) => n,
+            .None => return .None,
+        },
+    }
+    .Some(HistoryQuery { id, page })
+}

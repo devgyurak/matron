@@ -223,4 +223,8 @@ pub layer Policy.ByRole(move rules: Vec<RoleRule>): Policy {
     fn roles_required() -> bool {
         true
     }
+
+    fn allows_log(_who: Principal, _table: str) -> bool {
+        false
+    }
 }

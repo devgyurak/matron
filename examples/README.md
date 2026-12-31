@@ -46,8 +46,8 @@ PORT=8080 MATRON_SQLITE=/tmp/matron-shop.db \
 ```
 
 Open `http://127.0.0.1:8080/` and sign in at `/~matron/login`. The start creates the Matron
-tables with `matron.migrations(1i64)`, `matron.role_migrations(5i64)` and
-`matron.role_fk_migration(6i64)`, creates the first admin account and optional clerk account from
+tables with `matron.migrations(1i64)`, `matron.role_migrations(5i64)`,
+`matron.role_fk_migration(6i64)` and `matron.log_index_migration(7i64)`, creates the first admin account and optional clerk account from
 the environment, assigns their `admin` and `east` roles (only when an account is first created or the role table is
 first created, so operator revocations persist across restarts), creates the shop tables if needed
 and seeds five products, 60 warehouses, three tickets and related demo rows on a fresh database. The
@@ -104,17 +104,20 @@ PostgreSQL 17 service and runs `scripts/smoke_example.sh` against both database 
 An existing phase 3 shop database has the shop tables and four Matron tables (`migrations(1i64)`).
 Run the new binary with the same variables plus `MATRON_CLERK_USER` and `MATRON_CLERK_PASSWORD`
 when you want the demo clerk account. Startup runs `role_migrations(5i64)` to create
-`matron_admin_roles` and `role_fk_migration(6i64)` to add its cascading account foreign key,
-`CREATE TABLE IF NOT EXISTS tickets` and seeds three tickets only when `tickets` is empty. The
+`matron_admin_roles`, `role_fk_migration(6i64)` to add its cascading account foreign key,
+`log_index_migration(7i64)` to add the optional change-log timestamp index (which serves the page order while counts and same-timestamp ties can still scan or sort), `CREATE TABLE IF NOT EXISTS tickets`
+and seeds three tickets only when `tickets` is empty. `ShopPolicy.allows_log` lets only the `admin`
+role see the History link and Change log screen. The
 existing admin account named by `MATRON_ADMIN_USER` gets the `admin` role; the optional clerk gets
 the `east` role. Existing products, orders, alerts and accounts stay. `matron.migrations` itself
 still returns four migrations, while the role table and its rebuild use the separate versions 5
-and 6; another app with its own migrations should choose free versions for those two calls and
+and 6, and the optional log index uses `log_index_migration(7i64)`; another app with its own migrations should choose free versions for those calls and
 call `Policy.ByRole`/`Policy` wrappers with `..` as in `examples/shop`. An app with its own
 non-wrapping `Policy` layer must also add explicit `scope`, `scope_for`, `validate` and
 `roles_required` methods (returning `.None`, `.None`, `.None` and `false` for unrestricted rows)
 because those phase 4 hooks have no shared service defaults; built-in `Policy.ReadOnly` and
-`Policy.Full` already implement them.
+`Policy.Full` already implement them. A wrapping `Policy` layer over `Policy.Full` that narrows
+permissions must override `allows_log` too, or forwarding `..` keeps `Policy.Full`'s log allow.
 
 ### Upgrading a phase 2 database
 
@@ -123,7 +126,8 @@ the same variables: startup runs `CREATE TABLE IF NOT EXISTS` for `warehouses`, 
 `order_notes`, `stock_alerts` and `product_reviews`, seeds the 60 warehouses when that table is
 empty, and keeps existing products and admin accounts. The related demo orders/alerts/reviews are
 only inserted when `products` is empty, so existing product rows are not touched. No new table is
-needed by `matron.migrations` itself (it still returns four migrations), and an app using the
+needed by `matron.migrations` itself (it still returns four migrations) and the example also runs
+`log_index_migration(7i64)` for the optional change-log index, and an app using the
 built-in `Policy.ReadOnly`/`Policy.Full` that does not register choices or foreign keys keeps
 compiling and working without registration changes; a custom non-wrapping `Policy` must add the
 four required phase 4 hook methods listed above (or wrap a built-in policy with `..`). To
@@ -131,15 +135,15 @@ adopt phase 3 in another app, add the new tables/foreign keys through the app's 
 use `matron.choices`/`matron.optional_choices` and
 `matron.foreign_key`/`matron.optional_foreign_key` in model registration; the database catalog,
 not registration, drives delete previews. The phase 4 example upgrade also runs
-`role_migrations(5i64)`, `role_fk_migration(6i64)`, adds `tickets` and assigns the `admin`/`east`
-roles as described above.
+`role_migrations(5i64)`, `role_fk_migration(6i64)`, `log_index_migration(7i64)`, adds `tickets` and
+assigns the `admin`/`east` roles as described above.
 
 ### Upgrading a phase 1 database
 
 An existing phase 1 database already has the `products` table. Run the new binary with the
 variables above: startup calls `matron.migrations(1i64)` to add `matron_admin_accounts`,
-`matron_admin_sessions`, `matron_change_log` and `matron_row_versions`, then the role migrations
-and the current example setup create the first accounts and assign their roles. Existing product rows stay. The old `products` table keeps its own
+`matron_admin_sessions`, `matron_change_log` and `matron_row_versions`, then the role migrations,
+`log_index_migration(7i64)` and the current example setup create the first accounts and assign their roles. Existing product rows stay. The old `products` table keeps its own
 schema; a fresh database also adds the `UNIQUE` constraint on `products.name`. An app with its
 own `sql.migrate` migrations passes the next free version to `matron.migrations(next_version)`
 instead of `1i64`.

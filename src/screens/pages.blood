@@ -8,6 +8,8 @@ pub struct Nav {
     /// The tables of the menu: the principal may read them.
     pub tables: Vec<str>,
     pub has_page: bool,
+    /// Readable tables whose change log the principal may view.
+    pub log_tables: Vec<str>,
 }
 
 priv fn menu_link(href: str, label: str, current: str) -> html.Html {
@@ -26,13 +28,22 @@ pub fn nav_for(
 ) -> Result<Nav, http.Response> needs { matron.Site, matron.Policy, matron.Identity, std.sys.Clock } {
     let tables: Vec<html.Html> = []
     let readable: Vec<str> = []
+    let log_tables: Vec<str> = []
     let models: Vec<matron.Model> = matron.Site.models()
+    let log_enabled: bool = matron.internal.model.has_writes(models.clone())
     for i in 0u64..models.len() {
         let table: str = models[i].meta.table.clone()
         match matron.internal.access.decide(who, .Read, table) {
             .Allowed(_) => {
                 tables.push(menu_link(list_base_url(table), table_label(table), current))
-                readable.push(table)
+                readable.push(table.clone())
+                if log_enabled {
+                    match matron.internal.access.decide_log(who, table) {
+                        .Allowed => log_tables.push(table),
+                        .Denied => {},
+                        .Failed => return .Err(gate_error_page(503u16, "Service unavailable", "Policy could not decide.")),
+                    }
+                }
             },
             .Denied => if list_base_url(table) == current {
                 // The route was allowed a moment ago. The later answer counts.
@@ -62,7 +73,13 @@ pub fn nav_for(
     } else {
         html""
     }
-    .Ok(Nav { menu: html"$table_menu$page_menu", session: session_nav(who), tables: readable, has_page: links.len() > 0u64 })
+    let log_menu: html.Html = if log_tables.len() > 0u64 {
+        let link: html.Html = menu_link(log_url(), "Change log", current)
+        html"<nav class=\"matron-menu\" aria-label=\"Log\"><h2>Log</h2>$link</nav>"
+    } else {
+        html""
+    }
+    .Ok(Nav { menu: html"$table_menu$page_menu$log_menu", session: session_nav(who), tables: readable, has_page: links.len() > 0u64, log_tables })
 }
 
 /// The frame around the content of a custom page.

@@ -241,6 +241,22 @@ code="$(curl -sS -b "$CJAR" -c "$CJAR" -o /dev/null -w '%{http_code}' "$BASE_URL
 code="$(curl -sS -b "$CJAR" -c "$CJAR" -o /dev/null -w '%{http_code}' "$BASE_URL/~matron/action/tickets/escalate?id=1")"
 [ "$code" = "403" ] || fail "clerk direct action request returned $code"
 
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/log.html" -w '%{http_code}' "$BASE_URL/~matron/log")"
+[ "$code" = "200" ] || fail "change log returned $code"
+grep -q 'Change log' "$TMP/log.html" || fail "change log screen has no title"
+grep -q 'action:escalate' "$TMP/log.html" || fail "change log does not show the escalate action"
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/history.html" -w '%{http_code}' "$BASE_URL/~matron/tickets/history?id=1")"
+[ "$code" = "200" ] || fail "admin ticket history returned $code"
+grep -q 'action:escalate' "$TMP/history.html" || fail "ticket history does not show the escalate action"
+grep -q 'href="/~matron/tickets/history?id=1"' "$TMP/ticket1.html" || fail "admin ticket detail has no History link"
+grep -q 'href="/~matron/log"' "$TMP/tickets.html" || fail "admin menu has no Change log link"
+if grep -q 'href="/~matron/log"' "$TMP/clerk_tickets.html"; then fail "clerk menu exposes the change log"; fi
+if grep -q 'href="/~matron/tickets/history?id=1"' "$TMP/clerk_ticket1.html"; then fail "clerk detail exposes History"; fi
+code="$(curl -sS -b "$CJAR" -c "$CJAR" -o /dev/null -w '%{http_code}' "$BASE_URL/~matron/log")"
+[ "$code" = "403" ] || fail "clerk change log returned $code"
+code="$(curl -sS -b "$CJAR" -c "$CJAR" -o /dev/null -w '%{http_code}' "$BASE_URL/~matron/tickets/history?id=1")"
+[ "$code" = "403" ] || fail "clerk history returned $code"
+
 code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/home.html" -w '%{http_code}' "$BASE_URL/products")"
 [ "$code" = "200" ] || fail "list before logout returned $code"
 token="$(csrf "$TMP/home.html")"

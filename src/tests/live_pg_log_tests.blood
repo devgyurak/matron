@@ -1,0 +1,811 @@
+/// PostgreSQL integration tests for the change log screens.
+namespace matron
+
+priv const LP_LOG_WRITE_KEY: str = "0123456789abcdef0123456789abcdef"
+
+@derive(sql.Table)
+@sql.Table(name: "live_pg_log_items")
+priv struct LpLogItem {
+    priv id: i64,
+    priv name: str,
+    priv branch: str,
+    priv flag: Option<str>,
+}
+
+priv layer LpLogSite: Site {
+    fn models() -> Vec<Model> {
+        let i = LpLogItem.c()
+        [
+            matron.model<LpLogItem>(.{
+                list: [matron.col(i.id), matron.col(i.name), matron.col(i.branch)],
+                search: [matron.col(i.name), matron.col(i.flag)],
+                form: [matron.input(i.id), matron.input(i.name), matron.input(i.branch)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { LP_LOG_WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LpLogIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "east", label: "East User" })
+    }
+}
+
+priv layer LpLogScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn allows_log(_who: Principal, _table: str) -> bool {
+        true
+    }
+
+    fn scope(who: Principal, table: str) -> Option<sql.Query> fails { AuthError } {
+        if table == "live_pg_log_items" {
+            return .Some(sql.eq(LpLogItem.c().branch, who.id.clone()))
+        }
+        .None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        .None
+    }
+
+    fn validate() -> Option<str> {
+        .None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "live_pg_log_other")
+priv struct LpLogOther {
+    priv id: i64,
+    priv branch: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "live_pg_log_open")
+priv struct LpLogOpen {
+    priv id: i64,
+    priv label: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "live_pg_log_composite")
+priv struct LpLogComposite {
+    priv id: i64,
+    priv branch: str,
+    priv name: Option<str>,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "live_pg_log_ro")
+priv struct LpLogReadOnly {
+    priv id: i64,
+    priv branch: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "live_pg_log_dup_view")
+priv struct LpLogDupView {
+    priv id: i64,
+    priv branch: str,
+}
+
+priv layer LpLogMultiSite: Site {
+    fn models() -> Vec<Model> {
+        let i = LpLogItem.c()
+        let o = LpLogOther.c()
+        let p = LpLogOpen.c()
+        let c = LpLogComposite.c()
+        let r = LpLogReadOnly.c()
+        [
+            matron.model<LpLogItem>(.{
+                list: [matron.col(i.id), matron.col(i.name), matron.col(i.branch)],
+                search: [matron.col(i.name), matron.col(i.flag)],
+                form: [matron.input(i.id), matron.input(i.name), matron.input(i.branch)],
+            }),
+            matron.model<LpLogOther>(.{
+                list: [matron.col(o.id), matron.col(o.branch)],
+                form: [matron.input(o.id), matron.input(o.branch)],
+            }),
+            matron.model<LpLogOpen>(.{
+                list: [matron.col(p.id), matron.col(p.label)],
+                form: [matron.input(p.id), matron.input(p.label)],
+            }),
+            matron.model<LpLogComposite>(.{
+                list: [matron.col(c.id), matron.col(c.branch), matron.col(c.name)],
+                form: [matron.input(c.id), matron.input(c.branch), matron.input(c.name)],
+            }),
+            matron.model<LpLogReadOnly>(.{
+                list: [matron.col(r.id), matron.col(r.branch)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { LP_LOG_WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LpLogDupSite: Site {
+    fn models() -> Vec<Model> {
+        let i = LpLogItem.c()
+        let v = LpLogDupView.c()
+        [
+            matron.model<LpLogItem>(.{
+                list: [matron.col(i.id), matron.col(i.name), matron.col(i.branch)],
+                search: [matron.col(i.name), matron.col(i.flag)],
+                form: [matron.input(i.id), matron.input(i.name), matron.input(i.branch)],
+            }),
+            matron.model<LpLogDupView>(.{
+                list: [matron.col(v.id), matron.col(v.branch)],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { LP_LOG_WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LpLogDupScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn allows_log(_who: Principal, _table: str) -> bool {
+        true
+    }
+
+    fn scope(who: Principal, table: str) -> Option<sql.Query> fails { AuthError } {
+        if table == "live_pg_log_dup_view" {
+            return .Some(sql.eq(LpLogDupView.c().branch, who.id.clone()))
+        }
+        .None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        .None
+    }
+
+    fn validate() -> Option<str> {
+        .None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer LpLogMultiScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn allows_log(_who: Principal, _table: str) -> bool {
+        true
+    }
+
+    fn scope(who: Principal, table: str) -> Option<sql.Query> fails { AuthError } {
+        if table == "live_pg_log_items" {
+            return .Some(sql.eq(LpLogItem.c().branch, who.id.clone()))
+        }
+        if table == "live_pg_log_other" {
+            return .Some(sql.eq(LpLogOther.c().branch, who.id.clone()))
+        }
+        .None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        .None
+    }
+
+    fn validate() -> Option<str> {
+        .None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv fn lp_log_reset_schema(url: str, schema: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto } fails { pg.Error } {
+    let admin_cfg: pg.Config = pg.Config.from_url(url.clone())?
+    let admin = pg.connect(admin_cfg)?
+    defer pg.Conn.close(move admin)
+    let _ = pg.Conn.exec(mut admin, "DROP SCHEMA IF EXISTS ${schema} CASCADE", [], 0u64, pg.PrepareMode.Auto)?
+    let _ = pg.Conn.exec(mut admin, "CREATE SCHEMA ${schema}", [], 0u64, pg.PrepareMode.Auto)?
+}
+
+priv fn lp_log_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE live_pg_log_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, branch TEXT NOT NULL, flag TEXT)")?
+    let _ = sql.migrate(migrations(1i64))?
+}
+
+priv fn lp_post_form(path: str, body: str) -> http.TestRes needs { App } {
+    http.call_req(
+        http.TestReq.post(path)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body_text(body),
+    )
+}
+
+priv fn lp_seed_recent_pages(count: u64) needs { sql.Db } fails { sql.Error } {
+    for i in 1u64..=count {
+        let label: str = "PG Page "
+        std.text.push_u64(mut label, i)
+        let key: str = "entry-"
+        std.text.push_u64(mut key, i)
+        let _ = sql.exec(
+            "INSERT INTO matron_change_log (at, actor_id, actor_label, action, table_name, row_key, columns) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                sql.Val.Int(i.to_i64() * 1000i64),
+                sql.Val.Text("pager"),
+                sql.Val.Text(label),
+                sql.Val.Text("create"),
+                sql.Val.Text("live_pg_log_items"),
+                sql.Val.Text(key),
+                sql.Val.Text(""),
+            ],
+        )?
+    }
+}
+
+priv fn lp_seed_history_pages(count: u64) needs { sql.Db } fails { sql.Error } {
+    for i in 1u64..=count {
+        let label: str = "PG Hist "
+        std.text.push_u64(mut label, i)
+        let _ = sql.exec(
+            "INSERT INTO matron_change_log (at, actor_id, actor_label, action, table_name, row_key, columns) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                sql.Val.Int(i.to_i64() * 1000i64),
+                sql.Val.Text("pager"),
+                sql.Val.Text(label),
+                sql.Val.Text("update"),
+                sql.Val.Text("live_pg_log_items"),
+                sql.Val.Text("1"),
+                sql.Val.Text("name"),
+            ],
+        )?
+    }
+}
+
+priv fn lp_hidden(body: str, name: str) -> str {
+    let marker: str = "name=\"${name}\" value=\""
+    let start: u64 = match (try std.text.find(body, marker)) {
+        .Ok(pos) => pos + marker.len(),
+        .Err(_) => return "",
+    }
+    let end: u64 = match (try std.text.find_from(body, "\"", start)) {
+        .Ok(pos) => pos,
+        .Err(_) => return "",
+    }
+    body[start..end].clone()
+}
+
+@tag("live_pg")
+test "given PostgreSQL, when the change log screens render, then both show entries and filters" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lp_log_reset_schema(url.clone(), "matron_lp_log")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_log"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpLogSite,
+        LpLogIdentity,
+        Policy.Full,
+        App,
+    } {
+        lp_log_setup()?
+        sql.exec_script("INSERT INTO live_pg_log_items (id, name, branch) VALUES (1, 'One', 'east')")?
+        sql.exec_script("INSERT INTO matron_change_log (at, actor_id, actor_label, action, table_name, row_key, columns) VALUES (1700000000000000000, 'alice', 'Alice', 'create', 'live_pg_log_items', '1', 'name'), (1700000001000000000, 'bob', 'Bob', 'update', 'live_pg_log_items', '1', 'name,Flag')")?
+        let _ = sql.migrate([log_index_migration(5i64)])?
+        // When
+        let recent = http.call_req(http.TestReq.get("/~matron/log"))
+        let history = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/history?id=1"))
+        let filtered = http.call_req(http.TestReq.get("/~matron/log?table=live_pg_log_items&actor_id=alice&action=create"))
+        let nul = http.call_req(http.TestReq.get("/~matron/log?actor_id=%00"))
+        let recent_body: str = recent.body_text() ?? ""
+        let history_body: str = history.body_text() ?? ""
+        let filtered_body: str = filtered.body_text() ?? ""
+        // Then
+        assert recent.status == 200u16
+        assert recent_body.contains("Alice")
+        assert recent_body.contains("Bob")
+        assert recent_body.contains("2023-11-14T22:13:20Z")
+        assert recent_body.contains("other columns")
+        assert !recent_body.contains("Flag")
+        assert recent_body.contains("(2 changes)")
+        assert history.status == 200u16
+        assert history_body.contains("Alice")
+        assert history_body.contains("Bob")
+        assert filtered.status == 200u16
+        assert filtered_body.contains("Alice")
+        assert !filtered_body.contains("Bob")
+        assert filtered_body.contains("(1 changes)")
+        assert nul.status == 400u16
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL with long log text, when log_index_migration runs, then existing rows and new inserts work" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lp_log_reset_schema(url.clone(), "matron_lp_log_index")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_log_index"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+    } {
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO matron_change_log (at, actor_id, actor_label, action, table_name, row_key, columns) VALUES (1000, 'a', repeat('l', 4000), 'update', 'live_pg_log_items', repeat('k', 4000), repeat('c', 4000))")?
+        // When
+        let _ = sql.migrate([log_index_migration(5i64)])?
+        sql.exec_script("INSERT INTO matron_change_log (at, actor_id, actor_label, action, table_name, row_key, columns) VALUES (2000, 'b', repeat('l', 4000), 'update', 'live_pg_log_items', repeat('k', 4000), repeat('c', 4000))")?
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log", [])?
+        // Then
+        assert count == 2i64
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL with row scope, when the log screens render, then hidden deleted and reused-key records are hidden" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lp_log_reset_schema(url.clone(), "matron_lp_log_scope")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_log_scope"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpLogSite,
+        LpLogIdentity,
+        LpLogScopePolicy,
+        App,
+    } {
+        lp_log_setup()?
+        sql.exec_script("INSERT INTO live_pg_log_items (id, name, branch) VALUES (1, 'One', 'east'), (2, 'Two', 'west'), (4, 'Reused', 'east')")?
+        sql.exec_script("INSERT INTO matron_change_log (at, actor_id, actor_label, action, table_name, row_key, columns) VALUES (1000, 'visible', 'Visible PG', 'create', 'live_pg_log_items', '1', 'name'), (1000, 'hidden', 'Hidden PG', 'create', 'live_pg_log_items', '2', 'name'), (1000, 'old', 'Old PG', 'create', 'live_pg_log_items', '4', 'name'), (2000, 'del', 'Delete PG', 'delete', 'live_pg_log_items', '4', ''), (3000, 'new', 'Reused PG', 'create', 'live_pg_log_items', '4', 'name'), (4000, 'later', 'Later PG', 'update', 'live_pg_log_items', '4', 'name'), (3000, 'gone', 'Deleted PG', 'delete', 'live_pg_log_items', '3', '')")?
+        // When
+        let recent = http.call_req(http.TestReq.get("/~matron/log"))
+        let visible = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/history?id=1"))
+        let hidden = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/history?id=2"))
+        let reused = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/history?id=4"))
+        let deleted = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/history?id=3"))
+        let recent_body: str = recent.body_text() ?? ""
+        let visible_body: str = visible.body_text() ?? ""
+        let hidden_body: str = hidden.body_text() ?? ""
+        let reused_body: str = reused.body_text() ?? ""
+        let deleted_body: str = deleted.body_text() ?? ""
+        // Then
+        assert recent.status == 200u16
+        assert recent_body.contains("Visible PG")
+        assert recent_body.contains("Reused PG")
+        assert recent_body.contains("Later PG")
+        assert !recent_body.contains("Hidden PG")
+        assert !recent_body.contains("Old PG")
+        assert !recent_body.contains("Delete PG")
+        assert !recent_body.contains("Deleted PG")
+        assert recent_body.contains("(3 changes)")
+        assert visible.status == 200u16
+        assert visible_body.contains("Visible PG")
+        assert hidden.status == 404u16
+        assert !hidden_body.contains("Hidden PG")
+        assert reused.status == 200u16
+        assert reused_body.contains("Reused PG")
+        assert reused_body.contains("Later PG")
+        assert !reused_body.contains("Old PG")
+        assert !reused_body.contains("Delete PG")
+        assert deleted.status == 404u16
+        assert !deleted_body.contains("Deleted PG")
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL with two scoped tables and one open table, when recent changes render, then every scope is applied" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lp_log_reset_schema(url.clone(), "matron_lp_log_multi")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_log_multi"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpLogMultiSite,
+        LpLogIdentity,
+        LpLogMultiScopePolicy,
+        App,
+    } {
+        lp_log_setup()?
+        sql.exec_script("CREATE TABLE live_pg_log_other (id BIGINT PRIMARY KEY, branch TEXT NOT NULL); CREATE TABLE live_pg_log_open (id BIGINT PRIMARY KEY, label TEXT NOT NULL); CREATE TABLE live_pg_log_composite (branch TEXT NOT NULL, id BIGINT NOT NULL, name TEXT, PRIMARY KEY (branch, id)); CREATE TABLE live_pg_log_ro (id BIGINT, branch TEXT)")?
+        sql.exec_script("INSERT INTO live_pg_log_items (id, name, branch) VALUES (1, 'One', 'east'), (2, 'Two', 'west'); INSERT INTO live_pg_log_other (id, branch) VALUES (1, 'east'), (2, 'west'); INSERT INTO live_pg_log_open (id, label) VALUES (1, 'Open'); INSERT INTO live_pg_log_composite (branch, id, name) VALUES ('east', 5, 'Composite'); INSERT INTO live_pg_log_ro (id, branch) VALUES (1, 'east')")?
+        sql.exec_script("INSERT INTO matron_change_log (at, actor_id, actor_label, action, table_name, row_key, columns) VALUES (1000, 'a', 'Item Visible', 'create', 'live_pg_log_items', '1', 'name'), (2000, 'b', 'Item Hidden', 'create', 'live_pg_log_items', '2', 'name'), (3000, 'c', 'Other Visible', 'create', 'live_pg_log_other', '1', 'branch'), (4000, 'd', 'Other Hidden', 'create', 'live_pg_log_other', '2', 'branch'), (5000, 'e', 'Open Visible', 'create', 'live_pg_log_open', '1', 'label'), (6000, 'f', 'Composite Hidden', 'create', 'live_pg_log_composite', '5', 'name'), (7000, 'g', 'Read Only Hidden', 'create', 'live_pg_log_ro', '1', 'branch')")?
+        // When
+        let recent = http.call_req(http.TestReq.get("/~matron/log"))
+        let recent_body: str = recent.body_text() ?? ""
+        // Then
+        assert recent.status == 200u16
+        assert recent_body.contains("Item Visible")
+        assert recent_body.contains("Other Visible")
+        assert recent_body.contains("Open Visible")
+        assert !recent_body.contains("Item Hidden")
+        assert !recent_body.contains("Other Hidden")
+        assert !recent_body.contains("Composite Hidden")
+        assert !recent_body.contains("Read Only Hidden")
+        assert recent_body.contains("Some tables' changes cannot be shown.")
+        assert recent_body.contains("(3 changes)")
+        assert !recent_body.contains("(5 changes)")
+        assert !recent_body.contains("(6 changes)")
+        assert !recent_body.contains("(7 changes)")
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL with the table in a later search_path schema, when the log renders, then its entries appear" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lp_log_reset_schema(url.clone(), "matron_lp_log_path_app")?
+        lp_log_reset_schema(url.clone(), "matron_lp_log_path_shared")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_log_path_app,matron_lp_log_path_shared"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpLogSite,
+        LpLogIdentity,
+        Policy.Full,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE matron_lp_log_path_shared.live_pg_log_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, branch TEXT NOT NULL, flag TEXT)")?
+        let _ = sql.migrate(migrations(1i64))?
+        sql.exec_script("INSERT INTO live_pg_log_items (id, name, branch) VALUES (1, 'One', 'east')")?
+        sql.exec_script("INSERT INTO matron_change_log (at, actor_id, actor_label, action, table_name, row_key, columns) VALUES (1000, 'path', 'Search Path Person', 'create', 'live_pg_log_items', '1', 'name')")?
+        // When
+        let recent = http.call_req(http.TestReq.get("/~matron/log"))
+        let history = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/history?id=1"))
+        let recent_body: str = recent.body_text() ?? ""
+        let history_body: str = history.body_text() ?? ""
+        // Then
+        assert recent.status == 200u16
+        assert recent_body.contains("Search Path Person")
+        assert !recent_body.contains("Some tables' changes cannot be shown.")
+        assert history.status == 200u16
+        assert history_body.contains("Search Path Person")
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL with a duplicate-key view and row scope, when the log renders, then each entry appears once" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lp_log_reset_schema(url.clone(), "matron_lp_log_dup")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_log_dup"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpLogDupSite,
+        LpLogIdentity,
+        LpLogDupScopePolicy,
+        App,
+    } {
+        lp_log_setup()?
+        sql.exec_script("INSERT INTO live_pg_log_items (id, name, branch) VALUES (1, 'One', 'east')")?
+        sql.exec_script("CREATE VIEW live_pg_log_dup_view AS SELECT id, branch FROM live_pg_log_items UNION ALL SELECT id, branch FROM live_pg_log_items")?
+        sql.exec_script("INSERT INTO matron_change_log (at, actor_id, actor_label, action, table_name, row_key, columns) VALUES (1000, 'dup', 'Duplicate View Person', 'create', 'live_pg_log_dup_view', '1', 'branch')")?
+        // When
+        let recent = http.call_req(http.TestReq.get("/~matron/log"))
+        let recent_body: str = recent.body_text() ?? ""
+        // Then
+        assert recent.status == 200u16
+        assert recent_body.contains("Duplicate View Person")
+        assert recent_body.contains("(1 changes)")
+        assert !recent_body.contains("(2 changes)")
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL wrapped by InTx and ReadOnly, when the log screens render, then both succeed" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lp_log_reset_schema(url.clone(), "matron_lp_log_wrapped")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_log_wrapped"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpLogSite,
+        LpLogIdentity,
+        Policy.Full,
+        App,
+    } {
+        lp_log_setup()?
+        sql.exec_script("INSERT INTO live_pg_log_items (id, name, branch) VALUES (1, 'One', 'east')")?
+        sql.exec_script("INSERT INTO matron_change_log (at, actor_id, actor_label, action, table_name, row_key, columns) VALUES (1000, 'wrapped', 'Wrapped Person', 'create', 'live_pg_log_items', '1', 'name')")?
+        let tx_id: u64 = sql.Db.begin(sql.TxMode.ReadOnly)?
+        // When
+        let in_tx_recent = provide { sql.InTx(tx_id) } {
+            http.call_req(http.TestReq.get("/~matron/log"))
+        }
+        let in_tx_history = provide { sql.InTx(tx_id) } {
+            http.call_req(http.TestReq.get("/~matron/live_pg_log_items/history?id=1"))
+        }
+        let _ = sql.Db.commit(tx_id)?
+        let ro_recent = provide { sql.ReadOnly } {
+            http.call_req(http.TestReq.get("/~matron/log"))
+        }
+        let ro_history = provide { sql.ReadOnly } {
+            http.call_req(http.TestReq.get("/~matron/live_pg_log_items/history?id=1"))
+        }
+        let in_tx_recent_body: str = in_tx_recent.body_text() ?? ""
+        let in_tx_history_body: str = in_tx_history.body_text() ?? ""
+        let ro_recent_body: str = ro_recent.body_text() ?? ""
+        let ro_history_body: str = ro_history.body_text() ?? ""
+        // Then
+        assert in_tx_recent.status == 200u16
+        assert in_tx_recent_body.contains("Wrapped Person")
+        assert in_tx_history.status == 200u16
+        assert in_tx_history_body.contains("Wrapped Person")
+        assert ro_recent.status == 200u16
+        assert ro_recent_body.contains("Wrapped Person")
+        assert ro_history.status == 200u16
+        assert ro_history_body.contains("Wrapped Person")
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL with 21 entries and ties, when recent changes pages are requested, then pages, order and boundaries follow the list rules" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lp_log_reset_schema(url.clone(), "matron_lp_log_pages")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_log_pages"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpLogSite,
+        LpLogIdentity,
+        Policy.Full,
+        App,
+    } {
+        lp_log_setup()?
+        lp_seed_recent_pages(21u64)?
+        sql.exec_script("INSERT INTO matron_change_log (at, actor_id, actor_label, action, table_name, row_key, columns) VALUES (22000, 'alice', 'PG Tie A', 'update', 'live_pg_log_items', 'tie-a', ''), (22000, 'bob', 'PG Tie B', 'update', 'live_pg_log_items', 'tie-b', '')")?
+        // When
+        let page1 = http.call_req(http.TestReq.get("/~matron/log?page=1"))
+        let page2 = http.call_req(http.TestReq.get("/~matron/log?page=2"))
+        let page3 = http.call_req(http.TestReq.get("/~matron/log?page=3"))
+        let boundary = http.call_req(http.TestReq.get("/~matron/log?page=461168601842738791"))
+        let beyond = http.call_req(http.TestReq.get("/~matron/log?page=461168601842738792"))
+        let body1: str = page1.body_text() ?? ""
+        let body2: str = page2.body_text() ?? ""
+        // Then
+        assert page1.status == 200u16
+        assert body1.contains("PG Tie A")
+        assert body1.contains("PG Tie B")
+        assert std.text.find(body1, "PG Tie A")? < std.text.find(body1, "PG Tie B")?
+        assert body1.contains("Page 1 of 2")
+        assert body1.contains("(23 changes)")
+        assert !body1.contains("<td>entry-1</td>")
+        assert page2.status == 200u16
+        assert body2.contains("Page 2 of 2")
+        assert body2.contains("<td>entry-1</td>")
+        assert body2.contains("<td>entry-3</td>")
+        assert !body2.contains("<td>entry-4</td>")
+        assert page3.status == 404u16
+        assert boundary.status == 404u16
+        assert beyond.status == 404u16
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL with 21 history entries, when history pages are requested, then page boundaries follow the list rules" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lp_log_reset_schema(url.clone(), "matron_lp_log_hpages")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_log_hpages"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpLogSite,
+        LpLogIdentity,
+        Policy.Full,
+        App,
+    } {
+        lp_log_setup()?
+        sql.exec_script("INSERT INTO live_pg_log_items (id, name, branch) VALUES (1, 'One', 'east')")?
+        lp_seed_history_pages(21u64)?
+        // When
+        let page1 = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/history?id=1&page=1"))
+        let page2 = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/history?id=1&page=2"))
+        let page3 = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/history?id=1&page=3"))
+        let boundary = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/history?id=1&page=461168601842738791"))
+        let beyond = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/history?id=1&page=461168601842738792"))
+        let body1: str = page1.body_text() ?? ""
+        let body2: str = page2.body_text() ?? ""
+        // Then
+        assert page1.status == 200u16
+        assert body1.contains("PG Hist 21 (pager)")
+        assert !body1.contains("PG Hist 1 (pager)</td>")
+        assert page2.status == 200u16
+        assert body2.contains("PG Hist 1 (pager)</td>")
+        assert !body2.contains("PG Hist 2 (pager)</td>")
+        assert page3.status == 404u16
+        assert boundary.status == 404u16
+        assert beyond.status == 404u16
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL real Matron writes, when a key is deleted and reused, then a scoped log hides the old records" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lp_log_reset_schema(url.clone(), "matron_lp_log_real")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_log_real"
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Test,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpLogSite,
+        LpLogIdentity,
+        LpLogScopePolicy,
+        App,
+    } {
+        lp_log_setup()?
+        let first_form = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/new"))
+        let first_csrf = lp_hidden(first_form.body_text() ?? "", "csrf_token")
+        let first_create = lp_post_form("/~matron/live_pg_log_items/new", "csrf_token=${first_csrf}&id=1&name=Old&branch=east")
+        std.sys.Clock.Test.advance(std.time.nanos(2_000_000_000u64))
+        let delete_form = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/delete?id=1"))
+        let delete_body: str = delete_form.body_text() ?? ""
+        let delete_csrf = lp_hidden(delete_body, "csrf_token")
+        let delete_version = lp_hidden(delete_body, "version")
+        let deleted = lp_post_form("/~matron/live_pg_log_items/delete?id=1", "csrf_token=${delete_csrf}&version=${delete_version}")
+        std.sys.Clock.Test.advance(std.time.nanos(2_000_000_000u64))
+        let second_form = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/new"))
+        let second_csrf = lp_hidden(second_form.body_text() ?? "", "csrf_token")
+        let second_create = lp_post_form("/~matron/live_pg_log_items/new", "csrf_token=${second_csrf}&id=1&name=New&branch=east")
+        // When
+        let history = http.call_req(http.TestReq.get("/~matron/live_pg_log_items/history?id=1"))
+        let recent = http.call_req(http.TestReq.get("/~matron/log"))
+        let history_body: str = history.body_text() ?? ""
+        let recent_body: str = recent.body_text() ?? ""
+        let real_log_rows: i64 = sql.scalar("SELECT COUNT(*) FROM matron_change_log WHERE table_name = 'live_pg_log_items' AND row_key = '1'", [])?
+        let latest_at: i64 = sql.scalar("SELECT MAX(at) FROM matron_change_log WHERE table_name = 'live_pg_log_items' AND row_key = '1'", [])?
+        let latest_shown: str = std.time.format_rfc3339(std.time.Timestamp { ns: latest_at })
+        // Then
+        assert first_form.status == 200u16
+        assert first_create.status == 303u16
+        assert delete_form.status == 200u16
+        assert deleted.status == 303u16
+        assert second_form.status == 200u16
+        assert second_create.status == 303u16
+        assert real_log_rows == 3i64
+        assert history.status == 200u16
+        assert history_body.contains("(1 changes)")
+        assert history_body.contains(latest_shown)
+        assert !history_body.contains("<td>delete</td>")
+        assert recent.status == 200u16
+        assert recent_body.contains("(1 changes)")
+        assert recent_body.contains(latest_shown)
+        assert !recent_body.contains("(3 changes)")
+        assert !recent_body.contains("<td>delete</td>")
+    }
+}

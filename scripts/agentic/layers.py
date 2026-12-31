@@ -23,7 +23,7 @@ DEFINITION = re.compile(r"^(?:pub |priv )?(?:linear |extern )?(?:fn|struct|enum|
 STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 # Only screens write HTML. api/ holds the defaults of what an app may write itself: cells, widgets, pages and `Views`.
 HTML_LITERAL = re.compile(r'(?<!\w)html"')
-POLICY_CALL = re.compile(r"(?<!\w)Policy\s*\.\s*(?:allows|allows_action|scope|scope_for)\s*\(")  # `allows_page` names no table.
+POLICY_CALL = re.compile(r"(?<!\w)Policy\s*\.\s*(?:allows|allows_action|allows_log|scope|scope_for)\s*\(")  # `allows_page` names no table.
 HTML_FOLDERS = ("src/api/", "src/screens/")
 
 

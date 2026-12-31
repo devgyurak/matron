@@ -177,6 +177,49 @@ priv fn tx_pg_pks(tx: sql.Tx) -> Result<Vec<matron.internal.base.DbRow>, matron.
     }
 }
 
+/// Whether `table` resolves through PostgreSQL's `search_path` to a table or partitioned table
+/// (not a view or another relation kind).
+pub fn tx_pg_table_listed(tx: sql.Tx, table: str) -> Result<bool, matron.internal.base.DbFailure> needs { sql.Db } {
+    let b = sql.begin(3u64, 260u64)
+    b.lit("SELECT COUNT(*) FROM pg_class c WHERE c.oid = to_regclass(quote_ident(")
+    b.push_val(sql.Val.Text(table.clone()))
+    b.lit(")) AND c.relkind IN ('r','p')")
+    let rows = match tx_run_rows(tx, b.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    match rows[0].vals[0].clone() {
+        .Int(n) => .Ok(n > 0i64),
+        _ => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+/// Primary-key columns of `table` resolved through PostgreSQL's `search_path`, in key order.
+pub fn tx_pg_table_pk_columns(tx: sql.Tx, table: str) -> Result<Vec<str>, matron.internal.base.DbFailure> needs { sql.Db } {
+    let b = sql.begin(4u64, 420u64)
+    b.lit("SELECT a.attname FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON true JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum WHERE con.contype = 'p' AND con.conrelid = to_regclass(quote_ident(")
+    b.push_val(sql.Val.Text(table.clone()))
+    b.lit(")) ORDER BY k.ord")
+    let rows = match tx_run_rows(tx, b.finish()) {
+        .Ok(r) => r,
+        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+    }
+    let out: Vec<str> = Vec.with_capacity<str>(rows.len())
+    for i in 0u64..rows.len() {
+        if rows[i].vals.len() != 1u64 {
+            return .Err(matron.internal.base.DbFailure {})
+        }
+        match rows[i].vals[0].clone() {
+            .Text(s) => out.push(s),
+            _ => return .Err(matron.internal.base.DbFailure {}),
+        }
+    }
+    .Ok(out)
+}
+
 /// PostgreSQL foreign keys with ordered child/parent column pairs.
 priv fn tx_pg_fks(tx: sql.Tx) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
     let b = sql.begin(8u64, 1200u64)

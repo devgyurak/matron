@@ -1,0 +1,692 @@
+/// Change log queries for the history and recent changes screens.
+namespace matron.internal.rows
+
+/// One registered table allowed for log rows: its Read access, the model's primary key name (empty
+/// when the model has no primary key), the key column that can be compared by text cast (empty when
+/// the type is unsupported) and whether the catalog key mismatch hides this table's rows.
+pub struct LogScope {
+    pub access: matron.internal.access.Access,
+    pub declared_pk: str,
+    pub writable: bool,
+    pub pk_col: str,
+    pub pk_kind: matron.internal.model.LogKeyKind,
+    pub hidden: bool,
+    pub distinct_key: bool,
+}
+
+/// One change log row.
+pub struct LogEntry {
+    pub at: i64,
+    pub actor_id: str,
+    pub actor_label: str,
+    pub action: str,
+    pub table_name: str,
+    pub row_key: str,
+    pub columns: str,
+}
+
+/// One page of change log rows together with the matching total.
+pub struct LogPage {
+    pub total: i64,
+    pub entries: Vec<LogEntry>,
+    pub hidden_scoped: bool,
+}
+
+priv fn cte_base(index: u64) -> str {
+    let out: str = "matron_scope_"
+    std.text.push_u64(mut out, index)
+    out
+}
+
+priv fn relation_taken(scopes: Vec<LogScope>, reserved: Vec<str>, name: str) -> bool {
+    if std.text.eq_ignore_ascii_case(name, matron.internal.base.CHANGE_LOG_TABLE_NAME) {
+        return true
+    }
+    for i in 0u64..scopes.len() {
+        if std.text.eq_ignore_ascii_case(scopes[i].access.table, name) {
+            return true
+        }
+    }
+    for i in 0u64..reserved.len() {
+        if std.text.eq_ignore_ascii_case(reserved[i], name) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn fresh_cte_name(scopes: Vec<LogScope>, reserved: Vec<str>, base: str) -> str {
+    let candidate: str = base.clone()
+    let suffix: u64 = 0u64
+    while relation_taken(scopes, reserved, candidate.clone()) {
+        suffix += 1u64
+        let next: str = "${base}_"
+        std.text.push_u64(mut next, suffix)
+        candidate = next
+    }
+    candidate
+}
+
+/// Emit non-correlated key CTEs before the log query. A missing app column therefore fails the
+/// query instead of resolving to an audit column of the outer table.
+priv fn push_scope_ctes(
+    mut b: sql.QueryBuilder,
+    scopes: Vec<LogScope>,
+    reserved: Vec<str>,
+    is_pg: bool,
+    key_value: Option<matron.internal.base.DbValue>,
+) -> bool {
+    let emitted: bool = false
+    for i in 0u64..scopes.len() {
+        let scope = scopes[i].clone()
+        match scope.access.condition {
+            .Some(q) => if !scope.hidden && scope.pk_col.len() > 0u64 {
+                if emitted {
+                    b.lit(", ")
+                } else {
+                    b.lit("WITH ")
+                }
+                emitted = true
+                b.lit(fresh_cte_name(scopes, reserved, cte_base(i)))
+                b.lit(" AS (SELECT ")
+                if scope.distinct_key {
+                    b.lit("DISTINCT ")
+                }
+                b.lit("CAST(")
+                b.push_ident(scope.pk_col.clone())
+                b.lit(" AS TEXT) AS row_key FROM (SELECT ")
+                b.push_ident(scope.pk_col.clone())
+                b.lit(" FROM ")
+                b.push_ident(scope.access.table)
+                if !is_pg {
+                    match scope.pk_kind {
+                        .Text => {
+                            b.lit(" WHERE typeof(")
+                            b.push_ident(scope.pk_col.clone())
+                            b.lit(") = 'text' AND (")
+                        },
+                        .Integer => {
+                            b.lit(" WHERE typeof(")
+                            b.push_ident(scope.pk_col.clone())
+                            b.lit(") = 'integer' AND (")
+                        },
+                        .None => b.lit(" WHERE ("),
+                    }
+                } else {
+                    b.lit(" WHERE (")
+                }
+                b.push_query(q)
+                b.lit(")")
+                if key_value is .Some(v) {
+                    b.lit(" AND ")
+                    b.push_ident(scope.pk_col.clone())
+                    b.lit(" = ")
+                    b.push_val(matron.internal.db.param_of(v.clone()))
+                }
+                b.lit(") matron_rows)")
+            },
+            .None => {},
+        }
+    }
+    emitted
+}
+
+priv fn push_scope_filter(
+    mut b: sql.QueryBuilder,
+    scopes: Vec<LogScope>,
+    reserved: Vec<str>,
+    with_key_check: bool,
+    with_delete_cutoff: bool,
+    is_pg: bool,
+) {
+    b.lit("(")
+    for i in 0u64..scopes.len() {
+        if i > 0u64 {
+            b.lit(" OR ")
+        }
+        let scope = scopes[i].clone()
+        if scope.hidden {
+            b.lit("(1 = 0)")
+        } else {
+            match scope.access.condition {
+                .None => {
+                    b.lit("l.table_name = ")
+                    b.push_val(sql.Val.Text(scope.access.table.clone()))
+                },
+                .Some(_) => {
+                    if scope.pk_col.len() == 0u64 {
+                        b.lit("(1 = 0)")
+                    } else {
+                        b.lit("(l.table_name = ")
+                        b.push_val(sql.Val.Text(scope.access.table.clone()))
+                        if with_key_check {
+                            if is_pg {
+                                b.lit(" AND ")
+                                b.lit(fresh_cte_name(scopes, reserved, cte_base(i)))
+                                b.lit(".row_key IS NOT NULL")
+                            } else {
+                                b.lit(" AND l.row_key IN (SELECT row_key FROM ")
+                                b.lit(fresh_cte_name(scopes, reserved, cte_base(i)))
+                                b.lit(")")
+                            }
+                        }
+                        if with_delete_cutoff {
+                            b.lit(" AND (del.delete_at IS NULL OR l.at > del.delete_at)")
+                        }
+                        b.lit(")")
+                    }
+                },
+            }
+        }
+    }
+    b.lit(")")
+}
+
+priv fn push_tail_filters(
+    mut b: sql.QueryBuilder,
+    row_key: Option<str>,
+    actor_id: Option<str>,
+    action: Option<str>,
+) {
+    if row_key is .Some(key) {
+        b.lit(" AND l.row_key = ")
+        b.push_val(sql.Val.Text(key.clone()))
+    }
+    if actor_id is .Some(actor) {
+        b.lit(" AND l.actor_id = ")
+        b.push_val(sql.Val.Text(actor.clone()))
+    }
+    if action is .Some(act) {
+        b.lit(" AND l.action = ")
+        b.push_val(sql.Val.Text(act.clone()))
+    }
+}
+
+priv fn push_log_filters(
+    mut b: sql.QueryBuilder,
+    scopes: Vec<LogScope>,
+    reserved: Vec<str>,
+    is_pg: bool,
+    index_hint: str,
+    row_key: Option<str>,
+    actor_id: Option<str>,
+    action: Option<str>,
+) {
+    let any_scoped: bool = false
+    for i in 0u64..scopes.len() {
+        if !scopes[i].hidden && scopes[i].access.condition is .Some {
+            any_scoped = true
+        }
+    }
+    // SQLite rejects INDEXED BY on a joined table in the test engine, so for a scoped page
+    // query put the hint on a derived table and join the delete lookup outside it. SQLite still
+    // walks the timestamp index inside the derived table and keeps the outer order from it.
+    let split_scope: bool = !is_pg && any_scoped && index_hint.len() > 0u64
+    b.lit(" FROM ")
+    if split_scope {
+        b.lit("(SELECT l.at, l.actor_id, l.actor_label, l.action, l.table_name, l.row_key, l.columns FROM ")
+        b.push_ident(matron.internal.base.CHANGE_LOG_TABLE_NAME)
+        b.lit(" AS l INDEXED BY ")
+        b.lit(index_hint.clone())
+        b.lit(" WHERE ")
+        push_scope_filter(mut b, scopes.clone(), reserved.clone(), true, false, is_pg)
+        push_tail_filters(mut b, row_key.clone(), actor_id.clone(), action.clone())
+        b.lit(") AS l")
+    } else {
+        b.push_ident(matron.internal.base.CHANGE_LOG_TABLE_NAME)
+        b.lit(" AS l")
+        if index_hint.len() > 0u64 {
+            b.lit(" INDEXED BY ")
+            b.lit(index_hint)
+        }
+    }
+    if any_scoped {
+        b.lit(" LEFT JOIN (SELECT table_name, row_key, MAX(at) AS delete_at FROM ")
+        b.push_ident(matron.internal.base.CHANGE_LOG_TABLE_NAME)
+        b.lit(" WHERE action = ")
+        b.push_val(sql.Val.Text("delete"))
+        if scopes.len() == 1u64 && row_key is .Some(key) {
+            b.lit(" AND table_name = ")
+            b.push_val(sql.Val.Text(scopes[0].access.table.clone()))
+            b.lit(" AND row_key = ")
+            b.push_val(sql.Val.Text(key.clone()))
+        }
+        b.lit(" GROUP BY table_name, row_key) del ON del.table_name = l.table_name AND del.row_key = l.row_key")
+    }
+    if is_pg {
+        // Join the key CTEs instead of putting one under OR: PostgreSQL can hash each join even
+        // when a scoped key set is larger than work_mem, while an OR of IN subqueries falls back
+        // to a per-row subplan.
+        for i in 0u64..scopes.len() {
+            let scope = scopes[i].clone()
+            if !scope.hidden && scope.access.condition is .Some && scope.pk_col.len() > 0u64 {
+                let cte: str = fresh_cte_name(scopes, reserved, cte_base(i))
+                b.lit(" LEFT JOIN ")
+                b.lit(cte.clone())
+                b.lit(" ON ")
+                b.lit(cte)
+                b.lit(".row_key = l.row_key")
+            }
+        }
+    }
+    b.lit(" WHERE ")
+    push_scope_filter(mut b, scopes, reserved, !split_scope, true, is_pg)
+    if !split_scope {
+        push_tail_filters(mut b, row_key, actor_id, action)
+    }
+}
+
+priv fn text_of(v: matron.internal.base.DbValue) -> Option<str> {
+    match v {
+        .Text(s) => .Some(s.clone()),
+        _ => .None,
+    }
+}
+
+priv fn build_log_query(
+    scopes: Vec<LogScope>,
+    reserved: Vec<str>,
+    is_pg: bool,
+    index_hint: str,
+    key_value: Option<matron.internal.base.DbValue>,
+    row_key: Option<str>,
+    actor_id: Option<str>,
+    action: Option<str>,
+    count: bool,
+    limit: u64,
+    offset: u64,
+) -> sql.Query {
+    let b = sql.begin(scopes.len() * 3u64 + 22u64, 640u64 + scopes.len() * 520u64)
+    let has_ctes: bool = push_scope_ctes(mut b, scopes.clone(), reserved.clone(), is_pg, key_value)
+    if count {
+        if has_ctes {
+            b.lit(" SELECT COUNT(*)")
+        } else {
+            b.lit("SELECT COUNT(*)")
+        }
+        push_log_filters(mut b, scopes, reserved, is_pg, index_hint, row_key, actor_id, action)
+    } else {
+        if has_ctes {
+            b.lit(" SELECT l.at, l.actor_id, l.actor_label, l.action, l.table_name, l.row_key, l.columns")
+        } else {
+            b.lit("SELECT l.at, l.actor_id, l.actor_label, l.action, l.table_name, l.row_key, l.columns")
+        }
+        push_log_filters(mut b, scopes, reserved, is_pg, index_hint, row_key, actor_id, action)
+        b.lit(" ORDER BY l.at DESC, l.actor_id ASC, l.actor_label ASC, l.action ASC, l.table_name ASC, l.row_key ASC, l.columns ASC LIMIT ")
+        b.push_val(sql.Val.Int(limit.to_i64()))
+        b.lit(" OFFSET ")
+        b.push_val(sql.Val.Int(offset.to_i64()))
+    }
+    b.finish()
+}
+
+priv fn entry_from_row(vals: Vec<matron.internal.base.DbValue>, start: u64) -> Option<LogEntry> {
+    if vals.len() < start + 7u64 {
+        return .None
+    }
+    let at: i64 = match vals[start] {
+        .Int(n) => n,
+        _ => return .None,
+    }
+    let actor_id: str = text_of(vals[start + 1u64].clone()) ?? return .None
+    let actor_label: str = text_of(vals[start + 2u64].clone()) ?? return .None
+    let action: str = text_of(vals[start + 3u64].clone()) ?? return .None
+    let table_name: str = text_of(vals[start + 4u64].clone()) ?? return .None
+    let row_key: str = text_of(vals[start + 5u64].clone()) ?? return .None
+    let columns: str = text_of(vals[start + 6u64].clone()) ?? return .None
+    .Some(LogEntry { at, actor_id, actor_label, action, table_name, row_key, columns })
+}
+
+/// PostgreSQL reads the count and the page rows in one statement: the count CTE makes both share
+/// one snapshot without `SET TRANSACTION`, and the page subquery is guarded by the count so an
+/// out-of-range page lets PostgreSQL skip its index scan. One extra row carries the total.
+priv fn build_pg_log_page_query(
+    scopes: Vec<LogScope>,
+    reserved: Vec<str>,
+    key_value: Option<matron.internal.base.DbValue>,
+    row_key: Option<str>,
+    actor_id: Option<str>,
+    action: Option<str>,
+    limit: u64,
+    offset: u64,
+) -> sql.Query {
+    let counts: str = fresh_cte_name(scopes.clone(), reserved.clone(), "matron_log_counts")
+    let b = sql.begin(scopes.len() * 6u64 + 36u64, 1800u64 + scopes.len() * 1000u64)
+    let has_ctes: bool = push_scope_ctes(mut b, scopes.clone(), reserved.clone(), true, key_value.clone())
+    if has_ctes {
+        b.lit(", ")
+    } else {
+        b.lit("WITH ")
+    }
+    b.lit(counts.clone())
+    b.lit(" AS (SELECT COUNT(*) AS total")
+    push_log_filters(mut b, scopes.clone(), reserved.clone(), true, "", row_key.clone(), actor_id.clone(), action.clone())
+    b.lit(") SELECT 0 AS kind, p.at, p.actor_id, p.actor_label, p.action, p.table_name, p.row_key, p.columns, c.total FROM (SELECT l.at, l.actor_id, l.actor_label, l.action, l.table_name, l.row_key, l.columns")
+    push_log_filters(mut b, scopes.clone(), reserved.clone(), true, "", row_key, actor_id, action)
+    b.lit(" AND (SELECT total FROM ")
+    b.lit(counts.clone())
+    b.lit(") > ")
+    b.push_val(sql.Val.Int(offset.to_i64()))
+    b.lit(" ORDER BY l.at DESC, l.actor_id ASC, l.actor_label ASC, l.action ASC, l.table_name ASC, l.row_key ASC, l.columns ASC LIMIT ")
+    b.push_val(sql.Val.Int(limit.to_i64()))
+    b.lit(" OFFSET ")
+    b.push_val(sql.Val.Int(offset.to_i64()))
+    b.lit(") AS p CROSS JOIN ")
+    b.lit(counts.clone())
+    b.lit(" AS c UNION ALL SELECT 1 AS kind, NULL, NULL, NULL, NULL, NULL, NULL, NULL, c.total FROM ")
+    b.lit(counts)
+    b.lit(" AS c ORDER BY kind ASC, at DESC, actor_id ASC, actor_label ASC, action ASC, table_name ASC, row_key ASC, columns ASC")
+    b.finish()
+}
+
+/// Read one page of change log rows and its matching total inside one read-only snapshot. Every
+/// scope must be a Read access; scoped tables only keep rows in the current app-table scope and,
+/// after a reused key, records strictly after the last logged delete.
+pub fn log_page(
+    scopes: Vec<LogScope>,
+    reserved_tables: Vec<str>,
+    key_value: Option<matron.internal.base.DbValue>,
+    row_key: Option<str>,
+    actor_id: Option<str>,
+    action: Option<str>,
+    limit: u64,
+    page: u64,
+) -> Result<LogPage, matron.internal.base.DbFailure> needs { sql.Db } {
+    if scopes.len() == 0u64 || limit == 0u64 || page == 0u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    for i in 0u64..scopes.len() {
+        if !(scopes[i].access.action is .Read) {
+            return .Err(matron.internal.base.DbFailure {})
+        }
+    }
+    let result: Result<LogPage, matron.internal.base.DbFailure> = try {
+        sql.tx_with(sql.TxMode.ReadOnly, |mut tx: sql.Tx| -> Result<LogPage, matron.internal.base.DbFailure> {
+            let is_pg: bool = matron.internal.db.is_postgres()
+            let scoped_in_tx: Vec<LogScope> = Vec.with_capacity<LogScope>(scopes.len())
+            let hidden_scoped: bool = false
+            for i in 0u64..scopes.len() {
+                let fixed: LogScope = scopes[i].clone()
+                if fixed.access.condition is .Some && fixed.pk_col.len() == 0u64 {
+                    fixed.hidden = true
+                    fixed.pk_col = ""
+                    fixed.pk_kind = matron.internal.model.LogKeyKind.None
+                    hidden_scoped = true
+                }
+                scoped_in_tx.push(fixed)
+            }
+            let needs_key_check: bool = false
+            for i in 0u64..scoped_in_tx.len() {
+                if scoped_in_tx[i].declared_pk.len() > 0u64 {
+                    needs_key_check = true
+                }
+            }
+            if is_pg {
+                let checked: Vec<LogScope> = Vec.with_capacity<LogScope>(scoped_in_tx.len())
+                for i in 0u64..scoped_in_tx.len() {
+                    let fixed: LogScope = scoped_in_tx[i].clone()
+                    if fixed.declared_pk.len() > 0u64 {
+                        let listed: bool = match matron.internal.db.tx_pg_table_listed(tx, fixed.access.table.clone()) {
+                            .Ok(v) => v,
+                            .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+                        }
+                        let safe: bool = if !listed {
+                            if !fixed.writable {
+                                fixed.distinct_key = true
+                            }
+                            !fixed.writable
+                        } else {
+                            let pks: Vec<str> = match matron.internal.db.tx_pg_table_pk_columns(tx, fixed.access.table.clone()) {
+                                .Ok(v) => v,
+                                .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+                            }
+                            pks.len() == 1u64 && pks[0] == fixed.declared_pk
+                        }
+                        if !safe {
+                            fixed.hidden = true
+                            fixed.pk_col = ""
+                            fixed.pk_kind = matron.internal.model.LogKeyKind.None
+                            hidden_scoped = true
+                        }
+                    }
+                    checked.push(fixed)
+                }
+                scoped_in_tx = checked
+            } else if needs_key_check {
+                let cat: matron.internal.db.Catalog = match matron.internal.db.catalog_load(tx, reserved_tables.clone()) {
+                    .Ok(c) => c,
+                    .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+                }
+                let checked: Vec<LogScope> = Vec.with_capacity<LogScope>(scoped_in_tx.len())
+                for i in 0u64..scoped_in_tx.len() {
+                    let fixed: LogScope = scoped_in_tx[i].clone()
+                    if fixed.declared_pk.len() > 0u64 {
+                        match matron.internal.db.catalog_table_clone(cat, fixed.access.table.clone()) {
+                            .Some(table) => {
+                                let safe: bool = table.pk.len() == 1u64 && std.text.eq_ignore_ascii_case(table.pk[0], fixed.declared_pk)
+                                if !safe {
+                                    fixed.hidden = true
+                                    fixed.pk_col = ""
+                                    fixed.pk_kind = matron.internal.model.LogKeyKind.None
+                                    hidden_scoped = true
+                                }
+                            },
+                            .None => if fixed.writable {
+                                fixed.hidden = true
+                                fixed.pk_col = ""
+                                fixed.pk_kind = matron.internal.model.LogKeyKind.None
+                                hidden_scoped = true
+                            } else {
+                                fixed.distinct_key = true
+                            },
+                        }
+                    }
+                    checked.push(fixed)
+                }
+                scoped_in_tx = checked
+            }
+            let sort_exists: bool = false
+            if !is_pg {
+                let ib = sql.begin(2u64, 180u64)
+                ib.lit("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'matron_change_log' AND name = 'matron_change_log_sort' AND sql IS NOT NULL AND instr(upper(sql), 'WHERE') = 0")
+                let ix_rows = match matron.internal.db.tx_run_rows(tx, ib.finish()) {
+                    .Ok(r) => r,
+                    .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+                }
+                for i in 0u64..ix_rows.len() {
+                    if ix_rows[i].vals.len() == 1u64 {
+                        match ix_rows[i].vals[0].clone() {
+                            .Text(name) => if name == "matron_change_log_sort" {
+                                sort_exists = true
+                            },
+                            _ => {},
+                        }
+                    }
+                }
+            }
+            // SQLite's site-wide page query walks the optional timestamp index when it exists; a
+            // single-row history keeps its row-key filter and lets the planner choose. PostgreSQL
+            // combines the count and a count-guarded page subquery into one statement above.
+            let page_hint: str = if !is_pg && sort_exists && row_key is .None {
+                "matron_change_log_sort"
+            } else {
+                ""
+            }
+            if is_pg {
+                let max_page: u64 = std.i64.MAX.to_u64() / limit + 1u64
+                if page > max_page {
+                    let count_q: sql.Query = build_log_query(
+                        scoped_in_tx.clone(),
+                        reserved_tables.clone(),
+                        true,
+                        "",
+                        key_value.clone(),
+                        row_key.clone(),
+                        actor_id.clone(),
+                        action.clone(),
+                        true,
+                        0u64,
+                        0u64,
+                    )
+                    let count_rows = match matron.internal.db.tx_run_rows(tx, count_q.clone()) {
+                        .Ok(rows) => rows,
+                        .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+                    }
+                    if count_rows.len() != 1u64 || count_rows[0].vals.len() != 1u64 {
+                        return .Err(matron.internal.base.DbFailure {})
+                    }
+                    let total: i64 = match count_rows[0].vals[0] {
+                        .Int(n) => n,
+                        _ => return .Err(matron.internal.base.DbFailure {}),
+                    }
+                    let entries: Vec<LogEntry> = Vec.with_capacity<LogEntry>(0u64)
+                    return .Ok(LogPage { total, entries, hidden_scoped })
+                }
+                let offset: u64 = (page - 1u64) * limit
+                let page_q: sql.Query = build_pg_log_page_query(
+                    scoped_in_tx,
+                    reserved_tables,
+                    key_value,
+                    row_key,
+                    actor_id,
+                    action,
+                    limit,
+                    offset,
+                )
+                let rows = match matron.internal.db.tx_run_rows(tx, page_q.clone()) {
+                    .Ok(rows) => rows,
+                    .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+                }
+                let entries: Vec<LogEntry> = Vec.with_capacity<LogEntry>(rows.len())
+                let total: i64 = -1i64
+                let total_rows: u64 = 0u64
+                for i in 0u64..rows.len() {
+                    let vals = rows[i].vals.clone()
+                    if vals.len() != 9u64 {
+                        return .Err(matron.internal.base.DbFailure {})
+                    }
+                    let kind: i64 = match vals[0].clone() {
+                        .Int(n) => n,
+                        _ => return .Err(matron.internal.base.DbFailure {}),
+                    }
+                    let row_total: i64 = match vals[8].clone() {
+                        .Int(n) => n,
+                        _ => return .Err(matron.internal.base.DbFailure {}),
+                    }
+                    if total < 0i64 {
+                        total = row_total
+                    } else if total != row_total {
+                        return .Err(matron.internal.base.DbFailure {})
+                    }
+                    if kind == 0i64 {
+                        let entry: LogEntry = match entry_from_row(vals, 1u64) {
+                            .Some(e) => e,
+                            .None => return .Err(matron.internal.base.DbFailure {}),
+                        }
+                        entries.push(entry)
+                    } else if kind == 1i64 {
+                        total_rows += 1u64
+                        if i + 1u64 != rows.len() {
+                            return .Err(matron.internal.base.DbFailure {})
+                        }
+                    } else {
+                        return .Err(matron.internal.base.DbFailure {})
+                    }
+                }
+                if total < 0i64 || total_rows != 1u64 || entries.len() > limit {
+                    return .Err(matron.internal.base.DbFailure {})
+                }
+                return .Ok(LogPage { total, entries, hidden_scoped })
+            }
+            let count_q: sql.Query = build_log_query(
+                scoped_in_tx.clone(),
+                reserved_tables.clone(),
+                false,
+                "",
+                key_value.clone(),
+                row_key.clone(),
+                actor_id.clone(),
+                action.clone(),
+                true,
+                0u64,
+                0u64,
+            )
+            let count_rows = match matron.internal.db.tx_run_rows(tx, count_q.clone()) {
+                .Ok(rows) => rows,
+                .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+            }
+            if count_rows.len() != 1u64 || count_rows[0].vals.len() != 1u64 {
+                return .Err(matron.internal.base.DbFailure {})
+            }
+            let total: i64 = match count_rows[0].vals[0] {
+                .Int(n) => n,
+                _ => return .Err(matron.internal.base.DbFailure {}),
+            }
+            let total_u: u64 = if total <= 0i64 { 0u64 } else { total.to_u64() }
+            let pages: u64 = if total_u == 0u64 { 0u64 } else { (total_u - 1u64) / limit + 1u64 }
+            let in_range: bool = if total_u == 0u64 { page <= 1u64 } else { page <= pages }
+            if !in_range {
+                let entries: Vec<LogEntry> = Vec.with_capacity<LogEntry>(0u64)
+                return .Ok(LogPage { total, entries, hidden_scoped })
+            }
+            let offset: u64 = (page - 1u64) * limit
+            let page_q: sql.Query = build_log_query(
+                scoped_in_tx,
+                reserved_tables,
+                false,
+                page_hint,
+                key_value,
+                row_key,
+                actor_id,
+                action,
+                false,
+                limit,
+                offset,
+            )
+            let rows = match matron.internal.db.tx_run_rows(tx, page_q.clone()) {
+                .Ok(rows) => rows,
+                .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+            }
+            let entries: Vec<LogEntry> = Vec.with_capacity<LogEntry>(rows.len())
+            for i in 0u64..rows.len() {
+                let vals = rows[i].vals.clone()
+                if vals.len() != 7u64 {
+                    return .Err(matron.internal.base.DbFailure {})
+                }
+                let at: i64 = match vals[0] {
+                    .Int(n) => n,
+                    _ => return .Err(matron.internal.base.DbFailure {}),
+                }
+                let actor_id: str = match text_of(vals[1].clone()) {
+                    .Some(s) => s,
+                    .None => return .Err(matron.internal.base.DbFailure {}),
+                }
+                let actor_label: str = match text_of(vals[2].clone()) {
+                    .Some(s) => s,
+                    .None => return .Err(matron.internal.base.DbFailure {}),
+                }
+                let action: str = match text_of(vals[3].clone()) {
+                    .Some(s) => s,
+                    .None => return .Err(matron.internal.base.DbFailure {}),
+                }
+                let table_name: str = match text_of(vals[4].clone()) {
+                    .Some(s) => s,
+                    .None => return .Err(matron.internal.base.DbFailure {}),
+                }
+                let row_key: str = match text_of(vals[5].clone()) {
+                    .Some(s) => s,
+                    .None => return .Err(matron.internal.base.DbFailure {}),
+                }
+                let columns: str = match text_of(vals[6].clone()) {
+                    .Some(s) => s,
+                    .None => return .Err(matron.internal.base.DbFailure {}),
+                }
+                entries.push(LogEntry { at, actor_id, actor_label, action, table_name, row_key, columns })
+            }
+            .Ok(LogPage { total, entries, hidden_scoped })
+        })?
+    } catch {
+        _ => .Err(matron.internal.base.DbFailure {}),
+    }
+    result
+}

@@ -162,7 +162,7 @@ class SourceRules(unittest.TestCase):
         self.assertEqual("", self.layers(screens_a="namespace matron.internal.screens\n" + literal, api_a="namespace matron\n" + literal))
 
     def test_only_access_asks_policy_about_tables(self):
-        for call in ["matron.Policy.allows(who, action, table)?", "matron.Policy\n    .allows(who, action, table)?", "matron.Policy.scope_for(who, action, table)?", "matron.Policy.allows_action(who, name, table)?"]:
+        for call in ["matron.Policy.allows(who, action, table)?", "matron.Policy\n    .allows(who, action, table)?", "matron.Policy.scope_for(who, action, table)?", "matron.Policy.allows_action(who, name, table)?", "matron.Policy.allows_log(who, table)?"]:
             self.assertIn("ask Policy", self.layers(screens_a="namespace matron.internal.screens\n" + call), call)
             self.assertEqual("", self.layers(access_a="namespace matron.internal.access\n" + call), call)
         self.assertEqual("", self.layers(screens_a="namespace matron.internal.screens\nmatron.Policy.allows_page(who, page)?"))

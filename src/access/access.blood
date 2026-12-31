@@ -88,6 +88,27 @@ pub fn rows_decidable(who: matron.Principal, action: matron.Action, table: str) 
     }
 }
 
+/// Answer to "may this principal view the change log of this table".
+@derive(Copy, Eq)
+pub enum LogDecision {
+    Allowed,
+    Denied,
+    Failed,
+}
+
+/// Ask `Policy.allows_log` for a table. This is the only place that calls it.
+pub fn decide_log(who: matron.Principal, table: str) -> LogDecision needs { matron.Policy } {
+    try {
+        if matron.Policy.allows_log(who, table)? {
+            LogDecision.Allowed
+        } else {
+            LogDecision.Denied
+        }
+    } catch {
+        matron.AuthError { .. } => LogDecision.Failed,
+    }
+}
+
 /// Ask `Policy.allows_action` for a custom action.
 pub fn decide_action(who: matron.Principal, action: str, table: str) -> ActionDecision needs { matron.Policy } {
     try {

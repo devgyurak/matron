@@ -57,6 +57,16 @@ pub fn role_migrations(start_version: i64) -> Vec<sql.Migration> {
     ]
 }
 
+/// Optional indexes for `matron_change_log`, added without a primary key and without changing the
+/// four base migrations. The app assigns `version` from its own free migration number.
+pub fn log_index_migration(version: i64) -> sql.Migration {
+    sql.Migration {
+        version,
+        name: "matron_change_log_index",
+        up: "CREATE INDEX IF NOT EXISTS matron_change_log_sort ON matron_change_log (at DESC)",
+    }
+}
+
 /// Rebuild `matron_admin_roles` with a cascading account foreign key while preserving grants for
 /// existing accounts. The app assigns `version` from its own free migration number so an existing
 /// app migration at a nearby version never collides.
