@@ -147,50 +147,243 @@ pub fn fk_target_lookup_value(
     }
 }
 
-/// Fetch one page of rows with optional search across `search_cols`.
+/// Acquire ACCESS SHARE on one readable relation so PostgreSQL cannot change its column types
+/// between the catalog check and the page query. A zero-row read works for views, materialized
+/// views, foreign tables and column-level grants where `LOCK TABLE` does not.
+priv fn lock_table_share_for_read(
+    tx: sql.Tx,
+    access: matron.internal.access.Access,
+) -> Result<(), matron.internal.base.DbFailure> needs { sql.Db } {
+    if !(access.action is .Read) {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    if !matron.internal.db.is_postgres() {
+        return .Ok(())
+    }
+    let b = sql.begin(4u64, 96u64)
+    b.lit("SELECT 1 FROM ")
+    b.push_ident(access.table)
+    b.lit(" WHERE 1 = 0")
+    match matron.internal.db.tx_run_rows(tx, b.finish()) {
+        .Ok(_) => .Ok(()),
+        .Err(_) => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
+/// Outcome of a list page read. `BlobRejected` names a non-opted-in sort column that stores
+/// hidden bytes in the same snapshot; the screen answers `400` or falls back for a default order.
+pub enum ListPage {
+    Rows(Vec<matron.internal.base.DbRow>),
+    BlobRejected(Vec<str>),
+}
+
+/// Fetch one page of rows with optional search across `search_cols`. The SQLite BLOB check and
+/// the page query run in one read-only transaction, so a concurrent write cannot slip rows past.
 pub fn list_rows(
     access: matron.internal.access.Access,
     cols: [str],
     search_cols: [str],
     term: Option<str>,
-    order_cols: [str],
+    order_terms: [matron.internal.base.SortTerm],
     limit: u64,
     offset: u64,
-) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
+) -> Result<ListPage, matron.internal.base.DbFailure> needs { sql.Db } {
     if !(access.action is .Read) {
         return .Err(matron.internal.base.DbFailure {})
     }
-    let b = sql.begin(10u64 + search_cols.len() * 2u64, 160u64)
-    b.lit("SELECT ")
-    for i in 0u64..cols.len() {
-        if i > 0u64 {
-            b.lit(", ")
+    let any_live_check: bool = false
+    let probe_cols: Vec<str> = []
+    for i in 0u64..order_terms.len() {
+        if order_terms[i].live_check {
+            any_live_check = true
         }
-        b.push_ident(cols[i])
+        if order_terms[i].probe_blob {
+            probe_cols.push(order_terms[i].column.clone())
+        }
     }
-    b.lit(" FROM ")
-    b.push_ident(access.table)
-    if term is .Some(t) && search_cols.len() > 0u64 {
-        push_search_filter(mut b, search_cols, t)
-        push_scope_and(mut b, access)
-    } else {
-        push_scope_where(mut b, access)
-    }
-    if order_cols.len() > 0u64 {
-        b.lit(" ORDER BY ")
-        for i in 0u64..order_cols.len() {
-            if i > 0u64 {
-                b.lit(", ")
+    let needs_dialect: bool = any_live_check || probe_cols.len() > 0u64
+    let is_pg: bool = if needs_dialect { matron.internal.db.is_postgres() } else { false }
+    let outcome: Result<ListPage, matron.internal.base.DbFailure> = try {
+        sql.tx_with(sql.TxMode.ReadOnly, |mut tx: sql.Tx| -> Result<ListPage, matron.internal.base.DbFailure> {
+            let live_cast: Vec<bool> = Vec.with_capacity<bool>(order_terms.len())
+            for i in 0u64..order_terms.len() {
+                live_cast.push(false)
             }
-            b.push_ident(order_cols[i])
-            b.lit(" ASC")
-        }
+            if probe_cols.len() > 0u64 && !is_pg {
+                let p = sql.begin(20u64 + search_cols.len() * 2u64 + probe_cols.len() * 8u64, 320u64)
+                p.lit("SELECT ")
+                for i in 0u64..probe_cols.len() {
+                    if i > 0u64 {
+                        p.lit(", ")
+                    }
+                    p.lit("MAX(CASE WHEN typeof(")
+                    p.push_ident(probe_cols[i])
+                    p.lit(") = 'blob' THEN 1 ELSE 0 END)")
+                }
+                p.lit(" FROM ")
+                p.push_ident(access.table)
+                if term is .Some(t) && search_cols.len() > 0u64 {
+                    push_search_filter(mut p, search_cols, t)
+                    p.lit(" AND (")
+                    for i in 0u64..probe_cols.len() {
+                        if i > 0u64 {
+                            p.lit(" OR ")
+                        }
+                        p.lit("typeof(")
+                        p.push_ident(probe_cols[i])
+                        p.lit(") = 'blob'")
+                    }
+                    p.lit(")")
+                    push_scope_and(mut p, access)
+                } else {
+                    p.lit(" WHERE (")
+                    for i in 0u64..probe_cols.len() {
+                        if i > 0u64 {
+                            p.lit(" OR ")
+                        }
+                        p.lit("typeof(")
+                        p.push_ident(probe_cols[i])
+                        p.lit(") = 'blob'")
+                    }
+                    p.lit(")")
+                    push_scope_and(mut p, access)
+                }
+                let probe_rows = match matron.internal.db.tx_run_rows(tx, p.finish()) {
+                    .Ok(rows) => rows,
+                    .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+                }
+                if probe_rows.len() > 0u64 && probe_rows[0].vals.len() == probe_cols.len() {
+                    let rejected: Vec<str> = []
+                    for i in 0u64..probe_cols.len() {
+                        match probe_rows[0].vals[i] {
+                            .Int(n) => if n != 0i64 {
+                                rejected.push(probe_cols[i].clone())
+                            },
+                            _ => {},
+                        }
+                    }
+                    if rejected.len() > 0u64 {
+                        return .Ok(.BlobRejected(rejected))
+                    }
+                }
+            }
+            if order_terms.len() > 0u64 && is_pg {
+                match lock_table_share_for_read(tx, access.clone()) {
+                    .Ok(_) => {},
+                    .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+                }
+                let p = sql.begin(900u64 + order_terms.len() * 6u64, 3072u64)
+                p.lit("WITH RECURSIVE coltypes(attname, oid, typname, typbasetype, typtype, typelem, typlen) AS (SELECT a.attname, t.oid, t.typname, t.typbasetype, t.typtype, t.typelem, t.typlen FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid WHERE a.attrelid = to_regclass(quote_ident(")
+                p.push_val(sql.Val.Text(access.table.clone()))
+                p.lit(")) AND a.attnum > 0 AND NOT a.attisdropped AND (")
+                for i in 0u64..order_terms.len() {
+                    if i > 0u64 {
+                        p.lit(" OR ")
+                    }
+                    p.lit("a.attname = ")
+                    p.push_val(sql.Val.Text(order_terms[i].column.clone()))
+                }
+                p.lit(") UNION ALL SELECT ct.attname, t.oid, t.typname, t.typbasetype, t.typtype, t.typelem, t.typlen FROM coltypes ct JOIN pg_type t ON t.oid = ct.typbasetype WHERE ct.typbasetype <> 0), elemtypes(attname, oid, typname, typbasetype, typtype) AS (SELECT ct.attname, et.oid, et.typname, et.typbasetype, et.typtype FROM coltypes ct JOIN pg_type et ON et.oid = ct.typelem WHERE ct.typbasetype = 0 AND ct.typlen = -1 UNION ALL SELECT e.attname, t.oid, t.typname, t.typbasetype, t.typtype FROM elemtypes e JOIN pg_type t ON t.oid = e.typbasetype WHERE e.typbasetype <> 0) SELECT ct.attname, ct.typname, CASE WHEN EXISTS (SELECT 1 FROM pg_opclass oc WHERE oc.opcdefault AND oc.opcmethod = (SELECT oid FROM pg_am WHERE amname = 'btree') AND (oc.opcintype = ct.oid OR (ct.typtype = 'e' AND oc.opcintype = to_regtype('anyenum')) OR (ct.typtype = 'r' AND oc.opcintype = to_regtype('anyrange')) OR (ct.typtype = 'm' AND oc.opcintype = to_regtype('anymultirange')) OR (ct.typlen = -1 AND EXISTS (SELECT 1 FROM elemtypes eb WHERE eb.attname = ct.attname AND eb.typbasetype = 0 AND (oc.opcintype = eb.oid OR (eb.typtype = 'e' AND oc.opcintype = to_regtype('anyenum')) OR (eb.typtype = 'r' AND oc.opcintype = to_regtype('anyrange')) OR (eb.typtype = 'm' AND oc.opcintype = to_regtype('anymultirange')) OR EXISTS (SELECT 1 FROM pg_cast epc JOIN pg_type ett ON ett.oid = epc.casttarget WHERE epc.castsource = eb.oid AND epc.castmethod = 'b' AND epc.castcontext = 'i' AND (oc.opcintype = ett.oid OR (ett.typtype = 'e' AND oc.opcintype = to_regtype('anyenum')) OR (ett.typtype = 'r' AND oc.opcintype = to_regtype('anyrange')) OR (ett.typtype = 'm' AND oc.opcintype = to_regtype('anymultirange'))))))) OR EXISTS (SELECT 1 FROM pg_cast pc JOIN pg_type tt ON tt.oid = pc.casttarget WHERE pc.castsource = ct.oid AND pc.castmethod = 'b' AND pc.castcontext = 'i' AND (oc.opcintype = tt.oid OR (tt.typtype = 'e' AND oc.opcintype = to_regtype('anyenum')) OR (tt.typtype = 'r' AND oc.opcintype = to_regtype('anyrange')) OR (tt.typtype = 'm' AND oc.opcintype = to_regtype('anymultirange')))))) THEN 1 ELSE 0 END, COALESCE((SELECT eb.typname FROM elemtypes eb WHERE eb.attname = ct.attname AND eb.typbasetype = 0 LIMIT 1), '') FROM coltypes ct WHERE ct.typbasetype = 0")
+                let type_rows = match matron.internal.db.tx_run_rows(tx, p.finish()) {
+                    .Ok(rows) => rows,
+                    .Err(_) => return .Err(matron.internal.base.DbFailure {}),
+                }
+                let rejected: Vec<str> = []
+                for i in 0u64..order_terms.len() {
+                    let live_type: str = ""
+                    let elem_type: str = ""
+                    let orderable: bool = false
+                    let found_col: bool = false
+                    for r in 0u64..type_rows.len() {
+                        if type_rows[r].vals.len() >= 4u64 {
+                            match type_rows[r].vals[0].clone() {
+                                .Text(name) => if name == order_terms[i].column {
+                                    found_col = true
+                                    match type_rows[r].vals[1].clone() {
+                                        .Text(t) => live_type = t.clone(),
+                                        _ => {},
+                                    }
+                                    match type_rows[r].vals[2].clone() {
+                                        .Int(n) => orderable = n != 0i64,
+                                        _ => {},
+                                    }
+                                    match type_rows[r].vals[3].clone() {
+                                        .Text(t) => elem_type = t.clone(),
+                                        _ => {},
+                                    }
+                                },
+                                _ => {},
+                            }
+                        }
+                    }
+                    if !found_col || live_type.len() == 0u64 {
+                        return .Err(matron.internal.base.DbFailure {})
+                    }
+                    if order_terms[i].probe_blob && (std.text.eq_ignore_ascii_case(live_type.clone(), "bytea")
+                        || std.text.eq_ignore_ascii_case(live_type.clone(), "_bytea")
+                        || std.text.eq_ignore_ascii_case(elem_type, "bytea")) {
+                        rejected.push(order_terms[i].column.clone())
+                    }
+                    if !orderable {
+                        live_cast[i] = true
+                    }
+                }
+                if rejected.len() > 0u64 {
+                    return .Ok(.BlobRejected(rejected))
+                }
+            }
+            let b = sql.begin(10u64 + search_cols.len() * 2u64 + order_terms.len() * 3u64, 160u64)
+            b.lit("SELECT ")
+            for i in 0u64..cols.len() {
+                if i > 0u64 {
+                    b.lit(", ")
+                }
+                b.push_ident(cols[i])
+            }
+            b.lit(" FROM ")
+            b.push_ident(access.table)
+            if term is .Some(t) && search_cols.len() > 0u64 {
+                push_search_filter(mut b, search_cols, t)
+                push_scope_and(mut b, access)
+            } else {
+                push_scope_where(mut b, access)
+            }
+            if order_terms.len() > 0u64 {
+                b.lit(" ORDER BY ")
+                for i in 0u64..order_terms.len() {
+                    if i > 0u64 {
+                        b.lit(", ")
+                    }
+                    if live_cast[i] {
+                        b.lit("CAST(")
+                        b.push_ident(order_terms[i].column)
+                        b.lit(" AS TEXT)")
+                    } else {
+                        b.push_ident(order_terms[i].column)
+                    }
+                    if order_terms[i].descending {
+                        b.lit(" DESC")
+                    } else {
+                        b.lit(" ASC")
+                    }
+                    if order_terms[i].nullable {
+                        b.lit(" NULLS LAST")
+                    }
+                }
+            }
+            b.lit(" LIMIT ")
+            b.push_val(sql.Val.Int(limit.to_i64()))
+            b.lit(" OFFSET ")
+            b.push_val(sql.Val.Int(offset.to_i64()))
+            match matron.internal.db.tx_run_rows(tx, b.finish()) {
+                .Ok(rows) => .Ok(.Rows(rows)),
+                .Err(_) => .Err(matron.internal.base.DbFailure {}),
+            }
+        })?
+    } catch {
+        _ => .Err(matron.internal.base.DbFailure {}),
     }
-    b.lit(" LIMIT ")
-    b.push_val(sql.Val.Int(limit.to_i64()))
-    b.lit(" OFFSET ")
-    b.push_val(sql.Val.Int(offset.to_i64()))
-    matron.internal.db.run_rows(b.finish())
+    outcome
 }
 
 /// Count rows with optional search across `search_cols`.

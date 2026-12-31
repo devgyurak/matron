@@ -76,10 +76,14 @@ test "given access for creating, when rows are listed or counted, then it is ref
         setup_access_items()?
         let create = full_access(.Create, "access_items")?
         // When
-        let rows = matron.internal.rows.list_rows(create, ["name"], [], .None, ["id"], 10u64, 0u64)
+        let order: Vec<matron.internal.base.SortTerm> = [matron.internal.base.SortTerm { column: "id", descending: false }]
+        let rows_refused = match matron.internal.rows.list_rows(create, ["name"], [], .None, order.view_of(), 10u64, 0u64) {
+            .Err(_) => true,
+            _ => false,
+        }
         let count = matron.internal.rows.count_rows(create, [], .None)
         // Then
-        assert rows is .Err(_)
+        assert rows_refused
         assert count is .Err(_)
     }
 }

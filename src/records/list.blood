@@ -24,17 +24,42 @@ priv fn parse_positive_page(text: str) -> Option<u64> {
 priv struct ListQuery {
     priv term: Option<str>,
     priv page: u64,
+    priv sort: Option<matron.internal.base.SortTerm>,
 }
 
-pub fn parse_list_query(req: http.Request) -> Option<ListQuery> {
+priv fn parse_sort(m: matron.Model, raw: str, is_pg: bool) -> Option<matron.internal.base.SortTerm> {
+    if raw.len() == 0u64 {
+        return .None
+    }
+    let descending: bool = raw.starts_with("-")
+    let name: str = if descending {
+        raw[1u64..raw.len()].clone()
+    } else {
+        raw.clone()
+    }
+    if name.len() == 0u64 || !matron.internal.model.list_column_sortable(m, name.clone(), is_pg) {
+        return .None
+    }
+    .Some(matron.internal.base.SortTerm { column: name, descending })
+}
+
+pub fn parse_list_query(req: http.Request, m: matron.Model, is_pg: bool) -> Option<ListQuery> {
     let pairs: Vec<(str, str)> = matron.internal.web.query_pairs(req) ?? return .None
     let term: Option<str> = .None
     let page_text: Option<str> = .None
+    let sort_text: Option<str> = .None
+    let sort_seen: bool = false
     for i in 0u64..pairs.len() {
         if pairs[i].0 == "q" {
             term = .Some(pairs[i].1.clone())
         } else if pairs[i].0 == "page" {
             page_text = .Some(pairs[i].1.clone())
+        } else if pairs[i].0 == "sort" {
+            if sort_seen {
+                return .None
+            }
+            sort_seen = true
+            sort_text = .Some(pairs[i].1.clone())
         }
     }
     let page: u64 = match page_text {
@@ -44,9 +69,16 @@ pub fn parse_list_query(req: http.Request) -> Option<ListQuery> {
             .None => return .None,
         },
     }
+    let sort: Option<matron.internal.base.SortTerm> = match sort_text {
+        .None => .None,
+        .Some(raw) => match parse_sort(m, raw, is_pg) {
+            .Some(term) => .Some(term),
+            .None => return .None,
+        },
+    }
     let clean_term: Option<str> = match term {
         .Some(q) => if q.len() == 0u64 { .None } else { .Some(move q) },
         .None => .None,
     }
-    .Some(ListQuery { term: clean_term, page })
+    .Some(ListQuery { term: clean_term, page, sort })
 }

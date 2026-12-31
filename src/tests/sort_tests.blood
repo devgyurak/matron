@@ -1,0 +1,619 @@
+/// List sorting tests through the public screens.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "sort_items")
+priv struct SortItem {
+    priv id: i64,
+    priv name: str,
+    priv note: Option<str>,
+    priv kind: str,
+    priv code: str,
+}
+
+priv layer SortSite: Site {
+    fn models() -> Vec<Model> {
+        let s = SortItem.c()
+        [
+            matron.model<SortItem>(.{
+                list: [
+                    matron.col(s.id),
+                    matron.col(s.name).align(.Right),
+                    matron.col(s.note),
+                    matron.cell(s.kind, { kind => html"<i>$kind</i>" }),
+                    matron.cell(s.code, { code => html"<b>$code</b>" }).sortable(true),
+                ],
+                search: [matron.col(s.name)],
+                page_size: 2u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer SortDefaultSite: Site {
+    fn models() -> Vec<Model> {
+        let s = SortItem.c()
+        [
+            matron.model<SortItem>(.{
+                list: [matron.col(s.id), matron.col(s.name), matron.col(s.note)],
+                order: [matron.desc(s.name), matron.asc(s.id)],
+                page_size: 2u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(Copy)
+priv struct SortJson {}
+
+impl sql.Table for SortJson {
+    fn table_name() -> str { "sort_json" }
+    fn pk_column() -> str { "id" }
+    fn table() -> sql.Query { sql.frag("sort_json") }
+    fn cols() -> sql.Query { sql.frag("id, payload") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("id, payload") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "id", sql_type: "BIGINT", nullable: false, primary_key: true, unique: true, default_expr: .None },
+            sql.ColumnDef { name: "payload", sql_type: "JSON", nullable: false, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
+priv layer SortDefaultBlobSite: Site {
+    fn models() -> Vec<Model> {
+        let s = SortItem.c()
+        [
+            matron.model<SortItem>(.{
+                list: [matron.col(s.id), matron.col(s.name), matron.col(s.note)],
+                order: [matron.desc(s.note)],
+                page_size: 2u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer SortTwoBlobSite: Site {
+    fn models() -> Vec<Model> {
+        let s = SortItem.c()
+        [
+            matron.model<SortItem>(.{
+                list: [matron.col(s.id), matron.col(s.name), matron.col(s.note)],
+                order: [matron.asc(s.name), matron.asc(s.note)],
+                page_size: 2u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "sort_blob_keys")
+priv struct SortBlobKeyItem {
+    @sql.Table(pk: true)
+    priv key: str,
+    priv name: str,
+}
+
+priv layer SortBlobKeySite: Site {
+    fn models() -> Vec<Model> {
+        let b = SortBlobKeyItem.c()
+        [
+            matron.model<SortBlobKeyItem>(.{
+                list: [matron.col(b.key), matron.col(b.name)],
+                order: [matron.asc(b.key)],
+                page_size: 20u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(Copy)
+priv struct SortNoPk {}
+
+impl sql.Table for SortNoPk {
+    fn table_name() -> str { "sort_no_pk" }
+    fn pk_column() -> str { "" }
+    fn table() -> sql.Query { sql.frag("sort_no_pk") }
+    fn cols() -> sql.Query { sql.frag("label, note") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("label, note") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "label", sql_type: "TEXT", nullable: true, primary_key: false, unique: false, default_expr: .None },
+            sql.ColumnDef { name: "note", sql_type: "TEXT", nullable: true, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
+priv layer SortNoPkSite: Site {
+    fn models() -> Vec<Model> {
+        let label = sql.internal.derive_col<str>("sort_no_pk", "label")
+        let note = sql.internal.derive_col<str>("sort_no_pk", "note")
+        [
+            matron.model<SortNoPk>(.{
+                list: [matron.col(label), matron.col(note)],
+                order: [matron.asc(note)],
+                page_size: 20u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer SortDescIdSite: Site {
+    fn models() -> Vec<Model> {
+        let s = SortItem.c()
+        [
+            matron.model<SortItem>(.{
+                list: [matron.col(s.id), matron.col(s.name), matron.col(s.note)],
+                order: [matron.asc(s.note), matron.desc(s.id)],
+                page_size: 2u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer SortPartialBlobSite: Site {
+    fn models() -> Vec<Model> {
+        let s = SortItem.c()
+        [
+            matron.model<SortItem>(.{
+                list: [matron.col(s.id), matron.col(s.name), matron.col(s.note)],
+                order: [matron.desc(s.name), matron.asc(s.note)],
+                page_size: 2u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer SortJsonSite: Site {
+    fn models() -> Vec<Model> {
+        let id = sql.internal.derive_col<i64>("sort_json", "id")
+        let payload = sql.internal.derive_col<str>("sort_json", "payload")
+        [
+            matron.model<SortJson>(.{
+                list: [matron.col(id), matron.col(payload)],
+                page_size: 20u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer SortOptInSite: Site {
+    fn models() -> Vec<Model> {
+        let s = SortItem.c()
+        [
+            matron.model<SortItem>(.{
+                list: [matron.col(s.id), matron.col(s.note).sortable(true)],
+                page_size: 20u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer SortScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        .Some(sql.ne(SortItem.c().id, 2i64))
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer SortIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "sort-1", label: "Sort Tester" })
+    }
+}
+
+priv layer SortFailScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> fails { AuthError } {
+        fail AuthError { message: "scope down" }
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv fn sort_get(path: str) -> http.TestRes needs { App } {
+    http.call_req(http.TestReq.get(path))
+}
+
+priv fn sort_body(res: http.TestRes) -> str {
+    res.body_text() ?? ""
+}
+
+test "given rows, when the list sorts ascending, then names appear in ascending order" {
+    // Given
+    provide { SortSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, 'Beta', 'n', 'b', 'c1'), (2, 'Alpha', 'n', 'a', 'c2'), (3, 'Gamma', 'n', 'g', 'c3')")?
+        // When
+        let res = sort_get("/sort_items?sort=name")
+        let body = sort_body(res)
+        let first = std.text.find(body, "Alpha")?
+        let second = std.text.find(body, "Beta")?
+        // Then
+        assert res.status == 200u16
+        assert first < second
+        assert body.contains("<th class=\"matron-align-right\" aria-sort=\"ascending\"><a href=\"/sort_items?sort=-name&amp;page=1\">Name</a></th>")
+        assert body.contains("<th>Kind</th>")
+        assert !body.contains("sort=kind")
+    }
+}
+
+test "given rows, when the list sorts descending, then names appear in descending order" {
+    // Given
+    provide { SortSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, 'Beta', 'n', 'b', 'c1'), (2, 'Alpha', 'n', 'a', 'c2'), (3, 'Gamma', 'n', 'g', 'c3')")?
+        // When
+        let res = sort_get("/sort_items?sort=-name")
+        let body = sort_body(res)
+        let first = std.text.find(body, "Gamma")?
+        let second = std.text.find(body, "Beta")?
+        // Then
+        assert res.status == 200u16
+        assert first < second
+        assert body.contains("aria-sort=\"descending\"")
+        assert body.contains("sort=name")
+    }
+}
+
+test "given NULL values, when the list sorts either direction, then NULL rows are last" {
+    // Given
+    provide { SortSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, 'NullRow', NULL, 'x', 'c1'), (2, 'AlphaRow', 'a', 'a', 'c2'), (3, 'ZuluRow', 'z', 'z', 'c3')")?
+        // When
+        let asc_res = sort_get("/sort_items?sort=note&page=1")
+        let asc_last = sort_get("/sort_items?sort=note&page=2")
+        let desc_res = sort_get("/sort_items?sort=-note&page=1")
+        let desc_last = sort_get("/sort_items?sort=-note&page=2")
+        let asc_body = sort_body(asc_res)
+        let asc_last_body = sort_body(asc_last)
+        let desc_body = sort_body(desc_res)
+        let desc_last_body = sort_body(desc_last)
+        let asc_first = std.text.find(asc_body, "AlphaRow")?
+        let asc_second = std.text.find(asc_body, "ZuluRow")?
+        let desc_first = std.text.find(desc_body, "ZuluRow")?
+        let desc_second = std.text.find(desc_body, "AlphaRow")?
+        // Then
+        assert asc_res.status == 200u16
+        assert asc_last.status == 200u16
+        assert desc_res.status == 200u16
+        assert desc_last.status == 200u16
+        assert asc_first < asc_second
+        assert desc_first < desc_second
+        assert !asc_body.contains("NullRow") && asc_last_body.contains("NullRow")
+        assert !desc_body.contains("NullRow") && desc_last_body.contains("NullRow")
+    }
+}
+
+test "given a duplicate name, when pages are requested, then the primary key keeps the order stable" {
+    // Given
+    provide { SortSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); CREATE INDEX sort_items_name_idx ON sort_items (name ASC, id DESC); INSERT INTO sort_items VALUES (1, 'Same', 'n', 'a', 'c1'), (2, 'Same', 'n', 'a', 'c2'), (3, 'Same', 'n', 'a', 'c3')")?
+        // When
+        let p1 = sort_get("/sort_items?sort=name&page=1")
+        let p2 = sort_get("/sort_items?sort=name&page=2")
+        let b1 = sort_body(p1)
+        let b2 = sort_body(p2)
+        // Then
+        assert p1.status == 200u16
+        assert p2.status == 200u16
+        assert b1.contains("/sort_items/1") && b1.contains("/sort_items/2")
+        assert b2.contains("/sort_items/3") && !b2.contains("/sort_items/1")
+        assert b1.contains("sort=name") && b2.contains("sort=name")
+    }
+}
+
+test "given a configured default order, when the list opens, then rows follow that order" {
+    // Given
+    provide { SortDefaultSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, 'Alpha', 'n', 'a', 'c1'), (2, 'Beta', 'n', 'b', 'c2'), (3, 'Gamma', 'n', 'g', 'c3')")?
+        // When
+        let res = sort_get("/sort_items")
+        let body = sort_body(res)
+        let first = std.text.find(body, "Gamma")?
+        let second = std.text.find(body, "Beta")?
+        // Then
+        assert res.status == 200u16
+        assert first < second
+    }
+}
+
+test "given an unknown sort column, when the list is requested, then it is 400" {
+    // Given
+    provide { SortSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL)")?
+        // When
+        let res = sort_get("/sort_items?sort=missing")
+        // Then
+        assert res.status == 400u16
+    }
+}
+
+test "given a table column hidden from the list, when sorting by it is requested, then it is 400" {
+    // Given
+    provide { SortDefaultSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL)")?
+        // When
+        let res = sort_get("/sort_items?sort=kind")
+        // Then
+        assert res.status == 400u16
+    }
+}
+
+test "given a custom cell that did not opt in, when sorting by it is requested, then it is 400" {
+    // Given
+    provide { SortSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL)")?
+        // When
+        let res = sort_get("/sort_items?sort=kind")
+        // Then
+        assert res.status == 400u16
+    }
+}
+
+test "given the same sort parameter twice, when the list is requested, then it is 400" {
+    // Given
+    provide { SortSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL)")?
+        // When
+        let res = sort_get("/sort_items?sort=name&sort=-name")
+        // Then
+        assert res.status == 400u16
+    }
+}
+
+test "given search and sort, when pages are requested, then pager links keep both values" {
+    // Given
+    provide { SortSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, 'Tea one', 'n', 't', 'c1'), (2, 'Tea two', 'n', 't', 'c2'), (3, 'Tea three', 'n', 't', 'c3')")?
+        // When
+        let p1 = sort_get("/sort_items?q=Tea&sort=-name&page=1")
+        let p2 = sort_get("/sort_items?q=Tea&sort=-name&page=2")
+        let b1 = sort_body(p1)
+        let b2 = sort_body(p2)
+        // Then
+        assert p1.status == 200u16
+        assert p2.status == 200u16
+        assert b1.contains("<a class=\"matron-button\" rel=\"next\" href=\"/sort_items?q=Tea&amp;sort=-name&amp;page=2\">Next</a>")
+        assert b2.contains("<a class=\"matron-button\" rel=\"prev\" href=\"/sort_items?q=Tea&amp;sort=-name&amp;page=1\">Previous</a>")
+        assert b1.contains("<input type=\"hidden\" name=\"sort\" value=\"-name\">")
+        assert b1.contains("href=\"/sort_items?sort=-name&amp;page=1\">Clear</a>")
+    }
+}
+
+test "given a failing scope, when known and unknown sort values are requested, then both answer 503" {
+    // Given
+    provide { SortSite, SortIdentity, SortFailScopePolicy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL)")?
+        // When
+        let known = sort_get("/sort_items?sort=name")
+        let unknown = sort_get("/sort_items?sort=missing")
+        // Then
+        assert known.status == 503u16
+        assert unknown.status == 503u16
+    }
+}
+
+test "given a configured default order whose column holds a BLOB, when the list opens, then it falls back to the key" {
+    // Given
+    provide { SortDefaultBlobSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, 'First', 'text', 'a', 'c1'), (2, 'Second', X'F0', 'b', 'c2')")?
+        // When
+        let res = sort_get("/sort_items")
+        let body = sort_body(res)
+        let first = std.text.find(body, "/sort_items/1")?
+        let second = std.text.find(body, "/sort_items/2")?
+        // Then
+        assert res.status == 200u16
+        assert first < second
+        assert !body.contains("cannot be used")
+        assert !body.contains("sort=note")
+    }
+}
+
+test "given a BLOB only in a row outside the scope, when sorting by the column, then rows render" {
+    // Given
+    provide { SortSite, SortIdentity, SortScopePolicy, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, 'Visible', 'text', 'a', 'c1'), (2, 'Hidden', X'F0', 'b', 'c2')")?
+        // When
+        let res = sort_get("/sort_items?sort=note")
+        let body = sort_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Visible")
+        assert !body.contains("Hidden")
+    }
+}
+
+test "given a BLOB only in a row outside the search result, when sorting by the column, then rows render" {
+    // Given
+    provide { SortSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, 'Tea', 'text', 'a', 'c1'), (2, 'Other', X'F0', 'b', 'c2')")?
+        // When
+        let res = sort_get("/sort_items?q=Tea&sort=note")
+        let body = sort_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Tea")
+        assert !body.contains("Other")
+    }
+}
+
+test "given an opted-in sort column holding a BLOB, when sorting by it, then rows render" {
+    // Given
+    provide { SortOptInSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, 'First', X'F0', 'a', 'c1'), (2, 'Second', 'text', 'b', 'c2')")?
+        // When
+        let res = sort_get("/sort_items?sort=note")
+        let body = sort_body(res)
+        let second = std.text.find(body, "/sort_items/2")?
+        let first = std.text.find(body, "/sort_items/1")?
+        // Then
+        assert res.status == 200u16
+        assert second < first
+    }
+}
+
+test "given two default-order columns holding BLOBs, when the list opens, then both headers lose their sort links" {
+    // Given
+    provide { SortTwoBlobSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, X'F0', X'80', 'a', 'c1'), (2, 'text', 'text', 'b', 'c2')")?
+        // When
+        let res = sort_get("/sort_items")
+        let body = sort_body(res)
+        // Then
+        assert res.status == 200u16
+        assert !body.contains("sort=name")
+        assert !body.contains("sort=note")
+    }
+}
+
+test "given only one default-order column holding a BLOB, when the list opens, then the other order term is kept" {
+    // Given
+    provide { SortPartialBlobSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, 'Alpha', X'F0', 'a', 'c1'), (2, 'Beta', 'b', 'b', 'c2'), (3, 'Gamma', 'g', 'g', 'c3')")?
+        // When
+        let res = sort_get("/sort_items")
+        let body = sort_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Gamma") && body.contains("Beta")
+        assert !body.contains("Alpha")
+        assert !body.contains("sort=note")
+    }
+}
+
+test "given a descending key sort, when pages are requested, then rows run from the largest key" {
+    // Given
+    provide { SortSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, 'One', 'n', 'a', 'c1'), (2, 'Two', 'n', 'b', 'c2'), (3, 'Three', 'n', 'c', 'c3')")?
+        // When
+        let p1 = sort_get("/sort_items?sort=-id&page=1")
+        let p2 = sort_get("/sort_items?sort=-id&page=2")
+        let b1 = sort_body(p1)
+        let b2 = sort_body(p2)
+        // Then
+        assert p1.status == 200u16 && p2.status == 200u16
+        assert std.text.find(b1, "/sort_items/3")? < std.text.find(b1, "/sort_items/2")?
+        assert b2.contains("/sort_items/1")
+    }
+}
+
+test "given a rejected default-order term and descending key, when the list opens, then the key stays descending" {
+    // Given
+    provide { SortDescIdSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, 'One', X'F0', 'a', 'c1'), (2, 'Two', 'n', 'b', 'c2'), (3, 'Three', 'n', 'c', 'c3')")?
+        // When
+        let res = sort_get("/sort_items")
+        let body = sort_body(res)
+        // Then
+        assert res.status == 200u16
+        assert std.text.find(body, "/sort_items/3")? < std.text.find(body, "/sort_items/2")?
+    }
+}
+
+test "given a BLOB primary key under a default order, when the list opens, then it uses implicit key order" {
+    // Given
+    provide { SortBlobKeySite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_blob_keys (key TEXT PRIMARY KEY, name TEXT NOT NULL); INSERT INTO sort_blob_keys VALUES (X'F0', 'Blob key'), ('a', 'Text key')")?
+        // When
+        let res = sort_get("/sort_blob_keys")
+        let body = sort_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Blob key") && body.contains("Text key")
+    }
+}
+
+test "given a keyless model whose only default-order column holds a BLOB, when the list opens, then rows still render" {
+    // Given
+    provide { SortNoPkSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_no_pk (label TEXT, note TEXT); INSERT INTO sort_no_pk VALUES ('One', X'F0'), ('Two', 'z')")?
+        // When
+        let res = sort_get("/sort_no_pk")
+        let body = sort_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("One") && body.contains("Two")
+    }
+}
+
+test "given a SQLite TEXT column holding a BLOB, when sorting by it is requested, then it is 400" {
+    // Given
+    provide { SortSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, 'One', X'F0', 'a', 'c1'), (2, 'Two', 'text', 'b', 'c2')")?
+        // When
+        let res = sort_get("/sort_items?sort=note")
+        // Then
+        assert res.status == 400u16
+    }
+}
+
+test "given a JSON-declared column on SQLite, when sorting by it is requested, then rows are ordered" {
+    // Given
+    provide { SortJsonSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_json (id INTEGER PRIMARY KEY, payload JSON); INSERT INTO sort_json VALUES (1, '{\"v\":\"beta\"}'), (2, '{\"v\":\"alpha\"}')")?
+        // When
+        let res = sort_get("/sort_json?sort=payload")
+        let body = sort_body(res)
+        let first = std.text.find(body, "alpha")?
+        let second = std.text.find(body, "beta")?
+        // Then
+        assert res.status == 200u16
+        assert first < second
+        assert body.contains("/sort_json?sort=-payload")
+    }
+}
+
+test "given a sortable custom cell, when sorting by it is requested, then rows are ordered" {
+    // Given
+    provide { SortSite, SortIdentity, Policy.ReadOnly, std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE sort_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, kind TEXT NOT NULL, code TEXT NOT NULL); INSERT INTO sort_items VALUES (1, 'One', 'n', 'x', 'zzz'), (2, 'Two', 'n', 'x', 'aaa')")?
+        // When
+        let res = sort_get("/sort_items?sort=code")
+        let body = sort_body(res)
+        let first = std.text.find(body, "Two")?
+        let second = std.text.find(body, "One")?
+        // Then
+        assert res.status == 200u16
+        assert first < second
+    }
+}

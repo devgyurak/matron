@@ -77,14 +77,53 @@ priv fn list_cell(m: matron.Model, ci: u64, row: matron.internal.base.DbRow) -> 
     inner
 }
 
-priv fn list_header(m: matron.Model, ci: u64) -> html.Html {
+priv fn list_header(
+    m: matron.Model,
+    ci: u64,
+    term: Option<str>,
+    effective_sort: Option<matron.internal.base.SortTerm>,
+    sort_links: bool,
+    is_pg: bool,
+    blocked: [str],
+) -> html.Html {
     let c = m.list[ci]
     let label = matron.internal.model.list_label(m, ci)
     let cls: str = align_class(c.align)
-    if cls.len() > 0u64 {
-        html"<th class=\"$cls\">$label</th>"
+    let is_blocked: bool = false
+    for i in 0u64..blocked.len() {
+        if blocked[i] == c.name {
+            is_blocked = true
+        }
+    }
+    let sortable: bool = sort_links && !is_blocked
+        && matron.internal.model.list_column_sortable(m, c.name.clone(), is_pg)
+    if !sortable {
+        if cls.len() > 0u64 {
+            return html"<th class=\"$cls\">$label</th>"
+        }
+        return html"<th>$label</th>"
+    }
+    let active: bool = match effective_sort.clone() {
+        .Some(e) => e.column == c.name,
+        .None => false,
+    }
+    let active_desc: bool = match effective_sort {
+        .Some(e) => e.descending,
+        .None => false,
+    }
+    let target_desc: bool = if active { !active_desc } else { false }
+    let target = matron.internal.base.SortTerm { column: c.name.clone(), descending: target_desc }
+    let href: str = list_url(m.meta.table, term, .Some(target), 1u64)
+    let aria: str = if active {
+        if active_desc { "descending" } else { "ascending" }
     } else {
-        html"<th>$label</th>"
+        "none"
+    }
+    let link: html.Html = html"<a href=\"$href\">$label</a>"
+    if cls.len() > 0u64 {
+        html"<th class=\"$cls\" aria-sort=\"$aria\">$link</th>"
+    } else {
+        html"<th aria-sort=\"$aria\">$link</th>"
     }
 }
 

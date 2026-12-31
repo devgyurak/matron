@@ -192,6 +192,7 @@ A row outside someone's scope is missing from lists, search, detail pages, choic
 |---|---|
 | Name, logo, accent colour, extra CSS | `matron.Theme` |
 | Column labels, alignment and cells | `matron.col`, `matron.cell` |
+| List sorting, default order and sortable cells | `matron.col(...).sortable(...)`, `matron.asc`, `matron.desc`, `order` in `matron.model` |
 | Form fields | `matron.input`, `matron.widget`, `matron.choices`, `matron.foreign_key` |
 | Extra areas around the screens | `matron.Views` |
 | Buttons that run your code on a row | `matron.action`, `matron.Actions` |

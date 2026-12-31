@@ -85,6 +85,43 @@ impl sql.Table for RegBlobPk {
     fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
 }
 
+@derive(Copy)
+priv struct RegJson {}
+
+impl sql.Table for RegJson {
+    fn table_name() -> str { "reg_json" }
+    fn pk_column() -> str { "id" }
+    fn table() -> sql.Query { sql.frag("reg_json") }
+    fn cols() -> sql.Query { sql.frag("id, payload") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("id, payload") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "id", sql_type: "BIGINT", nullable: false, primary_key: true, unique: true, default_expr: .None },
+            sql.ColumnDef { name: "payload", sql_type: "JSON", nullable: false, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
+@derive(Copy)
+priv struct RegPoint {}
+
+impl sql.Table for RegPoint {
+    fn table_name() -> str { "reg_point" }
+    fn pk_column() -> str { "id" }
+    fn table() -> sql.Query { sql.frag("reg_point") }
+    fn cols() -> sql.Query { sql.frag("id, location, stage") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("id, location, stage") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "id", sql_type: "BIGINT", nullable: false, primary_key: true, unique: true, default_expr: .None },
+            sql.ColumnDef { name: "location", sql_type: "POINT", nullable: false, primary_key: false, unique: false, default_expr: .None },
+            sql.ColumnDef { name: "stage", sql_type: "pipeline_stage", nullable: false, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
 priv layer RegBadSite: Site {
     fn models() -> Vec<Model> {
         let u = RegUser.c()
@@ -461,4 +498,212 @@ test "given a foreign key field with an empty target table, when models validate
     let message = reg_named_message(m)
     // Then
     assert message.contains("needs a target table")
+}
+
+test "given plain and cell columns, when a model is built, then only plain columns start sortable" {
+    // Given
+    let u = RegUser.c()
+    let plain = matron.col(u.email)
+    let custom = matron.cell(u.role, { role => html"<b>$role</b>" })
+    let opted = matron.cell(u.nick, { nick => html"<b>$nick</b>" }).sortable(true)
+    let forbidden = matron.col(u.id).sortable(false)
+    // When
+    let m = matron.model<RegUser>(.{ list: [plain, custom, opted, forbidden] })
+    // Then
+    assert matron.internal.model.list_column_sortable(m, "email", false)
+    assert !matron.internal.model.list_column_sortable(m, "role", false)
+    assert matron.internal.model.list_column_sortable(m, "nick", false)
+    assert !matron.internal.model.list_column_sortable(m, "id", false)
+}
+
+test "given a default order on a hidden column, when models validate, then startup names and refuses it" {
+    // Given
+    let u = RegUser.c()
+    let m = matron.model<RegUser>(.{ list: [matron.col(u.id)], order: [matron.desc(u.email)] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("email")
+    assert message.contains("list")
+}
+
+test "given a default order on an unsortable cell, when models validate, then startup refuses it" {
+    // Given
+    let u = RegUser.c()
+    let cell = matron.cell(u.email, { email => html"<b>$email</b>" })
+    let m = matron.model<RegUser>(.{ list: [matron.col(u.id), cell], order: [matron.asc(u.email)] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("email")
+    assert message.contains("not sortable")
+}
+
+test "given the same default order column twice, when models validate, then startup refuses it" {
+    // Given
+    let u = RegUser.c()
+    let m = matron.model<RegUser>(.{ list: [matron.col(u.id), matron.col(u.email)], order: [matron.asc(u.email), matron.desc(u.email)] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("email")
+    assert message.contains("registered twice")
+}
+
+test "given a default order that places the primary key before another term, when models validate, then startup refuses it" {
+    // Given
+    let u = RegUser.c()
+    let m = matron.model<RegUser>(.{ list: [matron.col(u.id), matron.col(u.email)], order: [matron.desc(u.id), matron.asc(u.email)] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("id")
+    assert message.contains("must be last")
+}
+
+test "given a default order from another table, when models validate, then startup names both tables" {
+    // Given
+    let u = RegUser.c()
+    let o = RegOrder.c()
+    let m = matron.model<RegUser>(.{ list: [matron.col(u.id)], order: [matron.asc(o.id)] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("reg_orders")
+    assert message.contains("reg_users")
+}
+
+test "given a plain binary column, when a model is built, then sorting is off by default and needs opt-in" {
+    // Given
+    let key = sql.internal.derive_col<Vec<u8>>("reg_blob_pk", "key")
+    let name_col = sql.internal.derive_col<str>("reg_blob_pk", "name")
+    // When
+    let plain = matron.model<RegBlobPk>(.{ list: [matron.col(name_col), matron.col(key)] })
+    let opted = matron.model<RegBlobPk>(.{ list: [matron.col(name_col), matron.col(key).sortable(true)] })
+    // Then
+    assert !matron.internal.model.list_column_sortable(plain, "key", false)
+    assert matron.internal.model.list_column_sortable(opted, "key", false)
+}
+
+test "given a binary column in the default order, when models validate, then startup refuses it" {
+    // Given
+    let key = sql.internal.derive_col<Vec<u8>>("reg_blob_pk", "key")
+    let name_col = sql.internal.derive_col<str>("reg_blob_pk", "name")
+    let m = matron.model<RegBlobPk>(.{ list: [matron.col(key), matron.col(name_col)], order: [matron.asc(key)] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("key")
+    assert message.contains("not sortable")
+}
+
+test "given a PostgreSQL point column and a pipeline enum, when validated, then only the point type is unsortable" {
+    // Given
+    let id = sql.internal.derive_col<i64>("reg_point", "id")
+    let location = sql.internal.derive_col<str>("reg_point", "location")
+    let stage = sql.internal.derive_col<str>("reg_point", "stage")
+    let m = matron.model<RegPoint>(.{ list: [matron.col(id), matron.col(location), matron.col(stage)] })
+    // When
+    let point_ok = matron.internal.model.list_column_sortable(m, "location", true)
+    let stage_ok = matron.internal.model.list_column_sortable(m, "stage", true)
+    let needs_dialect = matron.internal.model.models_need_dialect_validation([m.clone()])
+    // Then
+    assert !point_ok
+    assert stage_ok
+    assert needs_dialect
+}
+
+test "given the same list column with conflicting sort settings, when models validate, then startup refuses it" {
+    // Given
+    let u = RegUser.c()
+    let m = matron.model<RegUser>(.{
+        list: [
+            matron.cell(u.email, { email => html"<b>$email</b>" }).sortable(false),
+            matron.cell(u.email, { email => html"<i>$email</i>" }).sortable(true),
+        ],
+    })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("email")
+    assert message.contains("different sort settings")
+}
+
+test "given a plain column and a forbidden cell for it, when a model is built, then the explicit setting wins" {
+    // Given
+    let u = RegUser.c()
+    // When
+    let m = matron.model<RegUser>(.{
+        list: [
+            matron.col(u.email),
+            matron.cell(u.email, { email => html"<b>$email</b>" }).sortable(false),
+        ],
+    })
+    // Then
+    assert matron.internal.model.validate_models([m.clone()]) is .None
+    assert !matron.internal.model.list_column_sortable(m, "email", false)
+}
+
+test "given a cell and an explicit sortable plain column for it, when a model is built, then the explicit setting wins" {
+    // Given
+    let u = RegUser.c()
+    // When
+    let m = matron.model<RegUser>(.{
+        list: [
+            matron.cell(u.email, { email => html"<b>$email</b>" }),
+            matron.col(u.email).sortable(true),
+        ],
+    })
+    // Then
+    assert matron.internal.model.validate_models([m.clone()]) is .None
+    assert matron.internal.model.list_column_sortable(m, "email", false)
+}
+
+test "given a sortable point column, when validated for PostgreSQL, then startup refuses it" {
+    // Given
+    let id = sql.internal.derive_col<i64>("reg_point", "id")
+    let location = sql.internal.derive_col<str>("reg_point", "location")
+    let m = matron.model<RegPoint>(.{ list: [matron.col(id), matron.col(location).sortable(true)] })
+    // When
+    let pg_error = matron.internal.model.validate_models_for([m.clone()], true)
+    let sqlite_error = matron.internal.model.validate_models_for([m], false)
+    // Then
+    let message: str = match pg_error {
+        .Some(text) => move text,
+        .None => "",
+    }
+    assert message.contains("location")
+    assert message.contains("cannot be sorted")
+    assert sqlite_error is .None
+}
+
+test "given an unorderable JSON column, when validated for PostgreSQL, then it is not sortable by default" {
+    // Given
+    let id = sql.internal.derive_col<i64>("reg_json", "id")
+    let payload = sql.internal.derive_col<str>("reg_json", "payload")
+    let m = matron.model<RegJson>(.{ list: [matron.col(id), matron.col(payload)] })
+    // When
+    let pg_sortable = matron.internal.model.list_column_sortable(m, "payload", true)
+    let sqlite_sortable = matron.internal.model.list_column_sortable(m, "payload", false)
+    // Then
+    assert !pg_sortable
+    assert sqlite_sortable
+}
+
+test "given an unorderable JSON column with sort opt-in, when validated for PostgreSQL, then startup refuses it" {
+    // Given
+    let id = sql.internal.derive_col<i64>("reg_json", "id")
+    let payload = sql.internal.derive_col<str>("reg_json", "payload")
+    let m = matron.model<RegJson>(.{ list: [matron.col(id), matron.col(payload).sortable(true)] })
+    // When
+    let pg_error = matron.internal.model.validate_models_for([m.clone()], true)
+    let sqlite_error = matron.internal.model.validate_models_for([m], false)
+    // Then
+    let message: str = match pg_error {
+        .Some(text) => move text,
+        .None => "",
+    }
+    assert message.contains("payload")
+    assert message.contains("cannot be sorted")
+    assert sqlite_error is .None
 }

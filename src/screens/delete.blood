@@ -98,7 +98,8 @@ priv fn render_impact_group(
                     }
                 }
                 if table_rows.len() > 0u64 {
-                    let table_html: html.Html = render_list_table(model, table_rows)
+                    let empty_blocked: Vec<str> = []
+                    let table_html: html.Html = render_list_table(model, table_rows, .None, .None, false, false, empty_blocked.view_of())
                     parts.push(html"$heading<p class=\"matron-muted\">$count_text</p>$table_html")
                 } else {
                     parts.push(html"$heading<p class=\"matron-muted\">$count_text</p>")

@@ -310,7 +310,7 @@ test "given a list, when it renders, then the menu marks the table and names are
         // Then
         assert body.contains("<a href=\"/menu_items\" aria-current=\"page\">Menu items</a>")
         assert body.contains("<a href=\"/menu_secrets\">Menu secrets</a>")
-        assert body.contains("<th>Full name</th>")
+        assert body.contains(">Full name</a>")
     }
 }
 

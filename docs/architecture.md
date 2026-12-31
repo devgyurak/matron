@@ -99,7 +99,7 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 | Route | Screen |
 | --- | --- |
 | `GET /` | Start screen: tables the principal may read, each with "New" where they may create |
-| `GET /{table}` | List with `q` search and `page` pagination |
+| `GET /{table}` | List with `q` search, `sort` and `page` pagination |
 | `GET /{table}/{id}` | Detail of one row by a path-safe primary key |
 | `GET /{table}/row?id=...` | Detail for any key, including `%`, `/`, trailing dots or non-ASCII |
 | `GET /~matron/{table}/new` | New-row form, or `403` when the model has no `form` columns |
@@ -128,9 +128,49 @@ change-log row are written in one transaction; a failed log insert rolls the cha
   supports one primary key; composite database keys are not representable. Edit, Delete and
   custom-action buttons appear on detail only when the row is also inside the corresponding
   Update/Delete row scope, so a visible row does not offer links that answer `404`.
-- Lists order by the primary key only, so hidden columns never affect order and only the key must
-  be sortable. Tables without a unique key, and ties inside a composite key, have no tiebreaker
-  and may change order between pages; Matron does not promise stable pagination for them.
+- Lists sort only by columns registered in `list`. `matron.col` columns are sortable by default
+  except binary columns; `matron.cell` columns are not sortable unless `.sortable(true)` is set,
+  so a cell that hides part of a value cannot reveal it through order. Binary columns also need
+  `.sortable(true)` because their default cell shows only a byte count. On SQLite a non-opted-in
+  sort is also refused with `400` when any visible row stores a BLOB in the sorted column, because
+  SQLite's dynamic storage classes let a declared TEXT column hold bytes. That check and the page
+  query run in one read-only transaction, probe all checked sort terms in one scan, and skip the
+  implicit primary-key tiebreaker; an opted-in sort (`.sortable(true)`) skips the check and its
+  scan. On large SQLite tables a non-opted-in explicit or default sort pays that visible-row scan
+  on every list visit, even when an index serves the page query. PostgreSQL reads the live
+  column type (recursively following nested domains to their base type) and asks the catalog
+  whether the base type has a default B-tree operator class, handling polymorphic enum, range
+  and multirange classes, array element types and implicit binary-coercible casts such as `cidr`
+  to `inet`, in that transaction. A non-opted-in live `bytea` or `bytea[]`
+  column behind a `str` field is refused the same way. A live type without a B-tree operator
+  class is ordered through `CAST(... AS TEXT)` regardless of its declared type, while numeric,
+  enum, `citext` and arrays whose element type has a default B-tree class (or enum/range class)
+  keep their native order instead of sorting as text. A
+  requested `sort` whose column holds hidden bytes is `400`; a configured default order that
+  hits one drops only the rejected terms, keeping the other terms and the primary key's position.
+  A rejected primary key falls back to implicit key order; a model without a key uses no order
+  when nothing remains. PostgreSQL acquires `ACCESS SHARE` with a zero-row read for the catalog
+  check so concurrent DDL cannot change the type before the page query; this also works for
+  views, materialized views, foreign tables and column-level grants. At startup, known declared
+  unorderable base types
+  (`json`, `xml`, `jsonpath`, `point`, `line`, `lseg`, `box`, `path`, `polygon`, `circle`, `xid`,
+  `pg_snapshot`, `void`) are never sortable: their sort links are omitted and `.sortable(true)`
+  or a default order on one is refused. SQLite sorts those declared types normally. A model's
+  `order`
+  list sets the default order (`matron.asc`, `matron.desc`) and may use only listed sortable
+  columns; hidden columns are refused at startup, duplicate list columns with conflicting
+  explicit `.sortable(...)` settings are refused, and placing the primary key before another term
+  is refused because the key must be last. The request's `sort=column` or `sort=-column` overrides the default; an
+  unknown or unsortable column and a repeated `sort` parameter are `400`. Every term except the
+  primary key uses `NULLS LAST`, independent of the declared struct nullability; the primary key
+  is always the last term. On PostgreSQL a descending `NULLS LAST` term can sort matching rows
+  unless an index matches that order, which is accepted for stable null order on both databases.
+  Tables without a unique key keep
+  the same no-tiebreaker limit as before. On the list screen, header links toggle direction, the
+  active header carries `aria-sort`, and search and page links preserve `q` and `sort`;
+  delete-preview headers stay plain text. A sort link or a Clear link that keeps `sort` can still
+  answer `400` when visible SQLite rows hold a BLOB or a PostgreSQL column is `bytea` without
+  `.sortable(true)`; the link is rendered before those row values are checked.
 - Path parameters are percent-decoded once in `src/official/http.blood`, using segment decoding
   that preserves `+`. Generated detail links use `/{table}/{id}` only when the key is ASCII
   letters, digits, `_`, `-` and non-final `.`, excluding the reserved word `row`. Every other
@@ -374,7 +414,8 @@ Every query that reads or writes an application table is listed here. Each takes
 | Path | Entry point | App-table query | Function in `matron.internal.rows` |
 | --- | --- | --- | --- |
 | List | `screen_list` | Count rows with optional search | `count_rows` |
-| List | `screen_list` | One page with optional search and order | `list_rows` |
+| List | `screen_list` | One page with optional search, validated sort terms and the same-snapshot SQLite BLOB check | `list_rows` |
+| List | `screen_list` | Zero-row `ACCESS SHARE` read before the PostgreSQL catalog type check | `list_rows` |
 | Detail | `screen_detail` | One row by primary key | `detail_row` |
 | Version read (edit GET/POST) | `screen_edit_get`, `screen_edit_post` | One row by primary key plus its revision | `detail_row_revision` |
 | Update | `screen_edit_post` | Lock and read the old row, update columns, verify the stored key, bump revision and log | `write_update` |
@@ -578,8 +619,9 @@ key.
   `Policy.allows_page(who, page)` defaults to deny and `Policy.Full` allows it.
   `ReadOnlyTx` with `query_as`, `query_one`, `query_opt`, `scalar`, `scalar_opt` are the page
   query surface.
-- `Model`, `ModelOptions` (`list`, `search`, `form`, `actions`, `page_size`), `Column`, `Align`, `col(c)`,
-  `cell(c, f)`, `input(c)`, `widget(c, f)`, `FormField`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`.
+- `Model`, `ModelOptions` (`list`, `search`, `form`, `actions`, `page_size`, `order`), `Column`,
+  `Column.sortable(allow)`, `Order`, `asc(c)`, `desc(c)`, `Align`, `col(c)`, `cell(c, f)`, `input(c)`,
+  `widget(c, f)`, `FormField`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`.
 - `Choice<T>`, `choice(value, label)`, `choices(c, items)`, `optional_choices(c, items)`,
   `foreign_key(c, target_key, target_label)`, `optional_foreign_key(c, target_key, target_label)`,
   `FK_DIRECT_LIMIT`, `FK_SEARCH_LIMIT`, `DELETE_IMPACT_LIMIT`, `DELETE_PREVIEW_ROWS`.
