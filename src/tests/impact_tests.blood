@@ -329,6 +329,7 @@ test "given cascades updates and an unregistered table, when delete preview rend
         assert body.contains("rel_setdefault")
         assert body.contains("Keep Label")
         assert !body.contains("secret cascade note")
+        assert !body.contains("sort=")
         assert body.contains("type=\"submit\">Delete</button>")
     }
 }

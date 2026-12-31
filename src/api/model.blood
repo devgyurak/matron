@@ -40,6 +40,82 @@ pub fn validate_pages(pages: Vec<matron.Page>) -> Option<str> {
     .None
 }
 
+priv fn column_sql_type(meta: matron.internal.base.TableMeta, name: str) -> str {
+    for i in 0u64..meta.columns.len() {
+        if meta.columns[i].name == name {
+            return meta.columns[i].sql_type.clone()
+        }
+    }
+    ""
+}
+
+priv fn column_is_pk(meta: matron.internal.base.TableMeta, name: str) -> bool {
+    match meta.pk {
+        .Some(pk) => pk == name,
+        .None => false,
+    }
+}
+
+priv fn sql_type_base(sql_type: str) -> str {
+    let upper: str = std.text.ascii_upper_str(sql_type).trim().clone()
+    let bs: [u8] = upper
+    let cut: u64 = bs.len()
+    for i in 0u64..bs.len() {
+        if cut == bs.len() && (bs[i] == '(' || bs[i] == '[') {
+            cut = i
+        }
+    }
+    let trimmed: str = upper[0u64..cut].trim().clone()
+    let tb: [u8] = trimmed
+    let dot: u64 = tb.len()
+    for i in 0u64..tb.len() {
+        if tb[i] == '.' {
+            dot = i + 1u64
+        }
+    }
+    if dot < tb.len() {
+        return trimmed[dot..tb.len()].trim().clone()
+    }
+    trimmed
+}
+
+priv fn sql_type_binary(sql_type: str) -> bool {
+    let base: str = sql_type_base(sql_type)
+    base == "BLOB" || base == "TINYBLOB" || base == "MEDIUMBLOB" || base == "LONGBLOB"
+        || base == "BYTEA" || base == "BINARY" || base == "VARBINARY"
+}
+
+priv fn sql_type_unorderable(sql_type: str, is_pg: bool) -> bool {
+    if !is_pg {
+        return false
+    }
+    let base: str = sql_type_base(sql_type)
+    base == "JSON" || base == "XML" || base == "JSONPATH" || base == "POINT" || base == "LINE"
+        || base == "LSEG" || base == "BOX" || base == "PATH" || base == "POLYGON"
+        || base == "CIRCLE" || base == "XID" || base == "PG_SNAPSHOT" || base == "VOID"
+}
+
+/// Whether a list column can be sorted without checking the database dialect.
+pub fn column_sortable_base(meta: matron.internal.base.TableMeta, c: matron.Column) -> bool {
+    let sql_type: str = column_sql_type(meta, c.name.clone())
+    if sql_type.len() == 0u64 {
+        return false
+    }
+    match c.sortable {
+        .Some(allow) => allow,
+        .None => c.renderer is .None && !sql_type_binary(sql_type),
+    }
+}
+
+/// Whether a list column can be used in ORDER BY for the current database dialect.
+pub fn column_sortable_for(meta: matron.internal.base.TableMeta, c: matron.Column, is_pg: bool) -> bool {
+    let sql_type: str = column_sql_type(meta, c.name.clone())
+    if sql_type.len() == 0u64 || sql_type_unorderable(sql_type, is_pg) {
+        return false
+    }
+    column_sortable_base(meta, c)
+}
+
 priv fn column_error(meta: matron.internal.base.TableMeta, c: matron.Column) -> Option<str> {
     if c.table != meta.table {
         return .Some("column `${c.name}` belongs to table `${c.table}`, not `${meta.table}`")
@@ -66,6 +142,28 @@ pub fn first_column_error(meta: matron.internal.base.TableMeta, cols: Vec<matron
         }
     }
     found
+}
+
+/// List columns reject conflicting explicit sort settings for the same column. Search lists have
+/// no sort meaning and keep the ordinary column checks.
+pub fn first_list_error(meta: matron.internal.base.TableMeta, cols: Vec<matron.Column>, start: Option<str>) -> Option<str> {
+    let found: Option<str> = first_column_error(meta, cols.clone(), start)
+    if found is .Some { .. } {
+        return found
+    }
+    for i in 0u64..cols.len() {
+        for j in 0u64..i {
+            if cols[j].table == cols[i].table && cols[j].name == cols[i].name {
+                match (cols[j].sortable.clone(), cols[i].sortable.clone()) {
+                    (.Some(a), .Some(b)) => if a != b {
+                        return .Some("column `${cols[i].name}` is listed twice with different sort settings")
+                    },
+                    _ => {},
+                }
+            }
+        }
+    }
+    .None
 }
 
 priv fn choice_field_error(f: matron.FormField) -> Option<str> {
@@ -207,6 +305,71 @@ pub fn first_action_error(
     found
 }
 
+priv fn order_error(
+    meta: matron.internal.base.TableMeta,
+    list: Vec<matron.Column>,
+    o: matron.Order,
+) -> Option<str> {
+    if o.table != meta.table {
+        return .Some("order column `${o.name}` belongs to table `${o.table}`, not `${meta.table}`")
+    }
+    let known: bool = false
+    for i in 0u64..meta.columns.len() {
+        if meta.columns[i].name == o.name {
+            known = true
+        }
+    }
+    if !known {
+        return .Some("order column `${o.name}` is not a column of table `${meta.table}`")
+    }
+    match list_effective_sortable(meta, list.clone(), o.name.clone()) {
+        .Some(v) => if v {
+            .None
+        } else {
+            .Some("order column `${o.name}` is not sortable")
+        },
+        .None => .Some("order column `${o.name}` must be registered in the list columns of model `${meta.table}`"),
+    }
+}
+
+pub fn first_order_error(
+    meta: matron.internal.base.TableMeta,
+    list: Vec<matron.Column>,
+    orders: Vec<matron.Order>,
+    start: Option<str>,
+) -> Option<str> {
+    let found: Option<str> = start.clone()
+    if found is .Some { .. } {
+        return found
+    }
+    for i in 0u64..orders.len() {
+        if found is .None {
+            let err = order_error(meta, list, orders[i].clone())
+            if err is .Some { .. } {
+                found = err
+            }
+            for j in 0u64..i {
+                if orders[j].name == orders[i].name && found is .None {
+                    found = .Some("order column `${orders[i].name}` is registered twice")
+                }
+            }
+        }
+    }
+    if found is .None {
+        match meta.pk {
+            .Some(pk_name) => {
+                for i in 0u64..orders.len() {
+                    if orders[i].name == pk_name && i + 1u64 < orders.len() {
+                        found = .Some("order column `${pk_name}` must be last in the default order")
+                    }
+                }
+            },
+            .None => {},
+        }
+    }
+    found
+}
+
 pub fn has_actions(m: matron.Model) -> bool {
     m.actions.len() > 0u64
 }
@@ -224,11 +387,53 @@ pub fn action_find(m: matron.Model, name: str) -> Option<matron.ModelAction> {
     .None
 }
 
-/// First startup validation error among the registered models, naming the offending column.
+/// First static registration error among the registered models, naming the offending column.
 pub fn validate_models(models: Vec<matron.Model>) -> Option<str> {
     for i in 0u64..models.len() {
         if models[i].invalid is .Some(msg) {
             return .Some(msg.clone())
+        }
+    }
+    .None
+}
+
+/// Whether any list column declares a type whose sortability depends on the database dialect.
+pub fn models_need_dialect_validation(models: Vec<matron.Model>) -> bool {
+    for i in 0u64..models.len() {
+        let m = models[i]
+        for j in 0u64..m.list.len() {
+            let sql_type: str = column_sql_type(m.meta, m.list[j].name.clone())
+            if sql_type_unorderable(sql_type, true) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// First startup validation error for the database dialect, including unorderable column types.
+pub fn validate_models_for(models: Vec<matron.Model>, is_pg: bool) -> Option<str> {
+    if validate_models(models.clone()) is .Some(message) {
+        return .Some(message)
+    }
+    for i in 0u64..models.len() {
+        let m = models[i]
+        for j in 0u64..m.list.len() {
+            let c = m.list[j]
+            match c.sortable {
+                .Some(true) => if !column_sortable_for(m.meta, c, is_pg) {
+                    let sql_type: str = column_sql_type(m.meta, c.name.clone())
+                    return .Some("column `${c.name}` of type `${sql_type}` cannot be sorted")
+                },
+                _ => {},
+            }
+        }
+        for j in 0u64..m.order.len() {
+            let o = m.order[j]
+            let sortable: bool = list_column_sortable(m, o.name.clone(), is_pg)
+            if !sortable {
+                return .Some("order column `${o.name}` is not sortable")
+            }
         }
     }
     .None
@@ -363,4 +568,120 @@ pub fn list_label(m: matron.Model, ci: u64) -> str {
         .Some(label) => label.clone(),
         .None => column_name(m, c.name),
     }
+}
+
+priv fn list_effective_sortable(meta: matron.internal.base.TableMeta, list: Vec<matron.Column>, name: str) -> Option<bool> {
+    let explicit: Option<bool> = .None
+    let has_plain: bool = false
+    let found: bool = false
+    for i in 0u64..list.len() {
+        if list[i].name == name && list[i].table == meta.table {
+            found = true
+            match list[i].sortable {
+                .Some(v) => if explicit is .None {
+                    explicit = .Some(v)
+                },
+                .None => {},
+            }
+            if list[i].renderer is .None {
+                has_plain = true
+            }
+        }
+    }
+    if !found {
+        return Option<bool>.None
+    }
+    match explicit {
+        .Some(v) => .Some(v),
+        .None => {
+            let sql_type: str = column_sql_type(meta, name.clone())
+            .Some(has_plain && sql_type.len() > 0u64 && !sql_type_binary(sql_type))
+        },
+    }
+}
+
+pub fn list_column_sortable(m: matron.Model, name: str, is_pg: bool) -> bool {
+    let sql_type: str = column_sql_type(m.meta, name.clone())
+    if sql_type.len() == 0u64 || sql_type_unorderable(sql_type, is_pg) {
+        return false
+    }
+    match list_effective_sortable(m.meta, m.list.clone(), name) {
+        .Some(v) => v,
+        .None => false,
+    }
+}
+
+pub fn list_column_explicitly_sortable(m: matron.Model, name: str) -> bool {
+    for i in 0u64..m.list.len() {
+        if m.list[i].name == name {
+            match m.list[i].sortable {
+                .Some(true) => return true,
+                _ => {},
+            }
+        }
+    }
+    false
+}
+
+pub fn default_order_terms(m: matron.Model) -> Vec<matron.internal.base.SortTerm> {
+    let terms: Vec<matron.internal.base.SortTerm> = Vec.with_capacity<matron.internal.base.SortTerm>(m.order.len())
+    for i in 0u64..m.order.len() {
+        terms.push(matron.internal.base.SortTerm {
+            column: m.order[i].name.clone(),
+            descending: m.order[i].descending,
+            probe_blob: !list_column_explicitly_sortable(m, m.order[i].name.clone()),
+            nullable: !column_is_pk(m.meta, m.order[i].name.clone()),
+            live_check: true,
+        })
+    }
+    terms
+}
+
+/// Effective query order: the chosen term or the model default, with the primary key always last.
+pub fn order_terms(
+    m: matron.Model,
+    chosen: Option<matron.internal.base.SortTerm>,
+) -> Vec<matron.internal.base.SortTerm> {
+    let base: Vec<matron.internal.base.SortTerm> = match chosen {
+        .Some(term) => {
+            let one: Vec<matron.internal.base.SortTerm> = Vec.with_capacity<matron.internal.base.SortTerm>(1u64)
+            one.push(matron.internal.base.SortTerm {
+                column: term.column.clone(),
+                descending: term.descending,
+                probe_blob: !list_column_explicitly_sortable(m, term.column.clone()),
+                nullable: !column_is_pk(m.meta, term.column.clone()),
+                live_check: true,
+            })
+            one
+        },
+        .None => default_order_terms(m),
+    }
+    let terms: Vec<matron.internal.base.SortTerm> = Vec.with_capacity<matron.internal.base.SortTerm>(base.len() + 1u64)
+    let pk_term: Option<matron.internal.base.SortTerm> = .None
+    for i in 0u64..base.len() {
+        match m.meta.pk {
+            .Some(pk_name) => if base[i].column == pk_name {
+                if pk_term is .None {
+                    pk_term = .Some(base[i].clone())
+                }
+            } else {
+                terms.push(base[i].clone())
+            },
+            .None => terms.push(base[i].clone()),
+        }
+    }
+    match m.meta.pk {
+        .Some(pk_name) => match pk_term {
+            .Some(term) => terms.push(term),
+            .None => {
+                terms.push(matron.internal.base.SortTerm {
+                    column: pk_name.clone(),
+                    descending: false,
+                    nullable: false,
+                })
+            },
+        },
+        .None => {},
+    }
+    terms
 }

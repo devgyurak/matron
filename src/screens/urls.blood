@@ -9,7 +9,20 @@ pub fn page_url(name: str) -> str {
     "/~matron/page/${enc_part(name)}/show"
 }
 
-priv fn list_url(table: str, term: Option<str>, page: u64) -> str {
+priv fn sort_param(term: matron.internal.base.SortTerm) -> str {
+    if term.descending {
+        "-${term.column}"
+    } else {
+        term.column.clone()
+    }
+}
+
+priv fn list_url(
+    table: str,
+    term: Option<str>,
+    sort: Option<matron.internal.base.SortTerm>,
+    page: u64,
+) -> str {
     let out = "/"
     std.url.encode_component(mut out, table)
     out.push("?")
@@ -19,6 +32,12 @@ priv fn list_url(table: str, term: Option<str>, page: u64) -> str {
             std.url.encode_component(mut out, q)
             out.push("&")
         }
+    }
+    if sort is .Some(term) {
+        let param: str = sort_param(term)
+        out.push("sort=")
+        std.url.encode_component(mut out, param)
+        out.push("&")
     }
     out.push("page=")
     std.text.push_u64(mut out, page)

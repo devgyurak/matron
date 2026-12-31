@@ -45,6 +45,17 @@ pub struct TableMeta {
     pub columns: Vec<ColInfo>,
 }
 
+/// One resolved ORDER BY term. The column is always a registered, validated column name.
+/// `live_check` asks PostgreSQL to resolve the live type and decide native order or `CAST(... AS
+/// TEXT)`; `probe_blob` asks for the hidden-bytes check.
+pub struct SortTerm {
+    pub column: str,
+    pub descending: bool,
+    pub probe_blob: bool = false,
+    pub nullable: bool = true,
+    pub live_check: bool = false,
+}
+
 /// One allowed enum choice: form key, database value and display label.
 pub struct ChoiceEntry {
     pub key: str,

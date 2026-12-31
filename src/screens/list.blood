@@ -1,7 +1,11 @@
 /// Index and list screens.
 namespace matron.internal.screens
 
-priv fn search_form(m: matron.Model, term: Option<str>) -> html.Html {
+priv fn search_form(
+    m: matron.Model,
+    term: Option<str>,
+    sort: Option<matron.internal.base.SortTerm>,
+) -> html.Html {
     if m.search.len() == 0u64 {
         return html""
     }
@@ -10,20 +14,36 @@ priv fn search_form(m: matron.Model, term: Option<str>) -> html.Html {
         .None => "",
     }
     let path: str = "/${m.meta.table}"
+    let sort_html: html.Html = match sort.clone() {
+        .Some(term) => {
+            let param: str = sort_param(term)
+            html"<input type=\"hidden\" name=\"sort\" value=\"$param\">"
+        },
+        .None => html"",
+    }
+    let clear_href: str = list_url(m.meta.table, .None, sort, 1u64)
     let clear: html.Html = if value.len() > 0u64 {
-        html"<a href=\"$path\">Clear</a>"
+        html"<a href=\"$clear_href\">Clear</a>"
     } else {
         html""
     }
-    html"<form class=\"matron-search\" method=\"get\" action=\"$path\"><label>Search <input type=\"search\" name=\"q\" value=\"$value\"></label><button type=\"submit\">Search</button>$clear</form>"
+    html"<form class=\"matron-search\" method=\"get\" action=\"$path\"><label>Search <input type=\"search\" name=\"q\" value=\"$value\"></label>$sort_html<button type=\"submit\">Search</button>$clear</form>"
 }
 
-priv fn render_list_table(m: matron.Model, rows: Vec<matron.internal.base.DbRow>) -> html.Html {
+priv fn render_list_table(
+    m: matron.Model,
+    rows: Vec<matron.internal.base.DbRow>,
+    term: Option<str>,
+    effective_sort: Option<matron.internal.base.SortTerm>,
+    sort_links: bool,
+    is_pg: bool,
+    blocked: [str],
+) -> html.Html {
     let count: u64 = m.list.len()
     let open_col: bool = needs_open_column(m)
     let heads: Vec<html.Html> = []
     for ci in 0u64..count {
-        heads.push(list_header(m, ci))
+        heads.push(list_header(m, ci, term, effective_sort, sort_links, is_pg, blocked))
     }
     if open_col {
         heads.push(html"<th>Open</th>")
@@ -61,12 +81,24 @@ pub fn screen_list(
         .Ok(n) => n,
         .Err(res) => return res,
     }
-    let query = match matron.internal.records.parse_list_query(req) {
+    let .Some(access) = matron.internal.access.open(permit) else {
+        return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
+    }
+    let models_for_dialect: Vec<matron.Model> = [m.clone()]
+    let is_pg: bool = if matron.internal.model.models_need_dialect_validation(models_for_dialect) {
+        matron.internal.db.is_postgres()
+    } else {
+        false
+    }
+    let query = match matron.internal.records.parse_list_query(req, m, is_pg) {
         .Some(q) => q,
         .None => return gate_error_page(400u16, "Bad request", "The page number or query is invalid."),
     }
-    let .Some(access) = matron.internal.access.open(permit) else {
-        return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
+    let order = matron.internal.model.order_terms(m.clone(), query.sort.clone())
+    let effective_sort: Option<matron.internal.base.SortTerm> = if order.len() > 0u64 {
+        .Some(order[0].clone())
+    } else {
+        .None
     }
     let search_names = matron.internal.model.search_names(m)
     let term = query.term.clone()
@@ -87,39 +119,91 @@ pub fn screen_list(
     }
     let offset: u64 = if page == 0u64 { 0u64 } else { (page - 1u64) * size }
     let cols = matron.internal.model.columns_csv(m)
-    let order: Vec<str> = match m.meta.pk {
-        .Some(pk) => [pk.clone()],
-        .None => [],
-    }
+    let blocked: Vec<str> = []
     let rows: Vec<matron.internal.base.DbRow> = match matron.internal.rows.list_rows(
         access,
         cols.view_of(),
         search_names.view_of(),
-        query.term,
+        query.term.clone(),
         order.view_of(),
         size,
         offset,
     ) {
-        .Ok(rows) => rows,
+        .Ok(.Rows(rows)) => rows,
+        .Ok(.BlobRejected(columns)) => {
+            if query.sort is .Some {
+                return gate_error_page(400u16, "Bad request", "The sort column cannot be used.")
+            }
+            for bi in 0u64..columns.len() {
+                blocked.push(columns[bi].clone())
+            }
+            let fallback: Vec<matron.internal.base.SortTerm> = []
+            for oi in 0u64..order.len() {
+                let col = order[oi].column.clone()
+                let is_blocked: bool = false
+                for bi in 0u64..blocked.len() {
+                    if blocked[bi] == col {
+                        is_blocked = true
+                    }
+                }
+                if !is_blocked {
+                    fallback.push(order[oi].clone())
+                }
+            }
+            match m.meta.pk {
+                .Some(pk_name) => {
+                    let has_pk: bool = false
+                    for fi in 0u64..fallback.len() {
+                        if fallback[fi].column == pk_name {
+                            has_pk = true
+                        }
+                    }
+                    if !has_pk {
+                        fallback.push(matron.internal.base.SortTerm {
+                            column: pk_name.clone(),
+                            descending: false,
+                            probe_blob: false,
+                            nullable: false,
+                            live_check: false,
+                        })
+                    }
+                },
+                .None => {},
+            }
+            effective_sort = if fallback.len() > 0u64 { .Some(fallback[0].clone()) } else { .None }
+            match matron.internal.rows.list_rows(
+                access,
+                cols.view_of(),
+                search_names.view_of(),
+                query.term.clone(),
+                fallback.view_of(),
+                size,
+                offset,
+            ) {
+                .Ok(.Rows(rows)) => rows,
+                .Ok(.BlobRejected(_)) => return gate_error_page(400u16, "Bad request", "The sort column cannot be used."),
+                .Err(_) => return gate_error_page(500u16, "Database error", "The list could not be read."),
+            }
+        },
         .Err(_) => return gate_error_page(500u16, "Database error", "The list could not be read."),
     }
     let theme: matron.Theme = matron.Site.theme()
     let banner: html.Html = matron.Views.top_banner()
     let above: html.Html = matron.Views.above_list(m.meta.table)
-    let table_html = render_list_table(m, rows)
-    let search = search_form(m, query.term)
+    let table_html = render_list_table(m, rows, query.term.clone(), effective_sort, true, is_pg, blocked.view_of())
+    let search = search_form(m, query.term.clone(), query.sort.clone())
     let title: str = table_label(m.meta.table)
     let pager: html.Html = if total == 0u64 {
         html"<p class=\"matron-empty\">No rows.</p>"
     } else {
         let prev_link: html.Html = if page > 1u64 {
-            let href = list_url(m.meta.table, query.term, page - 1u64)
+            let href = list_url(m.meta.table, query.term.clone(), query.sort.clone(), page - 1u64)
             html"<a class=\"matron-button\" rel=\"prev\" href=\"$href\">Previous</a>"
         } else {
             html""
         }
         let next_link: html.Html = if page < pages {
-            let href = list_url(m.meta.table, query.term, page + 1u64)
+            let href = list_url(m.meta.table, query.term.clone(), query.sort.clone(), page + 1u64)
             html"<a class=\"matron-button\" rel=\"next\" href=\"$href\">Next</a>"
         } else {
             html""

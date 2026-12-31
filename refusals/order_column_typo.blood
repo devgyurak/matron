@@ -1,0 +1,15 @@
+/// Order registered with a misspelt column: unknown_field.
+/// expect: emial
+namespace matron.refusals
+
+@derive(sql.Table)
+@sql.Table(name: "refusal_order_items")
+priv struct RefusalOrderItem {
+    priv id: i64,
+    priv email: str,
+}
+
+priv fn bad() -> matron.Order {
+    let u = RefusalOrderItem.c()
+    matron.asc(u.emial)
+}

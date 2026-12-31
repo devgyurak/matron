@@ -1,0 +1,510 @@
+/// PostgreSQL sorting tests: live JSON-backed text casts, NULLS LAST and dialect startup checks.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "live_pg_sort_items")
+priv struct LivePgSortItem {
+    priv id: i64,
+    priv payload: str,
+    priv note: Option<str>,
+}
+
+priv layer LivePgSortSite: Site {
+    fn models() -> Vec<Model> {
+        let s = LivePgSortItem.c()
+        [
+            matron.model<LivePgSortItem>(.{
+                list: [matron.col(s.id), matron.col(s.payload), matron.col(s.note)],
+                page_size: 2u64,
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "live_pg_bytea_items")
+priv struct LivePgByteaItem {
+    priv id: i64,
+    priv payload: str,
+}
+
+priv layer LivePgByteaSite: Site {
+    fn models() -> Vec<Model> {
+        let b = LivePgByteaItem.c()
+        [
+            matron.model<LivePgByteaItem>(.{
+                list: [matron.col(b.id), matron.col(b.payload)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "live_pg_numeric_items")
+priv struct LivePgNumericItem {
+    priv id: i64,
+    priv amount: str,
+}
+
+priv layer LivePgNumericSite: Site {
+    fn models() -> Vec<Model> {
+        let n = LivePgNumericItem.c()
+        [
+            matron.model<LivePgNumericItem>(.{
+                list: [matron.col(n.id), matron.col(n.amount)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "live_pg_domain_items")
+priv struct LivePgDomainItem {
+    priv id: i64,
+    priv payload: str,
+}
+
+priv layer LivePgDomainSite: Site {
+    fn models() -> Vec<Model> {
+        let d = LivePgDomainItem.c()
+        [
+            matron.model<LivePgDomainItem>(.{
+                list: [matron.col(d.id), matron.col(d.payload)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "live_pg_bytea_order_items")
+priv struct LivePgByteaOrderItem {
+    priv id: i64,
+    priv payload: str,
+}
+
+priv layer LivePgByteaOrderSite: Site {
+    fn models() -> Vec<Model> {
+        let b = LivePgByteaOrderItem.c()
+        [
+            matron.model<LivePgByteaOrderItem>(.{
+                list: [matron.col(b.id), matron.col(b.payload)],
+                order: [matron.desc(b.payload)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(Copy)
+priv struct LivePgDoc {}
+
+impl sql.Table for LivePgDoc {
+    fn table_name() -> str { "live_pg_doc_items" }
+    fn pk_column() -> str { "id" }
+    fn table() -> sql.Query { sql.frag("live_pg_doc_items") }
+    fn cols() -> sql.Query { sql.frag("id, payload") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("id, payload") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "id", sql_type: "BIGINT", nullable: false, primary_key: true, unique: true, default_expr: .None },
+            sql.ColumnDef { name: "payload", sql_type: "live_pg_doc", nullable: false, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
+priv layer LivePgDocSite: Site {
+    fn models() -> Vec<Model> {
+        let id = sql.internal.derive_col<i64>("live_pg_doc_items", "id")
+        let payload = sql.internal.derive_col<str>("live_pg_doc_items", "payload")
+        [
+            matron.model<LivePgDoc>(.{
+                list: [matron.col(id), matron.col(payload).sortable(true)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "live_pg_pgtype_items")
+priv struct LivePgPgTypeItem {
+    priv id: i64,
+    priv payload: str,
+    priv network: str,
+    priv stage: str,
+    priv doc: str,
+    priv location: str,
+}
+
+priv layer LivePgPgTypeSite: Site {
+    fn models() -> Vec<Model> {
+        let t = LivePgPgTypeItem.c()
+        [
+            matron.model<LivePgPgTypeItem>(.{
+                list: [
+                    matron.col(t.id),
+                    matron.col(t.payload),
+                    matron.col(t.network),
+                    matron.col(t.stage),
+                    matron.col(t.doc),
+                    matron.col(t.location),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LivePgSortIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "live", label: "Live Tester" })
+    }
+}
+
+@derive(Copy)
+priv struct LivePgPoint {}
+
+impl sql.Table for LivePgPoint {
+    fn table_name() -> str { "live_pg_points" }
+    fn pk_column() -> str { "id" }
+    fn table() -> sql.Query { sql.frag("live_pg_points") }
+    fn cols() -> sql.Query { sql.frag("id, location") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("id, location") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "id", sql_type: "BIGINT", nullable: false, primary_key: true, unique: true, default_expr: .None },
+            sql.ColumnDef { name: "location", sql_type: "POINT", nullable: false, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
+priv layer LivePgPointSite: Site {
+    fn models() -> Vec<Model> {
+        let id = sql.internal.derive_col<i64>("live_pg_points", "id")
+        let location = sql.internal.derive_col<str>("live_pg_points", "location")
+        [
+            matron.model<LivePgPoint>(.{
+                list: [matron.col(id), matron.col(location).sortable(true)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@tag("live_pg")
+test "given PostgreSQL, when sorting a JSON-backed str field and a nullable column, then CAST and NULLS LAST apply" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LivePgSortSite,
+        LivePgSortIdentity,
+        Policy.ReadOnly,
+        App,
+    } {
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_sort_items; CREATE TABLE live_pg_sort_items (id BIGINT PRIMARY KEY, payload JSON NOT NULL, note TEXT)")?
+        sql.exec_script("INSERT INTO live_pg_sort_items (id, payload, note) VALUES (1, '{\"v\":\"beta\"}', 'b'), (2, '{\"v\":\"alpha\"}', NULL), (3, '{\"v\":\"gamma\"}', 'a')")?
+        let asc_res = http.call_req(http.TestReq.get("/live_pg_sort_items?sort=payload&page=1"))
+        let asc_body = asc_res.body_text() ?? ""
+        let asc_first = std.text.find(asc_body, "alpha")?
+        let asc_second = std.text.find(asc_body, "beta")?
+        let note_asc = http.call_req(http.TestReq.get("/live_pg_sort_items?sort=note&page=1"))
+        let note_asc_last = http.call_req(http.TestReq.get("/live_pg_sort_items?sort=note&page=2"))
+        let note_desc = http.call_req(http.TestReq.get("/live_pg_sort_items?sort=-note&page=1"))
+        let note_desc_last = http.call_req(http.TestReq.get("/live_pg_sort_items?sort=-note&page=2"))
+        let b_note_asc = note_asc.body_text() ?? ""
+        let b_note_asc_last = note_asc_last.body_text() ?? ""
+        let b_note_desc = note_desc.body_text() ?? ""
+        let b_note_desc_last = note_desc_last.body_text() ?? ""
+        // Then
+        assert asc_res.status == 200u16
+        assert asc_first < asc_second
+        assert note_asc.status == 200u16 && note_asc_last.status == 200u16
+        assert note_desc.status == 200u16 && note_desc_last.status == 200u16
+        assert b_note_asc.contains("/live_pg_sort_items/3") && b_note_asc.contains("/live_pg_sort_items/1")
+        assert b_note_asc.contains("/live_pg_sort_items/3")
+        assert std.text.find(b_note_asc, "/live_pg_sort_items/3")? < std.text.find(b_note_asc, "/live_pg_sort_items/1")?
+        assert b_note_asc_last.contains("/live_pg_sort_items/2")
+        assert b_note_desc.contains("/live_pg_sort_items/1") && b_note_desc.contains("/live_pg_sort_items/3")
+        assert std.text.find(b_note_desc, "/live_pg_sort_items/1")? < std.text.find(b_note_desc, "/live_pg_sort_items/3")?
+        assert b_note_desc_last.contains("/live_pg_sort_items/2")
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_sort_items")?
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL with a bytea column behind a str field, when sorting by it is requested, then it is 400" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LivePgByteaSite,
+        LivePgSortIdentity,
+        Policy.ReadOnly,
+        App,
+    } {
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_bytea_items; CREATE TABLE live_pg_bytea_items (id BIGINT PRIMARY KEY, payload BYTEA NOT NULL)")?
+        sql.exec_script("INSERT INTO live_pg_bytea_items (id, payload) VALUES (1, '\\xF0'::bytea), (2, '\\x80'::bytea)")?
+        let res = http.call_req(http.TestReq.get("/live_pg_bytea_items?sort=payload"))
+        // Then
+        assert res.status == 400u16
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_bytea_items")?
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL with a NUMERIC column behind a str field, when sorting by it, then numeric order is kept" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LivePgNumericSite,
+        LivePgSortIdentity,
+        Policy.ReadOnly,
+        App,
+    } {
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_numeric_items; CREATE TABLE live_pg_numeric_items (id BIGINT PRIMARY KEY, amount NUMERIC NOT NULL)")?
+        sql.exec_script("INSERT INTO live_pg_numeric_items (id, amount) VALUES (1, 100), (2, 20), (3, 9)")?
+        let res = http.call_req(http.TestReq.get("/live_pg_numeric_items?sort=amount"))
+        let body = res.body_text() ?? ""
+        // Then
+        assert res.status == 200u16
+        assert std.text.find(body, "/live_pg_numeric_items/3")? < std.text.find(body, "/live_pg_numeric_items/2")?
+        assert std.text.find(body, "/live_pg_numeric_items/2")? < std.text.find(body, "/live_pg_numeric_items/1")?
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_numeric_items")?
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL with a bytea domain behind a str field, when sorting by it, then it is 400" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LivePgDomainSite,
+        LivePgSortIdentity,
+        Policy.ReadOnly,
+        App,
+    } {
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_domain_items; DROP DOMAIN IF EXISTS live_pg_d2 CASCADE; DROP DOMAIN IF EXISTS live_pg_d1 CASCADE; CREATE DOMAIN live_pg_d1 AS bytea; CREATE DOMAIN live_pg_d2 AS live_pg_d1; CREATE TABLE live_pg_domain_items (id BIGINT PRIMARY KEY, payload live_pg_d2 NOT NULL)")?
+        sql.exec_script("INSERT INTO live_pg_domain_items (id, payload) VALUES (1, '\\xF0'), (2, '\\x80')")?
+        let res = http.call_req(http.TestReq.get("/live_pg_domain_items?sort=payload"))
+        // Then
+        assert res.status == 400u16
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_domain_items; DROP DOMAIN IF EXISTS live_pg_d2; DROP DOMAIN IF EXISTS live_pg_d1")?
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL with a default order over bytea, when the list opens, then primary key order is used" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LivePgByteaOrderSite,
+        LivePgSortIdentity,
+        Policy.ReadOnly,
+        App,
+    } {
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_bytea_order_items; CREATE TABLE live_pg_bytea_order_items (id BIGINT PRIMARY KEY, payload BYTEA NOT NULL)")?
+        sql.exec_script("INSERT INTO live_pg_bytea_order_items (id, payload) VALUES (1, '\\x80'::bytea), (2, '\\xF0'::bytea)")?
+        let res = http.call_req(http.TestReq.get("/live_pg_bytea_order_items"))
+        let body = res.body_text() ?? ""
+        // Then
+        assert res.status == 200u16
+        assert std.text.find(body, "/live_pg_bytea_order_items/1")? < std.text.find(body, "/live_pg_bytea_order_items/2")?
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_bytea_order_items")?
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL with a custom declared type over json, when sorting by it, then it is cast to text" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LivePgDocSite,
+        LivePgSortIdentity,
+        Policy.ReadOnly,
+        App,
+    } {
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_doc_items; DROP DOMAIN IF EXISTS live_pg_doc CASCADE; CREATE DOMAIN live_pg_doc AS json; CREATE TABLE live_pg_doc_items (id BIGINT PRIMARY KEY, payload live_pg_doc NOT NULL)")?
+        sql.exec_script("INSERT INTO live_pg_doc_items (id, payload) VALUES (1, '{\"v\":\"beta\"}'), (2, '{\"v\":\"alpha\"}')")?
+        let res = http.call_req(http.TestReq.get("/live_pg_doc_items?sort=payload"))
+        let body = res.body_text() ?? ""
+        // Then
+        assert res.status == 200u16
+        assert std.text.find(body, "alpha")? < std.text.find(body, "beta")?
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_doc_items; DROP DOMAIN IF EXISTS live_pg_doc")?
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL arrays cidr and enum behind str fields, when sorting by them, then native order is kept" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LivePgPgTypeSite,
+        LivePgSortIdentity,
+        Policy.ReadOnly,
+        App,
+    } {
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_pgtype_items; DROP TYPE IF EXISTS live_pg_stage; CREATE TYPE live_pg_stage AS ENUM ('b', 'a'); CREATE TABLE live_pg_pgtype_items (id BIGINT PRIMARY KEY, payload INTEGER[] NOT NULL, network CIDR NOT NULL, stage live_pg_stage NOT NULL, doc XML NOT NULL, location POINT NOT NULL)")?
+        sql.exec_script("INSERT INTO live_pg_pgtype_items (id, payload, network, stage, doc, location) VALUES (1, '{10}', '10.0.0.0/8', 'a', '<b/>', '(3,4)'), (2, '{9}', '9.0.0.0/8', 'b', '<a/>', '(1,2)')")?
+        let arrays = http.call_req(http.TestReq.get("/live_pg_pgtype_items?sort=payload"))
+        let cidrs = http.call_req(http.TestReq.get("/live_pg_pgtype_items?sort=network"))
+        let enums = http.call_req(http.TestReq.get("/live_pg_pgtype_items?sort=stage"))
+        let docs = http.call_req(http.TestReq.get("/live_pg_pgtype_items?sort=doc"))
+        let points = http.call_req(http.TestReq.get("/live_pg_pgtype_items?sort=location"))
+        let b_arrays = arrays.body_text() ?? ""
+        let b_cidrs = cidrs.body_text() ?? ""
+        let b_enums = enums.body_text() ?? ""
+        let b_docs = docs.body_text() ?? ""
+        let b_points = points.body_text() ?? ""
+        // Then
+        assert arrays.status == 200u16
+        assert std.text.find(b_arrays, "/live_pg_pgtype_items/2")? < std.text.find(b_arrays, "/live_pg_pgtype_items/1")?
+        assert cidrs.status == 200u16
+        assert std.text.find(b_cidrs, "/live_pg_pgtype_items/2")? < std.text.find(b_cidrs, "/live_pg_pgtype_items/1")?
+        assert enums.status == 200u16
+        assert std.text.find(b_enums, "/live_pg_pgtype_items/2")? < std.text.find(b_enums, "/live_pg_pgtype_items/1")?
+        assert docs.status == 200u16
+        assert std.text.find(b_docs, "/live_pg_pgtype_items/2")? < std.text.find(b_docs, "/live_pg_pgtype_items/1")?
+        assert points.status == 200u16
+        assert std.text.find(b_points, "/live_pg_pgtype_items/2")? < std.text.find(b_points, "/live_pg_pgtype_items/1")?
+        sql.exec_script("DROP TABLE IF EXISTS live_pg_pgtype_items; DROP TYPE IF EXISTS live_pg_stage")?
+    }
+}
+
+@tag("live_pg")
+test "given PostgreSQL and a sortable point column, when app routes compile, then startup refuses it" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    // When
+    let result = try {
+        provide {
+            std.sys.Net.Live,
+            std.sys.Dns.Live,
+            std.sys.Poll.Live,
+            std.sys.Clock.Live,
+            std.sys.Random.Live,
+            std.sys.TlsRoots.Live,
+            tls.Unaudited,
+            crypto.Unaudited,
+            sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+            LivePgPointSite,
+            LivePgSortIdentity,
+            Policy.ReadOnly,
+            App,
+        } {
+            let _ = http.compile_app()?
+            false
+        }
+    } catch {
+        http.RouteConflict.InvalidPattern { reason, .. } => {
+            reason.contains("location") && reason.contains("cannot be sorted")
+        },
+        http.RouteConflict.Duplicate { .. } => { assert false; false },
+        http.RouteConflict.AmbiguousParam { .. } => { assert false; false },
+        http.RouteConflict.AmbiguousAffix { .. } => { assert false; false },
+        http.RouteConflict.DuplicateRouteId { .. } => { assert false; false },
+        http.RouteConflict.BacktrackLimitExceeded { .. } => { assert false; false },
+        _ => ?,
+    }
+    // Then
+    assert result
+}

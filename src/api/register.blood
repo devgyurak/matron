@@ -47,6 +47,14 @@ pub struct Column {
     priv label: Option<str>,
     priv align: Align,
     priv renderer: Option<matron.internal.model.Renderer>,
+    priv sortable: Option<bool> = .None,
+}
+
+/// One default list sort term.
+pub struct Order {
+    priv table: str,
+    priv name: str,
+    priv descending: bool,
 }
 
 /// Named-field options accepted by `matron.model<T>(.{ ... })`.
@@ -56,6 +64,7 @@ pub struct ModelOptions {
     pub form: Vec<FormField> = [],
     pub actions: Vec<ModelAction> = [],
     pub page_size: u64 = DEFAULT_PAGE_SIZE,
+    pub order: Vec<Order> = [],
 }
 
 /// One registered model, with the metadata needed by the list, search and detail screens.
@@ -66,6 +75,7 @@ pub struct Model {
     priv form: Vec<FormField>,
     priv actions: Vec<ModelAction>,
     priv page_size: u64,
+    priv order: Vec<Order>,
     priv invalid: Option<str>,
 }
 
@@ -79,6 +89,31 @@ pub fn Column.align(move c: Column, a: Align) -> Column {
     Column { align: a, ..c }
 }
 
+/// Allow or forbid sorting the list by this column. Plain `col` columns are sortable by default,
+/// except binary and unorderable database types; custom `cell` columns are not sortable unless
+/// this enables them.
+pub fn Column.sortable(move c: Column, allow: bool) -> Column {
+    Column { sortable: .Some(allow), ..c }
+}
+
+/// Ascending default order term for a column registered in `list`.
+pub fn asc<T>(c: sql.Col<T>) -> Order {
+    Order {
+        table: matron.internal.db.col_table(c),
+        name: matron.internal.db.col_name(c),
+        descending: false,
+    }
+}
+
+/// Descending default order term for a column registered in `list`.
+pub fn desc<T>(c: sql.Col<T>) -> Order {
+    Order {
+        table: matron.internal.db.col_table(c),
+        name: matron.internal.db.col_name(c),
+        descending: true,
+    }
+}
+
 /// Register a column with default rendering.
 pub fn col<T>(c: sql.Col<T>) -> Column {
     Column {
@@ -87,10 +122,11 @@ pub fn col<T>(c: sql.Col<T>) -> Column {
         label: .None,
         align: Align.Left,
         renderer: .None,
+        sortable: .None,
     }
 }
 
-/// Register a column with a custom cell function for its type.
+/// Register a column with a custom cell function for its type. Sortable only with `.sortable(true)`.
 pub fn cell<T: matron.internal.model.Cell>(c: sql.Col<T>, f: fn(T) -> html.Html) -> Column {
     Column {
         table: matron.internal.db.col_table(c),
@@ -98,6 +134,7 @@ pub fn cell<T: matron.internal.model.Cell>(c: sql.Col<T>, f: fn(T) -> html.Html)
         label: .None,
         align: Align.Left,
         renderer: .Some(T.make_renderer(f)),
+        sortable: .None,
     }
 }
 
@@ -110,7 +147,7 @@ pub fn model<T: sql.Table>(move options: ModelOptions) -> Model {
     } else {
         .None
     }
-    let invalid: Option<str> = matron.internal.model.first_column_error(meta, options.list, base_invalid)
+    let invalid: Option<str> = matron.internal.model.first_list_error(meta, options.list, base_invalid)
     let invalid2: Option<str> = matron.internal.model.first_column_error(meta, options.search, invalid)
     let invalid3: Option<str> = matron.internal.model.first_form_error(meta, options.form, invalid2)
     let invalid4: Option<str> = if options.form.len() > 0u64 && meta.pk is .None {
@@ -121,6 +158,7 @@ pub fn model<T: sql.Table>(move options: ModelOptions) -> Model {
         invalid3
     }
     let invalid5: Option<str> = matron.internal.model.first_action_error(meta, options.actions.clone(), invalid4)
+    let invalid6: Option<str> = matron.internal.model.first_order_error(meta, options.list.clone(), options.order.clone(), invalid5)
     Model {
         meta,
         list: options.list,
@@ -128,6 +166,7 @@ pub fn model<T: sql.Table>(move options: ModelOptions) -> Model {
         form: options.form,
         actions: options.actions,
         page_size: options.page_size,
-        invalid: invalid5,
+        order: options.order,
+        invalid: invalid6,
     }
 }
