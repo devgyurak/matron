@@ -48,7 +48,6 @@ pub fn target_labels(
         spec.label_col.clone(),
         pk_col.clone(),
         params,
-        keys.len() + 1u64,
     ) {
         .Ok(rows) => rows,
         .Err(_) => return .DbFailed,
@@ -65,39 +64,72 @@ pub fn target_labels(
         .Some(_) => true,
         .None => false,
     }
-    let offset: u64 = keys.len()
-    let expected_len: u64 = offset + 3u64 + if pk_some { 1u64 } else { 0u64 }
+    let arms: u64 = (keys.len() + 1u64) / 2u64
+    let arm_rows: Vec<u64> = Vec.with_capacity<u64>(arms)
+    for _ in 0u64..arms {
+        arm_rows.push(0u64)
+    }
+    let label_index: u64 = 3u64
+    let pk_index: u64 = 4u64
+    let expected_len: u64 = if pk_some { 5u64 } else { 4u64 }
     for ri in 0u64..rows.len() {
         let row = rows[ri].clone()
         if row.vals.len() < expected_len {
             continue
         }
-        let visible_count: i64 = match row.vals[expected_len - 1u64] {
-            .Int(n) => n,
-            _ => 0i64,
-        }
-        let label_val: Option<str> = fk_usable_label(row.vals[offset + 1u64].clone())
-        let pk_val: Option<matron.internal.base.DbValue> = if pk_some {
-            .Some(row.vals[offset + 2u64].clone())
+        let raw_label = row.vals[label_index].clone()
+        let raw_pk: Option<matron.internal.base.DbValue> = if pk_some {
+            match row.vals[pk_index].clone() {
+                .Null => Option<matron.internal.base.DbValue>.None,
+                other => .Some(other),
+            }
         } else {
             Option<matron.internal.base.DbValue>.None
         }
-        for idx in 0u64..keys.len() {
-            let matched: bool = match row.vals[idx] {
-                .Int(n) => n != 0i64,
-                _ => false,
+        let row_arm: Option<u64> = .None
+        for fi in 0u64..2u64 {
+            let index_i64: i64 = match row.vals[fi] {
+                .Int(n) => n,
+                _ => -1i64,
             }
-            if !matched {
+            if index_i64 < 0i64 {
                 continue
             }
-            if visible_count == 1i64 && counts[idx] == 0u64 {
+            let idx: u64 = index_i64.to_u64()
+            if idx >= keys.len() {
+                continue
+            }
+            if row_arm is .None {
+                row_arm = .Some(idx / 2u64)
+            }
+            if counts[idx] == 0u64 {
                 counts[idx] = 1u64
-                labels[idx] = label_val.clone()
-                pks[idx] = pk_val.clone()
+                labels[idx] = fk_usable_label(raw_label.clone())
+                pks[idx] = raw_pk.clone()
             } else {
                 counts[idx] = 2u64
                 labels[idx] = Option<str>.None
                 pks[idx] = Option<matron.internal.base.DbValue>.None
+            }
+        }
+        match row_arm {
+            .Some(arm) => arm_rows[arm] = arm_rows[arm] + 1u64,
+            .None => {},
+        }
+    }
+    for arm in 0u64..arms {
+        let i0: u64 = arm * 2u64
+        let i1: u64 = i0 + 1u64
+        let has_i1: bool = i1 < keys.len()
+        let cap: u64 = if has_i1 { 4u64 } else { 2u64 }
+        if arm_rows[arm] == cap {
+            counts[i0] = 2u64
+            labels[i0] = Option<str>.None
+            pks[i0] = Option<matron.internal.base.DbValue>.None
+            if has_i1 {
+                counts[i1] = 2u64
+                labels[i1] = Option<str>.None
+                pks[i1] = Option<matron.internal.base.DbValue>.None
             }
         }
     }

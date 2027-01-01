@@ -83,13 +83,61 @@ priv enum FkResolveOutcome {
     DbFailed,
 }
 
+priv enum TargetNameResolution {
+    Name(str),
+    Ambiguous,
+}
+
+/// Resolve a foreign-key target table to its registered model spelling on SQLite, where table
+/// names are case-insensitive, so policy checks use the registered identity. Multiple different
+/// registered spellings are ambiguous and fail closed.
+priv fn resolve_target_table(models: Vec<matron.Model>, table: str) -> TargetNameResolution needs { sql.Db } {
+    match matron.internal.model.find_model(models.clone(), table.clone()) {
+        .Some(m) => return .Name(m.meta.table.clone()),
+        .None => {},
+    }
+    let has_match: bool = false
+    for i in 0u64..models.len() {
+        if std.text.eq_ignore_ascii_case(models[i].meta.table, table) {
+            has_match = true
+        }
+    }
+    if !has_match {
+        return .Name(table.clone())
+    }
+    if matron.internal.db.is_postgres() {
+        return .Name(table.clone())
+    }
+    let chosen: str = ""
+    let found: bool = false
+    let ambiguous: bool = false
+    for i in 0u64..models.len() {
+        if std.text.eq_ignore_ascii_case(models[i].meta.table, table) {
+            if !found {
+                found = true
+                chosen = models[i].meta.table.clone()
+            } else if models[i].meta.table != chosen {
+                ambiguous = true
+            }
+        }
+    }
+    if ambiguous {
+        return .Ambiguous
+    }
+    if found {
+        return .Name(chosen)
+    }
+    .Name(table.clone())
+}
+
 /// Authorize the visible foreign-key target tables before any application row is read.
 /// `skip_pk` keeps a list's own primary-key detail link and raw key.
 priv fn plan_fk_columns(
     m: matron.Model,
+    models: Vec<matron.Model>,
     who: matron.Principal,
     skip_pk: bool,
-) -> FkPlanOutcome needs { matron.Policy } {
+) -> FkPlanOutcome needs { matron.Policy, sql.Db } {
     let plans: Vec<FkColumnPlan> = []
     let cache_tables: Vec<str> = []
     let cache_access: Vec<Option<matron.internal.access.Access>> = []
@@ -104,6 +152,10 @@ priv fn plan_fk_columns(
         let spec: matron.internal.base.ForeignKeySpec = match matron.internal.model.fk_spec_for_column(m, c.name) {
             .Some(s) => s,
             .None => continue,
+        }
+        match resolve_target_table(models, spec.target_table) {
+            .Name(resolved) => spec.target_table = resolved,
+            .Ambiguous => continue,
         }
         let found_idx: Option<u64> = .None
         for ti in 0u64..cache_tables.len() {
@@ -156,8 +208,8 @@ priv fn fk_link_href(
 }
 
 /// Read target labels and target primary keys for every planned column on one page or detail
-/// row, one query per column. A target key that normalizes to the same value as a row key is
-/// paired with it; unpaired rows stay raw keys.
+/// row, one query per column. Each source row is mapped to its input key ordinal before the
+/// query, and returned match flags fill those ordinals; unmatched rows stay raw keys.
 priv fn resolve_fk_columns(
     plans: Vec<FkColumnPlan>,
     rows: Vec<matron.internal.base.DbRow>,

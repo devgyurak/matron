@@ -433,22 +433,25 @@ raw key, so links never nest. List sorting and search keep using the raw column 
 previews and action confirmation screens keep their previous raw rendering.
 
 Before any application row is read, the screen authorizes `Policy.Read` on every visible target
-table and opens its `Read` row scope through `matron.internal.access`. A policy decision or scope
-failure answers `503`; a denied target is never queried and stays as a raw key with no link. A
-database failure while reading target labels or rows answers `500`. For each visible foreign-key
-column and page (or detail row), labels are read in one query: the page's distinct keys are bound
-as typed parameters in `IN (...)`, the target `Read` scope is added, and `LIMIT` is the key count
-plus one. The query reads the target key, label and (when the target is a registered model with a
-key) the target primary key; a window count of visible rows per key detects duplicate targets even
-when the limit truncates. A key whose target rows are duplicated shows the raw key without a link.
-The target key need not be its primary key; links use `detail_url` with the target primary key text
-only when the target table is a registered model and its detail screen can parse that primary key
-(including its supported type), otherwise the label has no link. Each requested stored key value is
-bound as a parameter and the query returns every matching input ordinal through the database's
-own equality and column collation; pairing and rendering follow those ordinals, so exact SQLite
-`f32` doubles, PostgreSQL `REAL` (including `NaN`) and collated text such as SQLite `NOCASE` keep
-the rows the database matched. A key with no matched row or a value that cannot be paired stays
-as the raw key.
+table and opens its `Read` row scope through `matron.internal.access`. On SQLite a target spelling
+that differs only by case from a registered model is resolved to the registered model's table name
+before asking `Policy`, and multiple different registered spellings are ambiguous and skip the
+lookup; PostgreSQL keeps exact table names. A policy decision or scope failure answers `503`; a
+denied target is never queried and stays as a raw key with no link. A database failure while
+reading target labels or rows answers `500`. For each visible foreign-key column and page (or
+detail row), labels are read in one query: pairs of distinct stored keys share one `UNION ALL` arm
+whose scoped lookup is capped at four rows (a single key at two), using the database's own equality
+and column collation. Each arm returns match flags computed by the database, the target key, label
+and (when the target is a registered model with a key) the target primary key; duplicate target
+rows for one key show the raw key without a link. An arm that reaches its cap keeps all its keys
+raw, so truncation cannot show a label for a duplicated key; this bounds rows read per key even
+when many target rows share a key, and a 100-key page stays within 50 arms. The target key need not be its
+primary key; links use `detail_url` with the target primary key text only when the target table is
+a registered model and its detail screen can parse that primary key (including its supported
+type), otherwise the label has no link. Source cells map back to displays by their input key
+ordinal, so exact SQLite `f32` doubles, PostgreSQL `REAL` (including `NaN`) and collated text such
+as SQLite `NOCASE` keep the rows the database matched. A key with no matched row or a value that
+cannot be paired stays as the raw key.
 
 A target label that is `NULL`, an empty string or binary keeps the visible row but falls back to
 the raw key text, and keeps the link when one is available. Denied targets, targets outside the

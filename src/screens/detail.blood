@@ -40,7 +40,7 @@ pub fn screen_detail(
         return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
     }
     let models: Vec<matron.Model> = matron.Site.models()
-    let fk_plans: Vec<FkColumnPlan> = match plan_fk_columns(m.clone(), who.clone(), false) {
+    let fk_plans: Vec<FkColumnPlan> = match plan_fk_columns(m.clone(), models.clone(), who.clone(), false) {
         .Ready(p) => p,
         .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
     }

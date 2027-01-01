@@ -1010,10 +1010,10 @@ test "given several rows with a foreign key, when the list renders, then the tar
             ],
         })
         sql.RecorderCtrl.push_rows(sql.Rows {
-            columns: ["k0", "k1", "id", "name", "id", "count"],
+            columns: ["f0", "f1", "id", "name", "id"],
             items: [
-                sql.Record { vals: [sql.Val.Int(1i64), sql.Val.Int(0i64), sql.Val.Int(1i64), sql.Val.Text("Alice"), sql.Val.Int(1i64), sql.Val.Int(1i64)] },
-                sql.Record { vals: [sql.Val.Int(0i64), sql.Val.Int(1i64), sql.Val.Int(2i64), sql.Val.Text("Bob"), sql.Val.Int(2i64), sql.Val.Int(1i64)] },
+                sql.Record { vals: [sql.Val.Int(0i64), sql.Val.Int(-1i64), sql.Val.Int(1i64), sql.Val.Text("Alice"), sql.Val.Int(1i64)] },
+                sql.Record { vals: [sql.Val.Int(-1i64), sql.Val.Int(1i64), sql.Val.Int(2i64), sql.Val.Text("Bob"), sql.Val.Int(2i64)] },
             ],
         })
         // When
@@ -1226,8 +1226,215 @@ test "given a hundred different foreign keys on one page, when the list renders,
         let detail_body = fkl_body(detail)
         // Then
         assert list.status == 200u16
-        assert list_body.contains("<a href=\"/fkl_depts/100\">Department 100</a>")
+        assert fkl_contains_page_labels(list_body)
         assert detail.status == 200u16
         assert detail_body.contains("<dd><a href=\"/fkl_depts/1\">Department 1</a></dd>")
+    }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_case_targets")
+priv struct FklCaseTargetLower {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "FKL_CASE_TARGETS")
+priv struct FklCaseTargetUpper {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_case_refs")
+priv struct FklCaseRef {
+    priv id: i64,
+    priv target_id: i64,
+}
+
+priv layer FklCaseSite: Site {
+    fn models() -> Vec<Model> {
+        let t = FklCaseTargetLower.c()
+        let u = FklCaseTargetUpper.c()
+        let r = FklCaseRef.c()
+        [
+            matron.model<FklCaseTargetLower>(.{
+                list: [matron.col(t.id), matron.col(t.name)],
+            }),
+            matron.model<FklCaseRef>(.{
+                list: [matron.col(r.target_id), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.target_id, u.id, u.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklCaseDenyLowerPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, table: str) -> bool {
+        table != "fkl_case_targets"
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer FklCaseAllowLowerPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, table: str) -> bool {
+        table != "FKL_CASE_TARGETS"
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv fn fkl_contains_page_labels(body: str) -> bool {
+    let i: u64 = 1u64
+    while i <= 100u64 {
+        let link: str = "<a href=\"/fkl_depts/${i}\">Department ${i}</a>"
+        if !body.contains(link) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+test "given an upper-case SQLite target spelling, when Read on the registered table is denied, then the raw key stays" {
+    // Given
+    provide { FklCaseSite, FklIdentity, FklCaseDenyLowerPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_case_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_case_refs (id BIGINT PRIMARY KEY, target_id BIGINT NOT NULL REFERENCES fkl_case_targets(id))")?
+        sql.exec_script("INSERT INTO fkl_case_targets (id, name) VALUES (1, 'Case Label'); INSERT INTO fkl_case_refs (id, target_id) VALUES (1, 1)")?
+        // When
+        let list = fkl_get("/fkl_case_refs")
+        let detail = fkl_get("/fkl_case_refs/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>1</td>")
+        assert !list_body.contains("Case Label")
+        assert !list_body.contains("href=\"/fkl_case_targets/1\"")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>1</dd>")
+        assert !detail_body.contains("Case Label")
+    }
+}
+
+test "given an upper-case SQLite target spelling, when the registered table is readable, then the label links to it" {
+    // Given
+    provide { FklCaseSite, FklIdentity, FklCaseAllowLowerPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_case_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_case_refs (id BIGINT PRIMARY KEY, target_id BIGINT NOT NULL REFERENCES fkl_case_targets(id))")?
+        sql.exec_script("INSERT INTO fkl_case_targets (id, name) VALUES (1, 'Case Label'); INSERT INTO fkl_case_refs (id, target_id) VALUES (1, 1)")?
+        // When
+        let list = fkl_get("/fkl_case_refs")
+        let detail = fkl_get("/fkl_case_refs/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_case_targets/1\">Case Label</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_case_targets/1\">Case Label</a></dd>")
+    }
+}
+
+test "given a key with more target rows than the lookup cap, when list and detail render, then the raw key stays" {
+    // Given
+    provide { FklDupSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_dups (id BIGINT PRIMARY KEY, code TEXT NOT NULL, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_dup_refs (id BIGINT PRIMARY KEY, code TEXT NOT NULL)")?
+        sql.exec_script("INSERT INTO fkl_dups (id, code, name) VALUES (1, 'MANY', 'One'), (2, 'MANY', 'Two'), (3, 'MANY', 'Three'), (4, 'MANY', 'Four'), (5, 'MANY', 'Five')")?
+        sql.exec_script("INSERT INTO fkl_dup_refs (id, code) VALUES (9, 'MANY')")?
+        // When
+        let list = fkl_get("/fkl_dup_refs")
+        let detail = fkl_get("/fkl_dup_refs/9")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>MANY</td>")
+        assert !list_body.contains("href=\"/fkl_dups/")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>MANY</dd>")
+        assert !detail_body.contains("href=\"/fkl_dups/")
+    }
+}
+
+priv layer FklCaseScopeLowerPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table == "fkl_case_targets" {
+            return .Some(sql.eq(FklCaseTargetLower.c().id, 999i64))
+        }
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+test "given an upper-case SQLite target spelling, when the registered table scope hides the row, then the raw key stays" {
+    // Given
+    provide { FklCaseSite, FklIdentity, FklCaseScopeLowerPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_case_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_case_refs (id BIGINT PRIMARY KEY, target_id BIGINT NOT NULL REFERENCES fkl_case_targets(id))")?
+        sql.exec_script("INSERT INTO fkl_case_targets (id, name) VALUES (1, 'Case Label'); INSERT INTO fkl_case_refs (id, target_id) VALUES (1, 1)")?
+        // When
+        let list = fkl_get("/fkl_case_refs")
+        let detail = fkl_get("/fkl_case_refs/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>1</td>")
+        assert !list_body.contains("Case Label")
+        assert !list_body.contains("href=\"/fkl_case_targets/1\"")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>1</dd>")
+        assert !detail_body.contains("Case Label")
     }
 }
