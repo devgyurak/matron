@@ -707,3 +707,74 @@ test "given an unorderable JSON column with sort opt-in, when validated for Post
     assert message.contains("cannot be sorted")
     assert sqlite_error is .None
 }
+
+test "given a relation that is not a foreign key, when models validate, then startup names the column" {
+    // Given
+    let c = RegFkChild.c()
+    let m = matron.model<RegFkChild>(.{ list: [matron.col(c.id)], relations: [matron.input(c.parent_id)] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("parent_id")
+    assert message.contains("foreign key")
+}
+
+test "given a relation column from another table, when models validate, then startup names both tables" {
+    // Given
+    let p = RegFkParent.c()
+    let o = RegFkOther.c()
+    let c = RegFkChild.c()
+    let other_field = matron.foreign_key(o.id, p.id, p.code)
+    let m = matron.model<RegFkChild>(.{ list: [matron.col(c.id)], relations: [other_field] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("belongs to table")
+    assert message.contains("reg_fk_others")
+    assert message.contains("reg_fk_children")
+}
+
+test "given the same relation column twice, when models validate, then startup refuses it as registered twice" {
+    // Given
+    let p = RegFkParent.c()
+    let c = RegFkChild.c()
+    let m = matron.model<RegFkChild>(.{ list: [matron.col(c.id)], relations: [
+        matron.foreign_key(c.parent_id, p.id, p.code),
+        matron.foreign_key(c.parent_id, p.id, p.code),
+    ] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("parent_id")
+    assert message.contains("registered twice")
+}
+
+test "given a foreign key in both form and relations, when models validate, then startup names the column" {
+    // Given
+    let p = RegFkParent.c()
+    let c = RegFkChild.c()
+    let m = matron.model<RegFkChild>(.{ list: [matron.col(c.id)], form: [
+        matron.input(c.id),
+        matron.foreign_key(c.parent_id, p.id, p.code),
+    ], relations: [matron.foreign_key(c.parent_id, p.id, p.code)] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("parent_id")
+    assert message.contains("form")
+}
+
+test "given a relation whose target key and label come from different tables, when models validate, then startup refuses it" {
+    // Given
+    let p = RegFkParent.c()
+    let o = RegFkOther.c()
+    let c = RegFkChild.c()
+    let m = matron.model<RegFkChild>(.{ list: [matron.col(c.id)], relations: [
+        matron.foreign_key(c.parent_id, p.id, o.name),
+    ] })
+    // When
+    let message = reg_named_message(m)
+    // Then
+    assert message.contains("parent_id")
+    assert message.contains("different tables")
+}

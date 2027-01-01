@@ -191,7 +191,7 @@ priv fn gate_model(
     who: Principal,
     rid: u32,
     req: http.Request,
-) -> http.Response needs { Site, Identity, Policy, Views, sql.Db, std.sys.Clock } {
+) -> http.Response needs { Site, Identity, Policy, Views, sql.Db, std.sys.Clock, std.sys.Random } {
     let table: str = matron.internal.web.decoded_param(req, 0u64) ?? ""
     let models: Vec<Model> = Site.models()
     let idx = match gate_model_index(models, table) {

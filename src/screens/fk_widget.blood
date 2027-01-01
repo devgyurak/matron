@@ -27,7 +27,7 @@ priv fn fk_lookup_label(
     spec: matron.internal.base.ForeignKeySpec,
     current_key: str,
     current_value: Option<matron.internal.base.DbValue>,
-) -> matron.internal.relations.TargetLookupOutcome needs { matron.Policy, sql.Db } {
+) -> matron.internal.relations.TargetLookupOutcome needs { matron.Site, matron.Policy, sql.Db } {
     match current_value {
         .Some(v) => matron.internal.relations.target_lookup_value(who, spec, v.clone()),
         .None => matron.internal.relations.target_lookup_text(who, spec, matron.internal.relations.fk_key_decode(current_key)),
@@ -43,7 +43,7 @@ priv fn render_fk_control(
     current_key: str,
     current_value: Option<matron.internal.base.DbValue>,
     q: str,
-) -> FkControlOutcome needs { matron.Policy, sql.Db } {
+) -> FkControlOutcome needs { matron.Site, matron.Policy, sql.Db } {
     let direct: Vec<matron.internal.base.DbRow> = match matron.internal.relations.target_rows(who, spec, .None, matron.FK_DIRECT_LIMIT + 1u64) {
         .Rows(rows) => rows,
         .Denied => return .Html(render_fk_unavailable(name, spec.optional, current_key)),

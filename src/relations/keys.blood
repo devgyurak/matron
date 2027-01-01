@@ -58,3 +58,13 @@ pub fn fk_label_text(move v: matron.internal.base.DbValue) -> str {
         .None => "NULL",
     }
 }
+
+/// Shown label text for a target label value. `None` means the raw key must be shown instead
+/// (NULL, empty string or binary labels).
+priv fn fk_usable_label(move v: matron.internal.base.DbValue) -> Option<str> {
+    match move v {
+        .Null | .Bytes(_) => Option<str>.None,
+        .Text(s) => if s.len() == 0u64 { Option<str>.None } else { .Some(s) },
+        other => matron.internal.base.db_value_text(other),
+    }
+}

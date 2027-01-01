@@ -1,0 +1,596 @@
+/// PostgreSQL foreign-key label and link tests.
+namespace matron
+
+@derive(sql.Table)
+@sql.Table(name: "lp_fk_products")
+priv struct LpFkProduct {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_fk_tags")
+priv struct LpFkTag {
+    priv id: i64,
+    priv code: str,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_fk_rates")
+priv struct LpFkRate {
+    priv id: i64,
+    priv code: f32,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_fk_orders")
+priv struct LpFkOrder {
+    priv id: i64,
+    priv product_id: Option<i64>,
+    priv tag_code: Option<str>,
+    priv rate_code: Option<f32>,
+}
+
+priv layer LpFkSite: Site {
+    fn models() -> Vec<Model> {
+        let p = LpFkProduct.c()
+        let t = LpFkTag.c()
+        let r = LpFkRate.c()
+        let o = LpFkOrder.c()
+        [
+            matron.model<LpFkProduct>(.{
+                list: [matron.col(p.id), matron.col(p.name)],
+            }),
+            matron.model<LpFkTag>(.{
+                list: [matron.col(t.id), matron.col(t.code), matron.col(t.name)],
+            }),
+            matron.model<LpFkRate>(.{
+                list: [matron.col(r.id), matron.col(r.code), matron.col(r.name)],
+            }),
+            matron.model<LpFkOrder>(.{
+                list: [matron.col(o.product_id), matron.col(o.tag_code), matron.col(o.rate_code), matron.col(o.id)],
+                relations: [
+                    matron.optional_foreign_key(o.product_id, p.id, p.name),
+                    matron.optional_foreign_key(o.tag_code, t.code, t.name),
+                    matron.optional_foreign_key(o.rate_code, r.code, r.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LpFkIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "lpfk", label: "FK User" })
+    }
+}
+
+priv layer LpFkScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table == "lp_fk_products" {
+            return .Some(sql.eq(LpFkProduct.c().id, 1i64))
+        }
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv fn lpfkl_reset_schema(url: str, schema: str) -> () needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto } fails { pg.Error } {
+    let admin_cfg: pg.Config = pg.Config.from_url(url.clone())?
+    let admin = pg.connect(admin_cfg)?
+    defer pg.Conn.close(move admin)
+    let _ = pg.Conn.exec(mut admin, "DROP SCHEMA IF EXISTS ${schema} CASCADE", [], 0u64, pg.PrepareMode.Auto)?
+    let _ = pg.Conn.exec(mut admin, "CREATE SCHEMA ${schema}", [], 0u64, pg.PrepareMode.Auto)?
+}
+
+priv fn lpfkl_get(path: str) -> http.TestRes needs { App } {
+    http.call_req(http.TestReq.get(path))
+}
+
+priv fn lpfkl_body(res: http.TestRes) -> str {
+    res.body_text() ?? ""
+}
+
+priv fn lpfkl_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE lp_fk_products (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE lp_fk_tags (id BIGINT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE lp_fk_rates (id BIGINT PRIMARY KEY, code REAL NOT NULL UNIQUE, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE lp_fk_orders (id BIGINT PRIMARY KEY, product_id BIGINT REFERENCES lp_fk_products(id), tag_code TEXT REFERENCES lp_fk_tags(code), rate_code REAL REFERENCES lp_fk_rates(code))")?
+    sql.exec_script("INSERT INTO lp_fk_products (id, name) VALUES (1, 'Widget')")?
+    sql.exec_script("INSERT INTO lp_fk_tags (id, code, name) VALUES (5, 'T-1', 'Tag One')")?
+    sql.exec_script("INSERT INTO lp_fk_rates (id, code, name) VALUES (7, 0.1, 'Rate One')")?
+    sql.exec_script("INSERT INTO lp_fk_orders (id, product_id, tag_code, rate_code) VALUES (1, 1, 'T-1', 0.1), (2, NULL, NULL, NULL)")?
+}
+
+@tag("live_pg")
+test "given PostgreSQL, when list and detail render foreign keys, then int text and f32 labels links and NULL appear" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lpfkl_reset_schema(url.clone(), "matron_lp_fk_labels_a")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_fk_labels_a"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpFkSite,
+        LpFkIdentity,
+        Policy.ReadOnly,
+        App,
+    } {
+        lpfkl_setup()?
+        let list = lpfkl_get("/lp_fk_orders")
+        let detail = lpfkl_get("/lp_fk_orders/1")
+        let null_detail = lpfkl_get("/lp_fk_orders/2")
+        let list_body = lpfkl_body(list)
+        let detail_body = lpfkl_body(detail)
+        let null_body = lpfkl_body(null_detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/lp_fk_products/1\">Widget</a></td>")
+        assert list_body.contains("<td><a href=\"/lp_fk_tags/5\">Tag One</a></td>")
+        assert list_body.contains("<td><a href=\"/lp_fk_rates/7\">Rate One</a></td>")
+        assert list_body.contains("<span class=\"matron-null\">NULL</span>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/lp_fk_products/1\">Widget</a></dd>")
+        assert detail_body.contains("<dd><a href=\"/lp_fk_tags/5\">Tag One</a></dd>")
+        assert detail_body.contains("<dd><a href=\"/lp_fk_rates/7\">Rate One</a></dd>")
+        assert null_detail.status == 200u16
+        assert null_body.contains("<dd><span class=\"matron-null\">NULL</span></dd>")
+        assert !null_body.contains("href=\"/lp_fk_products/1\"")
+        assert !null_body.contains("href=\"/lp_fk_rates/7\"")
+    }
+}
+
+@tag("live_pg")
+test "given a PostgreSQL scoped target, when list and detail render, then out-of-scope targets stay raw keys" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lpfkl_reset_schema(url.clone(), "matron_lp_fk_labels_b")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_fk_labels_b"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpFkSite,
+        LpFkIdentity,
+        LpFkScopePolicy,
+        App,
+    } {
+        lpfkl_setup()?
+        sql.exec_script("INSERT INTO lp_fk_products (id, name) VALUES (2, 'Other')")?
+        sql.exec_script("INSERT INTO lp_fk_orders (id, product_id) VALUES (3, 2)")?
+        let list = lpfkl_get("/lp_fk_orders")
+        let detail = lpfkl_get("/lp_fk_orders/3")
+        let list_body = lpfkl_body(list)
+        let detail_body = lpfkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/lp_fk_products/1\">Widget</a></td>")
+        assert list_body.contains("<td>2</td>")
+        assert !list_body.contains("Other")
+        assert !list_body.contains("href=\"/lp_fk_products/2\"")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>2</dd>")
+        assert !detail_body.contains("Other")
+        assert !detail_body.contains("href=\"/lp_fk_products/2\"")
+    }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_fk_collide")
+priv struct LpFkCollide {
+    priv id: i64,
+    priv code: str,
+    priv matron_fk_count: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_fk_collide_refs")
+priv struct LpFkCollideRef {
+    priv id: i64,
+    priv code: str,
+}
+
+priv layer LpFkCollideSite: Site {
+    fn models() -> Vec<Model> {
+        let t = LpFkCollide.c()
+        let r = LpFkCollideRef.c()
+        [
+            matron.model<LpFkCollide>(.{
+                list: [matron.col(t.id), matron.col(t.code), matron.col(t.matron_fk_count)],
+            }),
+            matron.model<LpFkCollideRef>(.{
+                list: [matron.col(r.code), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.code, t.code, t.matron_fk_count),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@tag("live_pg")
+test "given a PostgreSQL target label column named matron_fk_count, when list and detail render, then the label links" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lpfkl_reset_schema(url.clone(), "matron_lp_fk_labels_c")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_fk_labels_c"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpFkCollideSite,
+        LpFkIdentity,
+        Policy.ReadOnly,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_fk_collide (id BIGINT PRIMARY KEY, code TEXT NOT NULL UNIQUE, matron_fk_count TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE lp_fk_collide_refs (id BIGINT PRIMARY KEY, code TEXT NOT NULL REFERENCES lp_fk_collide(code))")?
+        sql.exec_script("INSERT INTO lp_fk_collide (id, code, matron_fk_count) VALUES (1, 'X', 'Collision Label')")?
+        sql.exec_script("INSERT INTO lp_fk_collide_refs (id, code) VALUES (1, 'X')")?
+        let list = lpfkl_get("/lp_fk_collide_refs")
+        let detail = lpfkl_get("/lp_fk_collide_refs/1")
+        let list_body = lpfkl_body(list)
+        let detail_body = lpfkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/lp_fk_collide/1\">Collision Label</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/lp_fk_collide/1\">Collision Label</a></dd>")
+    }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_fk_nan_targets")
+priv struct LpFkNanTarget {
+    priv id: i64,
+    priv code: f64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_fk_nan_refs")
+priv struct LpFkNanRef {
+    priv id: i64,
+    priv code: f64,
+}
+
+priv layer LpFkNanSite: Site {
+    fn models() -> Vec<Model> {
+        let t = LpFkNanTarget.c()
+        let r = LpFkNanRef.c()
+        [
+            matron.model<LpFkNanTarget>(.{
+                list: [matron.col(t.id), matron.col(t.code), matron.col(t.name)],
+            }),
+            matron.model<LpFkNanRef>(.{
+                list: [matron.col(r.code), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.code, t.code, t.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@tag("live_pg")
+test "given a PostgreSQL NaN foreign key, when list and detail render, then the target label links" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lpfkl_reset_schema(url.clone(), "matron_lp_fk_labels_d")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_fk_labels_d"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpFkNanSite,
+        LpFkIdentity,
+        Policy.ReadOnly,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_fk_nan_targets (id BIGINT PRIMARY KEY, code DOUBLE PRECISION NOT NULL UNIQUE, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE lp_fk_nan_refs (id BIGINT PRIMARY KEY, code DOUBLE PRECISION NOT NULL REFERENCES lp_fk_nan_targets(code))")?
+        sql.exec_script("INSERT INTO lp_fk_nan_targets (id, code, name) VALUES (1, CAST('NaN' AS DOUBLE PRECISION), 'Nan Target')")?
+        sql.exec_script("INSERT INTO lp_fk_nan_refs (id, code) VALUES (1, CAST('NaN' AS DOUBLE PRECISION))")?
+        let list = lpfkl_get("/lp_fk_nan_refs")
+        let detail = lpfkl_get("/lp_fk_nan_refs/1")
+        let list_body = lpfkl_body(list)
+        let detail_body = lpfkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/lp_fk_nan_targets/1\">Nan Target</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/lp_fk_nan_targets/1\">Nan Target</a></dd>")
+    }
+}
+
+priv layer LpFkLargeScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table != "lp_fk_products" {
+            return Option<sql.Query>.None
+        }
+        let ids: Vec<i64> = Vec.with_capacity<i64>(2001u64)
+        let i: i64 = 1i64
+        while i <= 2001i64 {
+            ids.push(i)
+            i += 1i64
+        }
+        .Some(sql.in_list(LpFkProduct.c().id, ids.view_of()))
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+@tag("live_pg")
+test "given a PostgreSQL large target scope whose key is the primary key, when list and detail render, then the label links" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lpfkl_reset_schema(url.clone(), "matron_lp_fk_labels_e")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_fk_labels_e"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpFkSite,
+        LpFkIdentity,
+        LpFkLargeScopePolicy,
+        App,
+    } {
+        lpfkl_setup()?
+        let list = lpfkl_get("/lp_fk_orders")
+        let detail = lpfkl_get("/lp_fk_orders/1")
+        let list_body = lpfkl_body(list)
+        let detail_body = lpfkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/lp_fk_products/1\">Widget</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/lp_fk_products/1\">Widget</a></dd>")
+    }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_fk_type_targets")
+priv struct LpFkTypeTarget {
+    priv id: i64,
+    priv code: str,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_fk_type_refs")
+priv struct LpFkTypeRef {
+    priv id: i64,
+    priv code: str,
+}
+
+priv layer LpFkTypeSite: Site {
+    fn models() -> Vec<Model> {
+        let t = LpFkTypeTarget.c()
+        let r = LpFkTypeRef.c()
+        [
+            matron.model<LpFkTypeTarget>(.{
+                list: [matron.col(t.id), matron.col(t.code), matron.col(t.name)],
+            }),
+            matron.model<LpFkTypeRef>(.{
+                list: [matron.col(r.code), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.code, t.code, t.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LpFkTypeScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table != "lp_fk_type_targets" {
+            return Option<sql.Query>.None
+        }
+        let code = sql.internal.derive_col<str>("lp_fk_type_targets", "code")
+        .Some(sql.eq(code, "1.5"))
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+@tag("live_pg")
+test "given a PostgreSQL NUMERIC string key, when list and detail render, then the label links" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lpfkl_reset_schema(url.clone(), "matron_lp_fk_labels_f")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_fk_labels_f"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpFkTypeSite,
+        LpFkIdentity,
+        Policy.ReadOnly,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_fk_type_targets (id BIGINT PRIMARY KEY, code NUMERIC NOT NULL UNIQUE, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE lp_fk_type_refs (id BIGINT PRIMARY KEY, code NUMERIC NOT NULL REFERENCES lp_fk_type_targets(code))")?
+        sql.exec_script("INSERT INTO lp_fk_type_targets (id, code, name) VALUES (1, 1.5, 'Numeric Label')")?
+        sql.exec_script("INSERT INTO lp_fk_type_refs (id, code) VALUES (1, 1.5)")?
+        let list = lpfkl_get("/lp_fk_type_refs")
+        let detail = lpfkl_get("/lp_fk_type_refs/1")
+        let list_body = lpfkl_body(list)
+        let detail_body = lpfkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/lp_fk_type_targets/1\">Numeric Label</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/lp_fk_type_targets/1\">Numeric Label</a></dd>")
+    }
+}
+
+@tag("live_pg")
+test "given a scoped PostgreSQL NUMERIC string key, when list and detail render, then the label links" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lpfkl_reset_schema(url.clone(), "matron_lp_fk_labels_g")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_fk_labels_g"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpFkTypeSite,
+        LpFkIdentity,
+        LpFkTypeScopePolicy,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_fk_type_targets (id BIGINT PRIMARY KEY, code NUMERIC NOT NULL UNIQUE, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE lp_fk_type_refs (id BIGINT PRIMARY KEY, code NUMERIC NOT NULL REFERENCES lp_fk_type_targets(code))")?
+        sql.exec_script("INSERT INTO lp_fk_type_targets (id, code, name) VALUES (1, 1.5, 'Numeric Label'), (2, 2.5, 'Hidden')")?
+        sql.exec_script("INSERT INTO lp_fk_type_refs (id, code) VALUES (1, 1.5), (2, 2.5)")?
+        let list = lpfkl_get("/lp_fk_type_refs")
+        let detail = lpfkl_get("/lp_fk_type_refs/1")
+        let hidden = lpfkl_get("/lp_fk_type_refs/2")
+        let list_body = lpfkl_body(list)
+        let detail_body = lpfkl_body(detail)
+        let hidden_body = lpfkl_body(hidden)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/lp_fk_type_targets/1\">Numeric Label</a></td>")
+        assert list_body.contains("<td>2.5</td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/lp_fk_type_targets/1\">Numeric Label</a></dd>")
+        assert hidden.status == 200u16
+        assert hidden_body.contains("<dd>2.5</dd>")
+        assert !hidden_body.contains("Hidden")
+    }
+}

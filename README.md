@@ -196,6 +196,7 @@ The change log uses the separate table permission `Policy.allows_log`, which def
 | Column labels, alignment and cells | `matron.col`, `matron.cell` |
 | List sorting, default order and sortable cells | `matron.col(...).sortable(...)`, `matron.asc`, `matron.desc`, `order` in `matron.model` |
 | Form fields | `matron.input`, `matron.widget`, `matron.choices`, `matron.foreign_key` |
+| Foreign-key labels and links | `matron.foreign_key`, `matron.optional_foreign_key`, and `relations` in `matron.model` |
 | Extra areas around the screens | `matron.Views` |
 | Buttons that run your code on a row | `matron.action`, `matron.Actions` |
 | Pages of your own | `matron.page`, `matron.Pages` |

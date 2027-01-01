@@ -16,6 +16,7 @@ pub struct Access {
     priv action: matron.Action,
     priv table: str,
     priv condition: Option<sql.Query>,
+    priv schema: str,
 }
 
 /// Answer to "may this principal perform this action on this table".
@@ -62,7 +63,7 @@ pub fn decide(who: matron.Principal, action: matron.Action, table: str) -> Decis
 /// Resolve the rows of a permitted action. `None` means Policy could not decide.
 pub fn open(permit: Permit) -> Option<Access> needs { matron.Policy } {
     match row_condition(permit.who, permit.action, permit.table) {
-        .Matching(condition) => .Some(Access { action: permit.action, table: permit.table.clone(), condition }),
+        .Matching(condition) => .Some(Access { action: permit.action, table: permit.table.clone(), condition, schema: "" }),
         .Failed => .None,
     }
 }
@@ -76,6 +77,38 @@ pub fn authorize(who: matron.Principal, action: matron.Action, table: str) -> Au
         },
         .Denied => .Denied,
         .Failed => .Failed,
+    }
+}
+
+/// Combine the canonical target permission with the permission opened for the declared spelling.
+/// Both actions must be Read; the result keeps the canonical table and ANDs both row conditions.
+pub fn combine_read_access(primary: Access, extra: Access) -> Option<Access> {
+    match (primary.action, extra.action) {
+        (.Read, .Read) => {},
+        _ => return .None,
+    }
+    if !std.text.eq_ignore_ascii_case(primary.table, extra.table) {
+        return .None
+    }
+    let condition: Option<sql.Query> = combine_scope_queries(primary.condition.clone(), extra.condition.clone())
+    if !matron.internal.db.query_option_valid(condition.clone()) {
+        return .None
+    }
+    .Some(Access { action: .Read, table: primary.table.clone(), condition, schema: primary.schema.clone() })
+}
+
+/// SQLite schema for an Access resolved through the catalog, or empty for an unqualified table.
+pub fn query_schema(access: Access) -> str {
+    access.schema.clone()
+}
+
+/// Attach the resolved SQLite schema without changing the policy table name or row condition.
+pub fn with_query_schema(access: Access, schema: str) -> Access {
+    Access {
+        action: access.action,
+        table: access.table.clone(),
+        condition: access.condition.clone(),
+        schema: schema.clone(),
     }
 }
 

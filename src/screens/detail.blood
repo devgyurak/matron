@@ -10,7 +10,7 @@ pub fn screen_detail(
     delete: Option<matron.internal.access.Permit>,
     act: Option<matron.internal.access.Permit>,
     actions: Vec<matron.ModelAction>,
-) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
+) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock, std.sys.Random } {
     let nav: Nav = match nav_for(who, list_base_url(m.meta.table)) {
         .Ok(n) => n,
         .Err(res) => return res,
@@ -39,6 +39,12 @@ pub fn screen_detail(
     let .Some(access) = matron.internal.access.open(permit) else {
         return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
     }
+    let models: Vec<matron.Model> = matron.Site.models()
+    let fk_plans: Vec<FkColumnPlan> = match plan_fk_columns(m.clone(), models.clone(), who.clone(), false) {
+        .Ready(p) => p,
+        .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        .DbFailed => return gate_error_page(500u16, "Database error", "The row could not be read."),
+    }
     let cols = matron.internal.model.columns_csv(m)
     let pk_check: matron.internal.base.DbValue = pk_value.clone()
     let row: Option<matron.internal.base.DbRow> = match matron.internal.rows.detail_row(access, cols.view_of(), pk_name, pk_value) {
@@ -47,6 +53,11 @@ pub fn screen_detail(
     }
     let .Some(found) = row else {
         return gate_error_page(404u16, "Not found", "This row does not exist.")
+    }
+    let display_rows: Vec<matron.internal.base.DbRow> = [found.clone()]
+    let displays: FkCellDisplays = match resolve_fk_columns(fk_plans, display_rows, m.clone(), models) {
+        .Ready(d) => d,
+        .DbFailed => return gate_error_page(500u16, "Database error", "The row could not be read."),
     }
     let theme: matron.Theme = matron.Site.theme()
     let banner: html.Html = matron.Views.top_banner()
@@ -57,7 +68,12 @@ pub fn screen_detail(
         let label: str = matron.internal.model.list_label(m, ci)
         let .Some(meta_idx) = matron.internal.model.column_index(m, col.name) else { continue }
         let v = found.vals[meta_idx].clone()
-        let cell = render_column_value(col, v)
+        let display: Option<CellDisplay> = if col.renderer is .None {
+            display_at(displays, ci, 0u64)
+        } else {
+            Option<CellDisplay>.None
+        }
+        let cell = render_column_with_display(col, v, display)
         items.push(html"<dt>$label</dt><dd>$cell</dd>")
     }
     let title: str = table_label(m.meta.table)

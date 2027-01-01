@@ -2,7 +2,7 @@
 
 Matron is a library package and the workspace member `"."`. Phase 1 read screens, phase 2 write
 screens, CSRF protection, change log and built-in session accounts, phase 3 relations (enum
-choices, foreign-key selection, delete impact preview and execution), and phase 4 extensions
+choices, foreign-key selection, labels and links, delete impact preview and execution), and phase 4 extensions
 (custom actions, custom pages, role policies with row scope, and signed proxy-header identity)
 are implemented in `src/`; the shop app in `examples/shop` is a separate workspace member. See [spec.md](spec.md) for the
 product scope and [decisions.md](decisions.md) for choices made along the way.
@@ -127,7 +127,9 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 - List values are rendered through `html"..."`; a custom cell is called with the decoded typed
   value and its returned `html.Html` is inserted. `NULL` is visible as `NULL`. A default
   primary-key cell links to detail; if the key is not listed or uses a custom cell, a final
-  `Open` link column is added so links never nest inside custom markup.
+  `Open` link column is added so links never nest inside custom markup. Registered foreign-key
+  columns show their target label and detail link on list and detail screens; see
+  [Foreign-key labels](#foreign-key-labels).
 - Detail shows only the columns registered in `list`, in that order, so unreferenced table
   columns are never exposed. A model with an empty `list` is refused at startup. A detail query
   that matches more than one row is an error (`500`), never a silent first row. `sql.Table`
@@ -413,6 +415,89 @@ are escaped through the official `html` package (`html.Buffer`, because interpol
 fragment inside `<select>` is refused). All related-row reads for both choices and delete impact
 live in `src/relations/`, and each reads through an `Access` that holds the row scope.
 
+### Foreign-key labels
+
+A foreign key registered in `form` with `matron.foreign_key` or
+`matron.optional_foreign_key` automatically applies to the same column when it is shown in `list`.
+A model without a form can register the same `FormField` values in
+`ModelOptions.relations: Vec<FormField> = []`; the existing typed registration reuses its
+compile-time column and key type checks, and `relations` alone does not make a model writable
+(empty `form` still keeps create/edit/delete routes at `403`). Startup refuses a relation that is
+not a foreign key, belongs to another table, names a missing column, repeats a column, or
+duplicates a `form` column, naming the column.
+
+Only visible list columns and detail columns with the default renderer and a registered foreign
+key are processed. A custom `matron.cell` keeps precedence. `NULL` stays `NULL` without a link. On
+the list, a primary-key column that is also a foreign key keeps its existing self-detail link and
+raw key, so links never nest. List sorting and search keep using the raw column values, and delete
+previews and action confirmation screens keep their previous raw rendering.
+
+Before any application row is read, the screen authorizes `Policy.Read` on every visible target
+table and opens its `Read` row scope through `matron.internal.access`. On SQLite all registered
+models whose table name matches case-insensitively are considered first, even when the requested
+spelling matches one exactly; multiple different registered spellings are ambiguous and skip the
+lookup. When the resolved registered spelling differs from the declared spelling, `Policy` is asked
+about both spellings; both decisions must allow `Read` and their row scopes are intersected. For an
+unregistered SQLite target, the declared spelling is authorized first; only after that succeeds
+does Matron read `sqlite_master` for the canonical main-schema table or view name, and if the name
+differs it asks `Policy` again for the canonical name, again requiring both decisions and
+intersecting the scopes. The target query uses the explicit `main` schema qualifier, so a temporary
+relation with the same name cannot shadow the checked table; a missing main relation still queries
+the missing main name and fails instead of reading a temporary relation. A canonical or declared
+denial stays raw, a policy failure answers `503`, and a catalog or query failure answers `500`;
+nothing is read before the first policy decision. PostgreSQL keeps exact table names. A denied target
+is never queried and stays as a raw key with no link. Foreign-key choices and write validation use
+the same target authorization helper, so they also ask `Policy` about both spellings.
+
+Each visible foreign-key column and page (or detail row) is read in one query, split into further
+key chunks only when the target scope's bindings plus the repeated page-key values leave no room
+for all page keys in one statement. Without a target row scope, SQLite puts the page's distinct
+stored keys and ordinals in a `VALUES` CTE and uses indexed scalar lookups on the target table for
+the label, the registered model primary key when one exists, a second-row duplicate probe and a
+duplicate probe for that primary key, each capped with `LIMIT 1`/`LIMIT 1 OFFSET 1`. PostgreSQL
+instead compares every key parameter directly with the target key column in a single `UNION ALL`
+statement of the same capped lookups, because a PostgreSQL `VALUES` or CTE parameter column has a
+fixed text type while direct comparison lets the live key column type infer the parameter type for
+`NUMERIC`, UUID, enum and temporal keys. With a target row scope, one CTE reads the target rows
+that satisfy the scope and match a page key with direct parameter comparisons or share a primary
+key with a page-key row (the nested key-only lookup that finds those primary keys repeats only the
+direct key comparisons, not the scope). Window counts over that CTE give the number of rows per
+page key and per matched primary key; the outer query filters to the page keys and maps each row to
+its input key ordinal with direct equality comparisons, returning its label, primary key and
+duplicate flags. SQLite joins the scoped CTE to a derived page-key table by key equality so every
+input ordinal gets a result even when stored keys compare equal under a collation such as `NOCASE`;
+PostgreSQL unions one direct key comparison per input key so every ordinal also gets a result for
+collated equality and `NaN`. The scope predicate is therefore evaluated once per statement, regardless of how
+many parameters, tokens or subqueries it contains (subject to the engine's own query budget), and
+it never sees generated query aliases or a table shadowed by a CTE: SQLite CTE names start with the
+reserved `sqlite_` prefix and PostgreSQL CTE names carry a fresh 128-bit random suffix. The scoped
+query has no key CTE column that a policy predicate could bind.
+
+Duplicate target rows for one key show the raw key without a link, and a key with no matched row
+stays raw. The target key need not be its primary key; links use `detail_url` with the target
+primary key text only when the target table is a registered model, its detail screen can parse that
+primary key, the parsed route key matches the stored key without precision loss (integer-shaped
+`NUMERIC` keys inside `i64` parse as exact integers, out-of-range values keep the existing float
+parse for detail routes, and links require a round-trip match), and that model key matches
+exactly one target row inside the target `Read` scope (SQLite integer storage for a `BOOLEAN`
+primary key matches the parsed boolean route key); otherwise the label has no link. Source cells
+map back to displays by their input key ordinal, so exact SQLite `f32` doubles, PostgreSQL `REAL`
+(including `NaN`) and collated text such as SQLite `NOCASE` keep the rows the database matched. A
+key with no matched row or a value that cannot be paired stays as the raw key.
+
+The probe bound depends on database indexes: the target key column should be indexed (as a unique
+or primary key normally is), and link uniqueness also probes the target primary key. An unindexed
+key or primary-key column makes each probe scan the target table; the scoped path reads matching
+page-key and matched-primary-key rows once, so it does not materialize the whole target scope, but
+many duplicate rows for one page key are still scanned and counted in that one pass. A scope
+predicate that filters out most rows sharing an index key can still make the database walk that
+index's entries, because Matron adds no index on app scope predicates.
+
+A target label that is `NULL`, an empty string or binary keeps the visible row but falls back to
+the raw key text, and keeps the link when one is available. Denied targets, targets outside the
+scope and missing targets all render exactly the same raw key without a link. Labels are escaped
+through `html"..."`.
+
 ### Delete impact and execution
 
 The delete preview reads the actual catalog, not registration metadata. SQLite loads
@@ -537,6 +622,7 @@ Every query that reads or writes an application table is listed here. Each takes
 | Foreign-key choices (direct list) | `target_rows` | Target key and label rows with optional search | `fk_target_rows` |
 | Foreign-key choices (current label) | `target_lookup_value` / `target_lookup_text` | One target row by typed key (and `f32` widened retry) | `fk_target_lookup_value` |
 | Foreign-key validation | `validate_fk_value` via `target_lookup_value` / `target_lookup_text` | One target row by typed key | `fk_target_lookup_value` |
+| Foreign-key labels | `screen_list`, `screen_detail` | One statement with capped correlated probes per page key, or one scoped CTE with window duplicate counts, under the target `Read` scope | `fk_label_rows` |
 | Delete impact (root) | `impact_load_root` | Root row by primary key inside the transaction | `tx_select_where` |
 | Delete impact (related rows) | `fk_children` | Child rows joined to the parent row for cascade, update and blocking edges | `tx_select_fk_children` |
 | Delete impact (SET DEFAULT check) | `check_default` | Remaining parent row matching the default tuple | `tx_select_where` |
@@ -741,7 +827,7 @@ key.
   `Policy.allows_page(who, page)` defaults to deny and `Policy.Full` allows it.
   `ReadOnlyTx` with `query_as`, `query_one`, `query_opt`, `scalar`, `scalar_opt` are the page
   query surface.
-- `Model`, `ModelOptions` (`list`, `search`, `form`, `actions`, `page_size`, `order`), `Column`,
+- `Model`, `ModelOptions` (`list`, `search`, `form`, `relations`, `actions`, `page_size`, `order`), `Column`,
   `Column.sortable(allow)`, `Order`, `asc(c)`, `desc(c)`, `Align`, `col(c)`, `cell(c, f)`, `input(c)`,
   `widget(c, f)`, `FormField`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`.
 - `Choice<T>`, `choice(value, label)`, `choices(c, items)`, `optional_choices(c, items)`,
@@ -759,7 +845,9 @@ key.
   required hooks delegate, and omitting a hook without forwarding fails compilation instead of
   silently allowing all rows. A wrapper around `Policy.Full` that narrows permissions must also
   override `allows_log`, because forwarding `..` otherwise keeps `Full`'s log allow.
-  `Policy.ByRole(rules)` takes typed rules built with
+  `Policy.ByRole(rules)` needs `sql.Db` and `Site`; it matches role-rule table names
+  case-insensitively on SQLite only when the two spellings are not both registered model table
+  names, and exactly on PostgreSQL; it takes typed rules built with
   `role_rule(role, column, actions)` or `role_rule_scoped(role, column, actions, condition)` where
   the condition comes from `role_eq`, `role_ne`, `role_lt`, `role_le`, `role_gt`, `role_ge`,
   `role_is_null`, `role_is_not_null`, `role_all` and `role_any`; a condition whose
