@@ -76,6 +76,7 @@ priv struct FkColumnPlan {
 priv enum FkPlanOutcome {
     Ready(Vec<FkColumnPlan>),
     PolicyFailed,
+    DbFailed,
 }
 
 priv enum FkResolveOutcome {
@@ -92,7 +93,8 @@ priv fn plan_fk_columns(
     skip_pk: bool,
 ) -> FkPlanOutcome needs { matron.Policy, sql.Db } {
     let plans: Vec<FkColumnPlan> = []
-    let cache_tables: Vec<str> = []
+    let cache_req: Vec<str> = []
+    let cache_table: Vec<str> = []
     let cache_access: Vec<Option<matron.internal.access.Access>> = []
     for ci in 0u64..m.list.len() {
         let c = m.list[ci].clone()
@@ -111,28 +113,35 @@ priv fn plan_fk_columns(
             .Ambiguous => continue,
         }
         let found_idx: Option<u64> = .None
-        for ti in 0u64..cache_tables.len() {
-            if cache_tables[ti] == spec.target_table {
+        for ti in 0u64..cache_req.len() {
+            if cache_req[ti] == spec.target_table {
                 found_idx = .Some(ti)
             }
         }
         let access_opt: Option<matron.internal.access.Access> = .None
         match found_idx {
             .Some(ti) => match cache_access[ti].clone() {
-                .Some(a) => access_opt = .Some(a),
+                .Some(a) => {
+                    spec.target_table = cache_table[ti].clone()
+                    access_opt = .Some(a)
+                },
                 .None => {},
             },
-            .None => match matron.internal.relations.target_read_access(who, spec.target_table) {
-                .Allowed(a) => {
-                    cache_tables.push(spec.target_table.clone())
+            .None => match matron.internal.relations.authorize_target_table(who, models, spec.target_table.clone()) {
+                .Allowed(a, canonical) => {
+                    cache_req.push(spec.target_table.clone())
+                    cache_table.push(canonical.clone())
                     cache_access.push(.Some(a.clone()))
+                    spec.target_table = canonical
                     access_opt = .Some(a)
                 },
                 .Denied => {
-                    cache_tables.push(spec.target_table.clone())
+                    cache_req.push(spec.target_table.clone())
+                    cache_table.push(spec.target_table.clone())
                     cache_access.push(Option<matron.internal.access.Access>.None)
                 },
-                .Failed => return .PolicyFailed,
+                .PolicyFailed => return .PolicyFailed,
+                .DbFailed => return .DbFailed,
             },
         }
         match access_opt {
@@ -141,6 +150,23 @@ priv fn plan_fk_columns(
         }
     }
     .Ready(plans)
+}
+
+priv fn route_key_matches(
+    stored: matron.internal.base.DbValue,
+    parsed: matron.internal.base.DbValue,
+) -> bool {
+    match (stored, parsed) {
+        (.Int(a), .Int(b)) => a == b,
+        (.Real(a), .Real(b)) => a == b,
+        (.Bool(a), .Bool(b)) => a == b,
+        (.Text(a), .Text(b)) => a == b,
+        (.Text(a), other) => match matron.internal.base.db_value_text(other.clone()) {
+            .Some(text) => text == a,
+            .None => false,
+        },
+        _ => false,
+    }
 }
 
 priv fn fk_link_href(
@@ -153,9 +179,12 @@ priv fn fk_link_href(
     let .Some(pk_idx) = matron.internal.model.column_index(tm.clone(), pk_name) else { return .None }
     let .Some(pk_text) = matron.internal.base.db_value_text(pk_val.clone()) else { return .None }
     let sql_type: str = tm.meta.columns[pk_idx].sql_type.clone()
-    match matron.internal.records.parse_pk_value(sql_type, pk_text.clone()) {
-        .Some(_) => {},
+    let parsed = match matron.internal.records.parse_pk_value(sql_type, pk_text.clone()) {
+        .Some(v) => v,
         .None => return .None,
+    }
+    if !route_key_matches(pk_val, parsed) {
+        return .None
     }
     .Some(detail_url(tm.meta.table, pk_text))
 }
@@ -168,7 +197,7 @@ priv fn resolve_fk_columns(
     rows: Vec<matron.internal.base.DbRow>,
     m: matron.Model,
     models: Vec<matron.Model>,
-) -> FkResolveOutcome needs { sql.Db } {
+) -> FkResolveOutcome needs { sql.Db, std.sys.Random } {
     let columns: Vec<FkColumnDisplays> = []
     for pi in 0u64..plans.len() {
         let plan = plans[pi].clone()

@@ -436,34 +436,51 @@ Before any application row is read, the screen authorizes `Policy.Read` on every
 table and opens its `Read` row scope through `matron.internal.access`. On SQLite all registered
 models whose table name matches case-insensitively are considered first, even when the requested
 spelling matches one exactly: one registered spelling is used as the canonical table name before
-asking `Policy`, and multiple different registered spellings are ambiguous and skip the lookup.
-PostgreSQL keeps exact table names. A policy decision or scope failure answers `503`; a denied
-target is never queried and stays as a raw key with no link. A database failure while reading
-target labels or rows answers `500`. For each visible foreign-key column and page (or detail row),
-labels are read in one query, split into further key chunks only when the target scope's bindings
-leave no room for all page keys in one statement: a `VALUES` CTE carries the page's distinct stored
-keys and their ordinals, and correlated scalar subqueries fetch, with the database's own equality
-and column collation, the label, the target primary key (when the target is a registered model
-with a key), a second-visible-row duplicate probe and a duplicate probe for the target primary
-key. Thus unique and duplicate matches are decided independently per key, duplicate target rows
-for one key show the raw key without a link, and a key with no matched row stays raw. The scope
-condition appears in the scalar subqueries for normal scopes (twice without a target primary key,
-five times with one because of the primary-key duplicate probe); when its query binds more than
-2000 parameters, a scoped CTE over the target rows binds it once instead (so the primary-key
-duplicate probe still sees every scoped row), and page keys are chunked so each statement stays
-within the dialect bind limit. Generated CTE names use quoted identifiers with spaces that
-registered table names cannot contain, so a scope subquery cannot be shadowed by a CTE. Each probe reads at most two visible rows per key; the database may still
-walk many index entries when the scope condition filters out most target rows sharing a key,
-because Matron adds no index on an app's scope predicate. The target key need not be its primary
-key; links use `detail_url` with the target primary key text only when the target table is a
-registered model, its detail screen can parse that primary key (including its supported type),
-and that model key matches exactly one target row inside the target `Read` scope; otherwise the
-label has no link. Source cells map back to displays by their input key ordinal, so exact SQLite
-`f32` doubles, PostgreSQL `REAL` (including `NaN`) and collated text such as SQLite `NOCASE` keep
-the rows the database matched. A key with no matched row or a value that cannot be paired stays as
-the raw key. The same SQLite target-table resolution is used before `Policy` and queries for
-foreign-key choices and write validation, not only for label reads, so every path asks `Policy`
-about the registered spelling.
+asking `Policy`, and multiple different registered spellings are ambiguous and skip the lookup. For
+an unregistered SQLite target, the declared spelling is authorized first; only after that succeeds
+does Matron read `sqlite_master` for the canonical table or view name, and if the name differs it
+asks `Policy` again for the canonical name before querying rows. A canonical denial stays raw, a
+policy failure answers `503`, and a catalog or query failure answers `500`; nothing is read before
+the first policy decision, and a declared-spelling denial stays raw without reading the catalog even
+if the canonical spelling would be allowed. PostgreSQL keeps exact table names. A denied target is never queried and
+stays as a raw key with no link. Foreign-key choices and write validation use the same target
+authorization helper, so they also ask `Policy` about the canonical spelling.
+
+Each visible foreign-key column and page (or detail row) is read in one query, split into further
+key chunks only when the target scope's bindings plus the repeated page-key values leave no room
+for all page keys in one statement. A `VALUES` list carries the page's distinct stored keys and
+their ordinals. Without a target row scope, indexed scalar lookups on the target table fetch the
+label, the registered model primary key when one exists, a second-row duplicate probe and a
+duplicate probe for that primary key, each capped with `LIMIT 1`/`LIMIT 1 OFFSET 1`. With a target
+row scope, one CTE reads the target rows that satisfy the scope and match a page key or share a
+primary key with a page-key row (the nested key-only lookup that finds those primary keys does not
+repeat the scope; page keys reach that inner query through inline `VALUES` lists rather than a
+generated CTE, so the policy predicate cannot bind their column names). Window counts over that CTE
+give the number of rows per page key and per matched primary key, and a `LEFT JOIN` against a
+derived key table returns one row per key with its label, primary key and duplicate flags. The
+scope predicate is therefore evaluated once per statement, regardless of how many parameters,
+tokens or subqueries it contains (subject to the engine's own query budget), and it never sees
+generated query aliases or a table shadowed by a CTE: SQLite CTE names start with the reserved
+`sqlite_` prefix, PostgreSQL CTE names carry a fresh 128-bit random suffix, and the derived key
+aliases use quoted names that are not common app column names.
+
+Duplicate target rows for one key show the raw key without a link, and a key with no matched row
+stays raw. The target key need not be its primary key; links use `detail_url` with the target
+primary key text only when the target table is a registered model, its detail screen can parse that
+primary key, the parsed route key matches the stored key without precision loss (integer-shaped
+`NUMERIC` keys parse as exact `i64`; other values must round-trip), and that model key matches
+exactly one target row inside the target `Read` scope; otherwise the label has no link. Source cells
+map back to displays by their input key ordinal, so exact SQLite `f32` doubles, PostgreSQL `REAL`
+(including `NaN`) and collated text such as SQLite `NOCASE` keep the rows the database matched. A
+key with no matched row or a value that cannot be paired stays as the raw key.
+
+The probe bound depends on database indexes: the target key column should be indexed (as a unique
+or primary key normally is), and link uniqueness also probes the target primary key. An unindexed
+key or primary-key column makes each probe scan the target table; the scoped path reads matching
+page-key and matched-primary-key rows once, so it does not materialize the whole target scope, but
+many duplicate rows for one page key are still scanned and counted in that one pass. A scope
+predicate that filters out most rows sharing an index key can still make the database walk that
+index's entries, because Matron adds no index on app scope predicates.
 
 A target label that is `NULL`, an empty string or binary keeps the visible row but falls back to
 the raw key text, and keeps the link when one is available. Denied targets, targets outside the

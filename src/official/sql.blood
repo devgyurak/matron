@@ -260,6 +260,29 @@ pub fn table_exists_checked(table: str) -> Result<bool, matron.internal.base.DbF
     }
 }
 
+/// Canonical SQLite table or view spelling for a case-insensitive table name. PostgreSQL returns
+/// the given name unchanged. A missing relation stays missing so the later query decides.
+pub fn canonical_sqlite_table(table: str) -> Result<Option<str>, matron.internal.base.DbFailure> needs { sql.Db } {
+    if is_postgres() {
+        return .Ok(.Some(table.clone()))
+    }
+    let b = sql.begin(4u64, 220u64)
+    b.lit("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name = ")
+    b.push_val(sql.Val.Text(table.clone()))
+    b.lit(" COLLATE NOCASE")
+    let rows = run_rows(b.finish())?
+    if rows.len() == 0u64 {
+        return .Ok(.None)
+    }
+    if rows.len() != 1u64 || rows[0].vals.len() != 1u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    match rows[0].vals[0].clone() {
+        .Text(name) => .Ok(.Some(name)),
+        _ => .Err(matron.internal.base.DbFailure {}),
+    }
+}
+
 /// Whether `table` exists inside the current transaction, distinguishing a missing table from a
 /// database failure.
 priv fn tx_table_exists_checked(tx: sql.Tx, table: str) -> Result<bool, matron.internal.base.DbFailure> needs { sql.Db } {

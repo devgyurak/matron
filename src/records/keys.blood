@@ -19,6 +19,19 @@ pub fn parse_pk_value(sql_type: str, raw: str) -> Option<matron.internal.base.Db
         }
         return .Some(.Int(n))
     }
+    if sql_type.contains("NUMERIC") {
+        let exact: Option<i64> = try {
+            let n: i64 = std.num.parse_i64(raw)?
+            .Some(n)
+        } catch {
+            std.Malformed { .. } => Option<i64>.None,
+            std.Overflow { .. } => return .None,
+        }
+        match exact {
+            .Some(n) => return .Some(.Int(n)),
+            .None => {},
+        }
+    }
     if sql_type.contains("REAL") || sql_type.contains("DOUBLE") || sql_type.contains("FLOAT") || sql_type.contains("NUMERIC") {
         let f: f64 = try {
             std.num.parse_f64(raw)?

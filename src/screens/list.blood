@@ -89,7 +89,7 @@ pub fn screen_list(
     can_create: bool,
     who: matron.Principal,
     permit: matron.internal.access.Permit,
-) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
+) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock, std.sys.Random } {
     let nav: Nav = match nav_for(who, list_base_url(m.meta.table)) {
         .Ok(n) => n,
         .Err(res) => return res,
@@ -101,6 +101,7 @@ pub fn screen_list(
     let fk_plans: Vec<FkColumnPlan> = match plan_fk_columns(m.clone(), models.clone(), who.clone(), true) {
         .Ready(p) => p,
         .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        .DbFailed => return gate_error_page(500u16, "Database error", "The list could not be read."),
     }
     let models_for_dialect: Vec<matron.Model> = [m.clone()]
     let is_pg: bool = if matron.internal.model.models_need_dialect_validation(models_for_dialect) {

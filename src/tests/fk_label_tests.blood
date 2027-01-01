@@ -1981,3 +1981,396 @@ test "given a large target scope and a duplicate model key, when list and detail
         assert !detail_body.contains("href=\"/fkl_comp_targets/4\"")
     }
 }
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_numeric_refs")
+priv struct FklNumericRef {
+    priv id: i64,
+    priv target_id: i64,
+}
+
+@derive(Copy)
+priv struct FklNumericTarget {}
+
+impl sql.Table for FklNumericTarget {
+    fn table_name() -> str { "fkl_numeric_targets" }
+    fn pk_column() -> str { "id" }
+    fn table() -> sql.Query { sql.frag("fkl_numeric_targets") }
+    fn cols() -> sql.Query { sql.frag("id, code, name") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("id, code, name") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "id", sql_type: "NUMERIC", nullable: false, primary_key: true, unique: true, default_expr: .None },
+            sql.ColumnDef { name: "code", sql_type: "TEXT", nullable: false, primary_key: false, unique: true, default_expr: .None },
+            sql.ColumnDef { name: "name", sql_type: "TEXT", nullable: false, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
+priv layer FklNumericSite: Site {
+    fn models() -> Vec<Model> {
+        let id = sql.internal.derive_col<i64>("fkl_numeric_targets", "id")
+        let code = sql.internal.derive_col<str>("fkl_numeric_targets", "code")
+        let name = sql.internal.derive_col<str>("fkl_numeric_targets", "name")
+        let r = FklNumericRef.c()
+        [
+            matron.model<FklNumericTarget>(.{
+                list: [matron.col(id), matron.col(code), matron.col(name)],
+            }),
+            matron.model<FklNumericRef>(.{
+                list: [matron.col(r.target_id), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.target_id, id, name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklUnregUpperSite: Site {
+    fn models() -> Vec<Model> {
+        let u = FklCaseTargetUpper.c()
+        let n = FklNote.c()
+        [
+            matron.model<FklNote>(.{
+                list: [matron.col(n.person_id), matron.col(n.id), matron.col(n.body)],
+                relations: [
+                    matron.optional_foreign_key(n.person_id, u.id, u.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklScopeSpacedTablePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table == "fkl_authors" {
+            return .Some(sql.frag("id IN (SELECT id FROM \"matron fk keys\" WHERE allowed = 1)"))
+        }
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer FklScopeStaleColumnPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table == "fkl_authors" {
+            return .Some(sql.frag("idx = 0"))
+        }
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer FklScopeManySubqueriesPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table != "fkl_authors" {
+            return Option<sql.Query>.None
+        }
+        let clause: str = "id IN (SELECT id FROM fkl_scope_ok)"
+        let text: str = clause.clone()
+        let i: u64 = 1u64
+        while i < 30u64 {
+            text.push(" AND ")
+            text.push(clause)
+            i += 1u64
+        }
+        .Some(sql.frag(text))
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer FklScopeLargeLiteralPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table != "fkl_authors" {
+            return Option<sql.Query>.None
+        }
+        let values: str = ""
+        let i: i64 = 1i64
+        while i <= 1200i64 {
+            if i > 1i64 {
+                values.push(",")
+            }
+            values.push("${i}")
+            i += 1i64
+        }
+        let text: str = "id IN (${values}) AND id IN (${values}) AND id IN (${values})"
+        .Some(sql.frag(text))
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+test "given an unregistered upper-case SQLite target spelling, when the canonical table is denied, then the raw key stays" {
+    // Given
+    provide { FklUnregUpperSite, FklIdentity, FklCaseDenyLowerPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_case_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_notes (id BIGINT PRIMARY KEY, body TEXT NOT NULL, person_id BIGINT)")?
+        sql.exec_script("INSERT INTO fkl_case_targets (id, name) VALUES (1, 'Case Label'); INSERT INTO fkl_notes (id, body, person_id) VALUES (1, 'Note', 1)")?
+        // When
+        let list = fkl_get("/fkl_notes")
+        let detail = fkl_get("/fkl_notes/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>1</td>")
+        assert !list_body.contains("Case Label")
+        assert !list_body.contains("href=\"/fkl_case_targets/1\"")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>1</dd>")
+        assert !detail_body.contains("Case Label")
+        assert !detail_body.contains("href=\"/fkl_case_targets/1\"")
+    }
+}
+
+test "given a SQLite NUMERIC primary key above float precision, when the relation renders, then the link opens the exact row" {
+    // Given
+    provide { FklNumericSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_numeric_targets (id NUMERIC PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_numeric_refs (id BIGINT PRIMARY KEY, target_id NUMERIC NOT NULL REFERENCES fkl_numeric_targets(id))")?
+        sql.exec_script("INSERT INTO fkl_numeric_targets (id, code, name) VALUES (9007199254740992, 'A', 'First'), (9007199254740993, 'B', 'Second')")?
+        sql.exec_script("INSERT INTO fkl_numeric_refs (id, target_id) VALUES (1, 9007199254740993)")?
+        // When
+        let list = fkl_get("/fkl_numeric_refs")
+        let detail = fkl_get("/fkl_numeric_refs/1")
+        let target = fkl_get("/fkl_numeric_targets/9007199254740993")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        let target_body = fkl_body(target)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<a href=\"/fkl_numeric_targets/9007199254740993\">Second</a>")
+        assert !list_body.contains("href=\"/fkl_numeric_targets/9007199254740992\"")
+        assert detail.status == 200u16
+        assert detail_body.contains("<a href=\"/fkl_numeric_targets/9007199254740993\">Second</a>")
+        assert target.status == 200u16
+        assert target_body.contains("Second")
+        assert !target_body.contains("First")
+    }
+}
+
+test "given a scope reading a table named matron fk keys, when list and detail render, then the label links" {
+    // Given
+    provide { FklRelationSite, FklIdentity, FklScopeSpacedTablePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_relation_setup()?
+        fkl_seed_author_book()?
+        sql.exec_script("CREATE TABLE \"matron fk keys\" (id BIGINT NOT NULL, allowed BIGINT NOT NULL)")?
+        sql.exec_script("INSERT INTO \"matron fk keys\" (id, allowed) VALUES (1, 1)")?
+        // When
+        let list = fkl_get("/fkl_books")
+        let detail = fkl_get("/fkl_books/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_authors/1\">Alice</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_authors/1\">Alice</a></dd>")
+    }
+}
+
+test "given a scope referencing a missing column named idx, when list and detail render, then the query fails instead of binding a batch key" {
+    // Given
+    provide { FklRelationSite, FklIdentity, FklScopeStaleColumnPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_relation_setup()?
+        fkl_seed_author_book()?
+        // When
+        let list = fkl_get("/fkl_books")
+        let detail = fkl_get("/fkl_books/1")
+        // Then
+        assert list.status == 500u16
+        assert detail.status == 500u16
+    }
+}
+
+test "given a parameterless scope with thirty subqueries, when list and detail render, then the label links" {
+    // Given
+    provide { FklRelationSite, FklIdentity, FklScopeManySubqueriesPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_relation_setup()?
+        fkl_seed_author_book()?
+        sql.exec_script("CREATE TABLE fkl_scope_ok (id BIGINT PRIMARY KEY)")?
+        sql.exec_script("INSERT INTO fkl_scope_ok (id) VALUES (1)")?
+        // When
+        let target = fkl_get("/fkl_authors")
+        let list = fkl_get("/fkl_books")
+        let detail = fkl_get("/fkl_books/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert target.status == 200u16
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_authors/1\">Alice</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_authors/1\">Alice</a></dd>")
+    }
+}
+
+test "given a parameterless scope with three large literal lists, when list and detail render, then the label links" {
+    // Given
+    provide { FklRelationSite, FklIdentity, FklScopeLargeLiteralPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_relation_setup()?
+        fkl_seed_author_book()?
+        // When
+        let list = fkl_get("/fkl_books")
+        let detail = fkl_get("/fkl_books/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_authors/1\">Alice</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_authors/1\">Alice</a></dd>")
+    }
+}
+
+priv layer FklCompBranchScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table != "fkl_comp_targets" {
+            return Option<sql.Query>.None
+        }
+        let branch = sql.internal.derive_col<str>("fkl_comp_targets", "branch")
+        .Some(sql.eq(branch, "a"))
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+test "given a duplicate model key only outside the target scope, when list and detail render, then the in-scope row still links" {
+    // Given
+    provide { FklCompSite, FklIdentity, FklCompBranchScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_comp_targets (id BIGINT NOT NULL, branch TEXT NOT NULL, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, PRIMARY KEY (id, branch))")?
+        sql.exec_script("CREATE TABLE fkl_comp_refs (id BIGINT PRIMARY KEY, code TEXT NOT NULL REFERENCES fkl_comp_targets(code))")?
+        sql.exec_script("INSERT INTO fkl_comp_targets (id, branch, code, name) VALUES (4, 'a', 'C', 'Comp Label'), (4, 'b', 'D', 'Other')")?
+        sql.exec_script("INSERT INTO fkl_comp_refs (id, code) VALUES (1, 'C')")?
+        // When
+        let list = fkl_get("/fkl_comp_refs")
+        let detail = fkl_get("/fkl_comp_refs/1")
+        let target = fkl_get("/fkl_comp_targets/4")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        let target_body = fkl_body(target)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_comp_targets/4\">Comp Label</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_comp_targets/4\">Comp Label</a></dd>")
+        assert target.status == 200u16
+        assert target_body.contains("Comp Label")
+    }
+}
+
+priv layer FklScopeGeneratedColumnPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table == "fkl_authors" {
+            return .Some(sql.frag("\"matron fk idx\" = 0"))
+        }
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+test "given a scope referencing a generated quoted column name, when list and detail render, then the query fails instead of binding a batch column" {
+    // Given
+    provide { FklRelationSite, FklIdentity, FklScopeGeneratedColumnPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_relation_setup()?
+        fkl_seed_author_book()?
+        // When
+        let list = fkl_get("/fkl_books")
+        let detail = fkl_get("/fkl_books/1")
+        // Then
+        assert list.status == 500u16
+        assert detail.status == 500u16
+    }
+}

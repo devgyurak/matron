@@ -10,7 +10,7 @@ pub fn screen_detail(
     delete: Option<matron.internal.access.Permit>,
     act: Option<matron.internal.access.Permit>,
     actions: Vec<matron.ModelAction>,
-) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock } {
+) -> http.Response needs { sql.Db, matron.Site, matron.Views, matron.Identity, matron.Policy, std.sys.Clock, std.sys.Random } {
     let nav: Nav = match nav_for(who, list_base_url(m.meta.table)) {
         .Ok(n) => n,
         .Err(res) => return res,
@@ -43,6 +43,7 @@ pub fn screen_detail(
     let fk_plans: Vec<FkColumnPlan> = match plan_fk_columns(m.clone(), models.clone(), who.clone(), false) {
         .Ready(p) => p,
         .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
+        .DbFailed => return gate_error_page(500u16, "Database error", "The row could not be read."),
     }
     let cols = matron.internal.model.columns_csv(m)
     let pk_check: matron.internal.base.DbValue = pk_value.clone()

@@ -147,127 +147,216 @@ pub fn fk_target_lookup_value(
     }
 }
 
+priv fn label_cte_names() -> Result<(str, str), matron.internal.base.DbFailure> needs { sql.Db, std.sys.Random } {
+    if matron.internal.db.is_postgres() {
+        let tag: str = match matron.internal.base.random_hex(16u64) {
+            .Some(v) => v,
+            .None => return .Err(matron.internal.base.DbFailure {}),
+        }
+        .Ok((
+            "\"matron fk keys ${tag}\"",
+            "\"matron fk visible ${tag}\"",
+        ))
+    } else {
+        .Ok((
+            "\"sqlite_matron_fk_keys\"",
+            "\"sqlite_matron_fk_visible\"",
+        ))
+    }
+}
+
 /// Read target labels and optionally primary keys for one page's distinct foreign-key values in
-/// one query, restricted by the target Read scope. Each input key uses indexed scalar lookups
-/// capped at two rows, so unique, missing and duplicate matches stay bounded even when a key
-/// matches many target rows.
+/// one query, restricted by the target Read scope. Without a scope each input key uses indexed
+/// scalar lookups capped at two rows. With a scope one CTE reads the page-key rows and rows sharing
+/// their target primary keys under the scope once; label and duplicate probes read that CTE, so
+/// app scope SQL is evaluated once and never sees generated query names.
 pub fn fk_label_rows(
     access: matron.internal.access.Access,
     key_col: str,
     label_col: str,
     pk_col: Option<str>,
     keys: Vec<matron.internal.base.DbValue>,
-) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
+) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db, std.sys.Random } {
     if !(access.action is .Read) {
         return .Err(matron.internal.base.DbFailure {})
     }
     if key_col.len() == 0u64 || label_col.len() == 0u64 || keys.len() == 0u64 {
         return .Err(matron.internal.base.DbFailure {})
     }
+    let pk_some: bool = pk_col is .Some { .. }
+    if pk_col is .Some(col) && col.len() == 0u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    let (keys_cte, visible_cte) = label_cte_names()?
+    let scoped: bool = match access.condition {
+        .Some(_) => true,
+        .None => false,
+    }
     let scope_params: u64 = match access.condition {
         .Some(q) => q.param_count(),
         .None => 0u64,
     }
     let max_binds: u64 = sql.Db.dialect().caps().max_bind_params
-    let use_cte: bool = scope_params > 2000u64
-    if use_cte && scope_params >= max_binds {
-        return .Err(matron.internal.base.DbFailure {})
+    let chunk_size: u64 = if scoped {
+        let copies: u64 = if pk_some { 3u64 } else { 2u64 }
+        if scope_params + copies > max_binds {
+            return .Err(matron.internal.base.DbFailure {})
+        }
+        (max_binds - scope_params) / copies
+    } else {
+        keys.len()
     }
-    let chunk_size: u64 = if use_cte { max_binds - scope_params } else { keys.len() }
     if chunk_size == 0u64 {
         return .Err(matron.internal.base.DbFailure {})
     }
-    let keys_cte: str = "\"matron fk keys\""
-    let visible_cte: str = "\"matron fk visible\""
     let out: Vec<matron.internal.base.DbRow> = []
     let start: u64 = 0u64
     while start < keys.len() {
         let end: u64 = std.num.min(start + chunk_size, keys.len())
-        let b = sql.begin(24u64 + (end - start) * 2u64, 1024u64)
-        b.lit("WITH ${keys_cte}(idx, keyval) AS (VALUES ")
-        for i in start..end {
-            if i > start {
-                b.lit(", ")
+        let b = sql.begin(36u64 + (end - start) * 2u64, 2048u64)
+        if scoped {
+            b.lit("WITH ")
+            b.lit(visible_cte)
+            b.lit(" AS (SELECT \"matron fk k\", \"matron fk l\"")
+            if pk_some {
+                b.lit(", \"matron fk p\"")
             }
-            b.lit("(${i}, ")
-            b.push_val(matron.internal.db.param_of(keys[i].clone()))
-            b.lit(")")
-        }
-        if use_cte {
-            b.lit("), ${visible_cte} AS (SELECT ")
+            b.lit(", \"matron fk n\"")
+            if pk_some {
+                b.lit(", \"matron fk pn\"")
+            }
+            b.lit(" FROM (SELECT \"matron fk k\", \"matron fk l\"")
+            if pk_some {
+                b.lit(", \"matron fk p\"")
+            }
+            b.lit(", COUNT(*) OVER (PARTITION BY \"matron fk k\") AS \"matron fk n\"")
+            if pk_some {
+                b.lit(", COUNT(*) OVER (PARTITION BY \"matron fk p\") AS \"matron fk pn\"")
+            }
+            b.lit(", ROW_NUMBER() OVER (PARTITION BY \"matron fk k\") AS \"matron fk rn\" FROM (SELECT ")
             b.push_ident(key_col)
-            b.lit(" AS matron_k, ")
+            b.lit(" AS \"matron fk k\", ")
             b.push_ident(label_col)
-            b.lit(" AS matron_l")
+            b.lit(" AS \"matron fk l\"")
             if pk_col is .Some(col) {
-                if col.len() == 0u64 {
-                    return .Err(matron.internal.base.DbFailure {})
-                }
                 b.lit(", ")
                 b.push_ident(col)
-                b.lit(" AS matron_p")
+                b.lit(" AS \"matron fk p\"")
             }
-            b.lit(" FROM ")
+            b.lit(" FROM (SELECT * FROM ")
             b.push_ident(access.table)
             push_scope_where(mut b, access)
-            b.lit(") SELECT ${keys_cte}.idx, (SELECT matron_l FROM ${visible_cte} WHERE matron_k = ${keys_cte}.keyval LIMIT 1)")
-            if pk_col is .Some(_) {
-                b.lit(", (SELECT matron_p FROM ${visible_cte} WHERE matron_k = ${keys_cte}.keyval LIMIT 1)")
-            }
-            b.lit(", (SELECT 1 FROM ${visible_cte} WHERE matron_k = ${keys_cte}.keyval LIMIT 1 OFFSET 1)")
-            if pk_col is .Some(_) {
-                b.lit(", (SELECT 1 FROM ${visible_cte} AS matron_p1 WHERE matron_p1.matron_p = (SELECT matron_p2.matron_p FROM ${visible_cte} AS matron_p2 WHERE matron_p2.matron_k = ${keys_cte}.keyval LIMIT 1) LIMIT 1 OFFSET 1)")
-            }
-            b.lit(" FROM ${keys_cte}")
-        } else {
-            b.lit(") SELECT ${keys_cte}.idx, (SELECT ")
-            b.push_ident(label_col)
-            b.lit(" FROM ")
-            b.push_ident(access.table)
-            b.lit(" WHERE ")
+            b.lit(" AND (")
             b.push_ident(key_col)
-            b.lit(" = ${keys_cte}.keyval")
-            push_scope_and(mut b, access)
-            b.lit(" LIMIT 1)")
-            if pk_col is .Some(col) {
-                if col.len() == 0u64 {
-                    return .Err(matron.internal.base.DbFailure {})
+            b.lit(" IN (SELECT column1 FROM (VALUES ")
+            for i in start..end {
+                if i > start {
+                    b.lit(", ")
                 }
-                b.lit(", (SELECT ")
+                b.lit("(")
+                b.push_val(matron.internal.db.param_of(keys[i].clone()))
+                b.lit(")")
+            }
+            b.lit("))")
+            if pk_col is .Some(col) {
+                b.lit(" OR ")
+                b.push_ident(col.clone())
+                b.lit(" IN (SELECT ")
                 b.push_ident(col)
                 b.lit(" FROM ")
                 b.push_ident(access.table)
                 b.lit(" WHERE ")
                 b.push_ident(key_col)
-                b.lit(" = ${keys_cte}.keyval")
-                push_scope_and(mut b, access)
-                b.lit(" LIMIT 1)")
+                b.lit(" IN (SELECT column1 FROM (VALUES ")
+                for i in start..end {
+                    if i > start {
+                        b.lit(", ")
+                    }
+                    b.lit("(")
+                    b.push_val(matron.internal.db.param_of(keys[i].clone()))
+                    b.lit(")")
+                }
+                b.lit(")))")
+            }
+            b.lit(")) AS matron_scope_rows) AS matron_label_cols) AS matron_ranked WHERE \"matron fk rn\" = 1) ")
+            b.lit("SELECT keys.\"matron fk idx\", matron_fact.\"matron fk l\"")
+            if pk_some {
+                b.lit(", matron_fact.\"matron fk p\"")
+            }
+            b.lit(", CASE WHEN matron_fact.\"matron fk n\" > 1 THEN 1 ELSE NULL END")
+            if pk_some {
+                b.lit(", CASE WHEN matron_fact.\"matron fk pn\" > 1 THEN 1 ELSE NULL END")
+            }
+            b.lit(" FROM (SELECT column1 AS \"matron fk idx\", column2 AS \"matron fk val\" FROM (VALUES ")
+            for i in start..end {
+                if i > start {
+                    b.lit(", ")
+                }
+                b.lit("(${i}, ")
+                b.push_val(matron.internal.db.param_of(keys[i].clone()))
+                b.lit(")")
+            }
+            b.lit(")) AS keys LEFT JOIN ")
+            b.lit(visible_cte)
+            b.lit(" AS matron_fact ON matron_fact.\"matron fk k\" = keys.\"matron fk val\"")
+        } else {
+            b.lit("WITH ")
+            b.lit(keys_cte)
+            b.lit("(\"matron fk idx\", \"matron fk val\") AS (VALUES ")
+            for i in start..end {
+                if i > start {
+                    b.lit(", ")
+                }
+                b.lit("(${i}, ")
+                b.push_val(matron.internal.db.param_of(keys[i].clone()))
+                b.lit(")")
+            }
+            b.lit(") SELECT ")
+            b.lit(keys_cte)
+            b.lit(".\"matron fk idx\", (SELECT ")
+            b.push_ident(label_col)
+            b.lit(" FROM ")
+            b.push_ident(access.table)
+            b.lit(" WHERE ")
+            b.push_ident(key_col)
+            b.lit(" = ")
+            b.lit(keys_cte)
+            b.lit(".\"matron fk val\" LIMIT 1)")
+            if pk_some {
+                b.lit(", (SELECT ")
+                b.push_ident(pk_col ?? "")
+                b.lit(" FROM ")
+                b.push_ident(access.table)
+                b.lit(" WHERE ")
+                b.push_ident(key_col)
+                b.lit(" = ")
+                b.lit(keys_cte)
+                b.lit(".\"matron fk val\" LIMIT 1)")
             }
             b.lit(", (SELECT 1 FROM ")
             b.push_ident(access.table)
             b.lit(" WHERE ")
             b.push_ident(key_col)
-            b.lit(" = ${keys_cte}.keyval")
-            push_scope_and(mut b, access)
-            b.lit(" LIMIT 1 OFFSET 1)")
-            if pk_col is .Some(col) {
+            b.lit(" = ")
+            b.lit(keys_cte)
+            b.lit(".\"matron fk val\" LIMIT 1 OFFSET 1)")
+            if pk_some {
                 b.lit(", (SELECT 1 FROM ")
                 b.push_ident(access.table)
                 b.lit(" WHERE ")
-                b.push_ident(col)
+                b.push_ident(pk_col ?? "")
                 b.lit(" = (SELECT ")
-                b.push_ident(col)
+                b.push_ident(pk_col ?? "")
                 b.lit(" FROM ")
                 b.push_ident(access.table)
                 b.lit(" WHERE ")
                 b.push_ident(key_col)
-                b.lit(" = ${keys_cte}.keyval")
-                push_scope_and(mut b, access)
-                b.lit(" LIMIT 1)")
-                push_scope_and(mut b, access)
-                b.lit(" LIMIT 1 OFFSET 1)")
+                b.lit(" = ")
+                b.lit(keys_cte)
+                b.lit(".\"matron fk val\" LIMIT 1) LIMIT 1 OFFSET 1)")
             }
-            b.lit(" FROM ${keys_cte}")
+            b.lit(" FROM ")
+            b.lit(keys_cte)
         }
         let rows = matron.internal.db.run_rows(b.finish())?
         for ri in 0u64..rows.len() {

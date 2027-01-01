@@ -1,13 +1,6 @@
 /// Reads the rows a foreign-key field may point at.
 namespace matron.internal.relations
 
-/// Result of authorizing Read on a target table before any app rows are read.
-pub enum TargetReadOutcome {
-    Allowed(matron.internal.access.Access),
-    Denied,
-    Failed,
-}
-
 /// Resolved target table spelling for policy checks and queries.
 pub enum TargetTableName {
     Name(str),
@@ -54,12 +47,55 @@ pub enum FkLabelsOutcome {
     DbFailed,
 }
 
-/// Authorize Read on a foreign-key target table.
-pub fn target_read_access(who: matron.Principal, table: str) -> TargetReadOutcome needs { matron.Policy } {
-    match matron.internal.access.authorize(who, matron.Action.Read, table) {
-        .Allowed(access) => .Allowed(access),
+/// Result of authorizing one foreign-key target and resolving its canonical table spelling.
+pub enum TargetAuthOutcome {
+    Allowed(matron.internal.access.Access, str),
+    Denied,
+    PolicyFailed,
+    DbFailed,
+}
+
+/// Authorize Read on a foreign-key target table. On SQLite an unregistered target's spelling is
+/// resolved to the catalog's canonical relation name and re-authorized before any target row is
+/// read, so Policy and the query never address different tables.
+pub fn authorize_target_table(
+    who: matron.Principal,
+    models: Vec<matron.Model>,
+    table: str,
+) -> TargetAuthOutcome needs { matron.Policy, sql.Db } {
+    let resolved: str = match resolve_target_table(models.clone(), table) {
+        .Name(name) => name,
+        .Ambiguous => return .Denied,
+    };
+    let first: matron.internal.access.Access = match matron.internal.access.authorize(who.clone(), matron.Action.Read, resolved.clone()) {
+        .Allowed(a) => a,
+        .Denied => return .Denied,
+        .Failed => return .PolicyFailed,
+    };
+    if matron.internal.db.is_postgres() {
+        return .Allowed(first, resolved)
+    }
+    let registered: bool = false
+    for i in 0u64..models.len() {
+        if models[i].meta.table == resolved {
+            registered = true
+        }
+    }
+    if registered {
+        return .Allowed(first, resolved)
+    }
+    let canonical: str = match matron.internal.db.canonical_sqlite_table(resolved.clone()) {
+        .Ok(.Some(name)) => name,
+        .Ok(.None) => resolved.clone(),
+        .Err(_) => return .DbFailed,
+    }
+    if canonical == resolved {
+        return .Allowed(first, resolved)
+    }
+    match matron.internal.access.authorize(who, matron.Action.Read, canonical.clone()) {
+        .Allowed(a) => .Allowed(a, canonical),
         .Denied => .Denied,
-        .Failed => .Failed,
+        .Failed => .PolicyFailed,
     }
 }
 
@@ -70,7 +106,7 @@ pub fn target_labels(
     spec: matron.internal.base.ForeignKeySpec,
     keys: Vec<matron.internal.base.DbValue>,
     pk_col: Option<str>,
-) -> FkLabelsOutcome needs { sql.Db } {
+) -> FkLabelsOutcome needs { sql.Db, std.sys.Random } {
     if keys.len() == 0u64 {
         return .Labels([])
     }
@@ -190,14 +226,11 @@ pub fn target_rows(
     term: Option<str>,
     limit: u64,
 ) -> TargetRowsOutcome needs { matron.Site, matron.Policy, sql.Db } {
-    let table: str = match resolve_target_table(matron.Site.models(), spec.target_table) {
-        .Name(name) => name,
-        .Ambiguous => return .Denied,
-    }
-    let access: matron.internal.access.Access = match matron.internal.access.authorize(who, matron.Action.Read, table) {
-        .Allowed(a) => a,
+    let access: matron.internal.access.Access = match authorize_target_table(who, matron.Site.models(), spec.target_table) {
+        .Allowed(a, _table) => a,
         .Denied => return .Denied,
-        .Failed => return .PolicyFailed,
+        .PolicyFailed => return .PolicyFailed,
+        .DbFailed => return .DbFailed,
     }
     match matron.internal.rows.fk_target_rows(access, spec.key_col, spec.label_col, term, limit) {
         .Ok(rows) => .Rows(rows),
@@ -211,14 +244,11 @@ pub fn target_lookup_value(
     spec: matron.internal.base.ForeignKeySpec,
     move key_val: matron.internal.base.DbValue,
 ) -> TargetLookupOutcome needs { matron.Site, matron.Policy, sql.Db } {
-    let table: str = match resolve_target_table(matron.Site.models(), spec.target_table) {
-        .Name(name) => name,
-        .Ambiguous => return .Denied,
-    }
-    let access: matron.internal.access.Access = match matron.internal.access.authorize(who, matron.Action.Read, table) {
-        .Allowed(a) => a,
+    let access: matron.internal.access.Access = match authorize_target_table(who, matron.Site.models(), spec.target_table) {
+        .Allowed(a, _table) => a,
         .Denied => return .Denied,
-        .Failed => return .PolicyFailed,
+        .PolicyFailed => return .PolicyFailed,
+        .DbFailed => return .DbFailed,
     }
     match matron.internal.rows.fk_target_lookup_value(access, spec.key_col, spec.label_col, move key_val) {
         .Ok(.Some(row)) => .Found(row),
@@ -233,14 +263,11 @@ pub fn target_lookup_text(
     spec: matron.internal.base.ForeignKeySpec,
     raw_key: str,
 ) -> TargetLookupOutcome needs { matron.Site, matron.Policy, sql.Db } {
-    let table: str = match resolve_target_table(matron.Site.models(), spec.target_table) {
-        .Name(name) => name,
-        .Ambiguous => return .Denied,
-    }
-    let access: matron.internal.access.Access = match matron.internal.access.authorize(who, matron.Action.Read, table) {
-        .Allowed(a) => a,
+    let access: matron.internal.access.Access = match authorize_target_table(who, matron.Site.models(), spec.target_table) {
+        .Allowed(a, _table) => a,
         .Denied => return .Denied,
-        .Failed => return .PolicyFailed,
+        .PolicyFailed => return .PolicyFailed,
+        .DbFailed => return .DbFailed,
     }
     let key_val: matron.internal.base.DbValue = match matron.internal.base.parse_typed(spec.key_type, true, raw_key.clone()) {
         .Ok(v) => v,
