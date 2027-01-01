@@ -1010,10 +1010,10 @@ test "given several rows with a foreign key, when the list renders, then the tar
             ],
         })
         sql.RecorderCtrl.push_rows(sql.Rows {
-            columns: ["id", "name", "id", "count"],
+            columns: ["index", "id", "name", "id", "count"],
             items: [
-                sql.Record { vals: [sql.Val.Int(1i64), sql.Val.Text("Alice"), sql.Val.Int(1i64), sql.Val.Int(1i64)] },
-                sql.Record { vals: [sql.Val.Int(2i64), sql.Val.Text("Bob"), sql.Val.Int(2i64), sql.Val.Int(1i64)] },
+                sql.Record { vals: [sql.Val.Int(0i64), sql.Val.Int(1i64), sql.Val.Text("Alice"), sql.Val.Int(1i64), sql.Val.Int(1i64)] },
+                sql.Record { vals: [sql.Val.Int(1i64), sql.Val.Int(2i64), sql.Val.Text("Bob"), sql.Val.Int(2i64), sql.Val.Int(1i64)] },
             ],
         })
         // When
@@ -1042,5 +1042,138 @@ test "given a denied target table, when the list renders, then the target table 
         assert res.status == 200u16
         assert body.contains("<td>2</td>")
         assert fkl_count_calls_containing("fkl_people") == 0u64
+    }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_f32_targets")
+priv struct FklF32Target {
+    priv id: i64,
+    priv code: f32,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_f32_refs")
+priv struct FklF32Ref {
+    priv id: i64,
+    priv code: f32,
+}
+
+priv layer FklF32Site: Site {
+    fn models() -> Vec<Model> {
+        let t = FklF32Target.c()
+        let r = FklF32Ref.c()
+        [
+            matron.model<FklF32Target>(.{
+                list: [matron.col(t.id), matron.col(t.code), matron.col(t.name)],
+            }),
+            matron.model<FklF32Ref>(.{
+                list: [matron.col(r.code), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.code, t.code, t.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_cased")
+priv struct FklCasedTarget {
+    priv id: i64,
+    priv code: str,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_cased_refs")
+priv struct FklCasedRef {
+    priv id: i64,
+    priv code: str,
+}
+
+priv layer FklCasedSite: Site {
+    fn models() -> Vec<Model> {
+        let t = FklCasedTarget.c()
+        let r = FklCasedRef.c()
+        [
+            matron.model<FklCasedTarget>(.{
+                list: [matron.col(t.id), matron.col(t.code), matron.col(t.name)],
+            }),
+            matron.model<FklCasedRef>(.{
+                list: [matron.col(r.code), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.code, t.code, t.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+test "given exact and widened SQLite f32 keys, when list and detail render, then each links to its exact target" {
+    // Given
+    provide { FklF32Site, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_f32_targets (id BIGINT PRIMARY KEY, code REAL NOT NULL UNIQUE, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_f32_refs (id BIGINT PRIMARY KEY, code REAL NOT NULL REFERENCES fkl_f32_targets(code))")?
+        sql.exec_script("INSERT INTO fkl_f32_targets (id, code, name) VALUES (10, 0.1, 'Exact'), (11, 0.10000000149011612, 'Wide')")?
+        sql.exec_script("INSERT INTO fkl_f32_refs (id, code) VALUES (1, 0.1), (2, 0.10000000149011612)")?
+        // When
+        let list = fkl_get("/fkl_f32_refs")
+        let exact = fkl_get("/fkl_f32_refs/1")
+        let wide = fkl_get("/fkl_f32_refs/2")
+        let list_body = fkl_body(list)
+        let exact_body = fkl_body(exact)
+        let wide_body = fkl_body(wide)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_f32_targets/10\">Exact</a></td>")
+        assert list_body.contains("<td><a href=\"/fkl_f32_targets/11\">Wide</a></td>")
+        assert exact.status == 200u16
+        assert exact_body.contains("<dd><a href=\"/fkl_f32_targets/10\">Exact</a></dd>")
+        assert wide.status == 200u16
+        assert wide_body.contains("<dd><a href=\"/fkl_f32_targets/11\">Wide</a></dd>")
+    }
+}
+
+test "given a SQLite exact f32 key whose widened value is absent, when the list renders, then the label still appears" {
+    // Given
+    provide { FklF32Site, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_f32_targets (id BIGINT PRIMARY KEY, code REAL NOT NULL UNIQUE, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_f32_refs (id BIGINT PRIMARY KEY, code REAL NOT NULL REFERENCES fkl_f32_targets(code))")?
+        sql.exec_script("INSERT INTO fkl_f32_targets (id, code, name) VALUES (10, 0.1, 'Exact')")?
+        sql.exec_script("INSERT INTO fkl_f32_refs (id, code) VALUES (1, 0.1)")?
+        // When
+        let list = fkl_get("/fkl_f32_refs")
+        let detail = fkl_get("/fkl_f32_refs/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_f32_targets/10\">Exact</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_f32_targets/10\">Exact</a></dd>")
+    }
+}
+
+test "given a SQLite NOCASE target key with different case, when list and detail render, then the target label links" {
+    // Given
+    provide { FklCasedSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_cased (id BIGINT PRIMARY KEY, code TEXT COLLATE NOCASE UNIQUE NOT NULL, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_cased_refs (id BIGINT PRIMARY KEY, code TEXT COLLATE NOCASE NOT NULL REFERENCES fkl_cased(code))")?
+        sql.exec_script("INSERT INTO fkl_cased (id, code, name) VALUES (1, 'East', 'East Region')")?
+        sql.exec_script("INSERT INTO fkl_cased_refs (id, code) VALUES (1, 'EAST')")?
+        // When
+        let list = fkl_get("/fkl_cased_refs")
+        let detail = fkl_get("/fkl_cased_refs/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_cased/1\">East Region</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_cased/1\">East Region</a></dd>")
     }
 }

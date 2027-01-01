@@ -443,9 +443,11 @@ key) the target primary key; a window count of visible rows per key detects dupl
 when the limit truncates. A key whose target rows are duplicated shows the raw key without a link.
 The target key need not be its primary key; links use `detail_url` with the target primary key text
 only when the target table is a registered model and its detail screen can parse that primary key
-(including its supported type), otherwise the label has no link. Keys and target keys are
-normalized by their registered scalar type (integer, text, boolean, float and `f32` canonical
-text) before pairing; a value that cannot be paired stays as the raw key.
+(including its supported type), otherwise the label has no link. Each requested stored key value is
+bound as a parameter and the query returns its input ordinal through the database's own equality
+and column collation; pairing uses that ordinal, so exact SQLite `f32` doubles, PostgreSQL `REAL`
+values and collated text such as SQLite `NOCASE` keep the row the database matched. A key with no
+matched row or a value that cannot be paired stays as the raw key.
 
 A target label that is `NULL`, an empty string or binary keeps the visible row but falls back to
 the raw key text, and keeps the link when one is available. Denied targets, targets outside the

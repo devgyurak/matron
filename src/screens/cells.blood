@@ -58,13 +58,12 @@ pub struct CellDisplay {
 }
 
 pub struct FkKeyDisplay {
-    pub key: str,
+    pub key: matron.internal.base.DbValue,
     pub display: CellDisplay,
 }
 
 pub struct FkColumnDisplays {
     pub ci: u64,
-    pub key_type: matron.internal.base.InputType,
     pub entries: Vec<FkKeyDisplay>,
 }
 
@@ -186,33 +185,28 @@ pub fn resolve_fk_columns(
             },
             .None => Option<str>.None,
         }
-        let keys: Vec<matron.internal.relations.FkKeyValue> = []
+        let keys: Vec<matron.internal.base.DbValue> = []
         for ri in 0u64..rows.len() {
             let v = rows[ri].vals[mi].clone()
             if v is .Null {
                 continue
             }
-            match matron.internal.relations.fk_key_value(plan.spec.key_type, v) {
-                .Some(kv) => {
-                    let seen: bool = false
-                    for ki in 0u64..keys.len() {
-                        if keys[ki].canonical == kv.canonical {
-                            seen = true
-                        }
-                    }
-                    if !seen {
-                        keys.push(kv)
-                    }
-                },
-                .None => {},
+            let seen: bool = false
+            for ki in 0u64..keys.len() {
+                if matron.internal.base.db_values_equal(keys[ki], v) {
+                    seen = true
+                }
+            }
+            if !seen {
+                keys.push(v)
             }
         }
         if keys.len() == 0u64 {
             continue
         }
         let entries: Vec<matron.internal.relations.FkLabelEntry> = match matron.internal.relations.target_labels(
-            plan.access.clone(),
-            plan.spec.clone(),
+            plan.access,
+            plan.spec,
             keys,
             pk_col,
         ) {
@@ -229,7 +223,7 @@ pub fn resolve_fk_columns(
             })
         }
         if displayed.len() > 0u64 {
-            columns.push(FkColumnDisplays { ci: plan.ci, key_type: plan.spec.key_type, entries: displayed })
+            columns.push(FkColumnDisplays { ci: plan.ci, entries: displayed })
         }
     }
     .Ready(FkCellDisplays { columns })
@@ -243,11 +237,8 @@ priv fn display_at(
     for i in 0u64..displays.columns.len() {
         let column = displays.columns[i].clone()
         if column.ci == ci {
-            let .Some(kv) = matron.internal.relations.fk_key_value(column.key_type, v) else {
-                return Option<CellDisplay>.None
-            }
             for j in 0u64..column.entries.len() {
-                if column.entries[j].key == kv.canonical {
+                if matron.internal.base.db_values_equal(column.entries[j].key, v) {
                     return .Some(column.entries[j].display.clone())
                 }
             }

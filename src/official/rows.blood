@@ -164,8 +164,22 @@ pub fn fk_label_rows(
     if key_col.len() == 0u64 || label_col.len() == 0u64 || keys.len() == 0u64 || limit == 0u64 {
         return .Err(matron.internal.base.DbFailure {})
     }
-    let b = sql.begin(24u64 + keys.len() * 2u64, 384u64)
-    b.lit("SELECT ")
+    let with_pk: bool = match pk_col {
+        .Some(_) => true,
+        .None => false,
+    }
+    let b = sql.begin(32u64 + keys.len() * 4u64, 512u64)
+    b.lit("SELECT CASE")
+    for i in 0u64..keys.len() {
+        b.lit(" WHEN ")
+        b.push_ident(key_col)
+        b.lit(" = ")
+        b.push_val(matron.internal.db.param_of(keys[i].clone()))
+        b.lit(" THEN ")
+        b.push_val(sql.Val.Int(i.to_i64()))
+    }
+    b.lit(" ELSE -1 END")
+    b.lit(", ")
     b.push_ident(key_col)
     b.lit(", ")
     b.push_ident(label_col)
@@ -178,7 +192,7 @@ pub fn fk_label_rows(
     }
     b.lit(", COUNT(*) OVER (PARTITION BY ")
     b.push_ident(key_col)
-    b.lit(") AS matron_fk_count")
+    b.lit(")")
     b.lit(" FROM ")
     b.push_ident(access.table)
     b.lit(" WHERE ")
@@ -192,7 +206,11 @@ pub fn fk_label_rows(
     }
     b.lit(")")
     push_scope_and(mut b, access)
-    b.lit(" ORDER BY matron_fk_count ASC")
+    if with_pk {
+        b.lit(" ORDER BY 5 ASC")
+    } else {
+        b.lit(" ORDER BY 4 ASC")
+    }
     b.lit(" LIMIT ")
     b.push_val(sql.Val.Int(limit.to_i64()))
     matron.internal.db.run_rows(b.finish())
