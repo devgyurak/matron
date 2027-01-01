@@ -21,7 +21,7 @@ priv fn validate_fk_value(
     raw: str,
     has_prev: bool,
     move prev: matron.internal.base.DbValue,
-) -> FkValueOutcome needs { matron.Policy, sql.Db } {
+) -> FkValueOutcome needs { matron.Site, matron.Policy, sql.Db } {
     if !present {
         return .Invalid
     }
@@ -158,7 +158,7 @@ pub fn validate_form(
     pairs: Vec<(str, str)>,
     for_update: bool,
     prev: Vec<matron.internal.base.DbValue>,
-) -> FormValidationOutcome needs { matron.Policy, sql.Db } {
+) -> FormValidationOutcome needs { matron.Site, matron.Policy, sql.Db } {
     let fields = form_fields_for(m, for_update)
     let names: Vec<str> = Vec.with_capacity<str>(fields.len())
     let values: Vec<matron.internal.base.DbValue> = Vec.with_capacity<matron.internal.base.DbValue>(fields.len())

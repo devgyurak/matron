@@ -49,7 +49,7 @@ priv fn render_form_controls(
     prev_values: Vec<matron.internal.base.DbValue>,
     raw_pairs: Vec<(str, str)>,
     errors: Vec<(str, str)>,
-) -> FormRenderOutcome needs { matron.Policy, sql.Db } {
+) -> FormRenderOutcome needs { matron.Site, matron.Policy, sql.Db } {
     let items: Vec<html.Html> = []
     for i in 0u64..fields.len() {
         let f = fields[i].clone()

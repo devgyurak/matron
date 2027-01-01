@@ -8,6 +8,39 @@ pub enum TargetReadOutcome {
     Failed,
 }
 
+/// Resolved target table spelling for policy checks and queries.
+pub enum TargetTableName {
+    Name(str),
+    Ambiguous,
+}
+
+/// Resolve a foreign-key target table on SQLite to its one registered model spelling before any
+/// policy decision. Multiple different registered case variants are ambiguous and fail closed;
+/// PostgreSQL keeps exact identifiers.
+pub fn resolve_target_table(models: Vec<matron.Model>, table: str) -> TargetTableName needs { sql.Db } {
+    let names: Vec<str> = []
+    for i in 0u64..models.len() {
+        let candidate: str = models[i].meta.table.clone()
+        if std.text.eq_ignore_ascii_case(candidate, table) && !names.contains(candidate) {
+            names.push(candidate)
+        }
+    }
+    if names.len() == 0u64 {
+        return .Name(table.clone())
+    }
+    if names.len() == 1u64 {
+        let only: str = names[0].clone()
+        if only == table || matron.internal.db.is_postgres() {
+            return .Name(table.clone())
+        }
+        return .Name(only)
+    }
+    if matron.internal.db.is_postgres() {
+        return .Name(table.clone())
+    }
+    .Ambiguous
+}
+
 /// One resolved target label and its target primary key value for an input key index.
 pub struct FkLabelEntry {
     pub index: u64,
@@ -64,74 +97,61 @@ pub fn target_labels(
         .Some(_) => true,
         .None => false,
     }
-    let arms: u64 = (keys.len() + 1u64) / 2u64
-    let arm_rows: Vec<u64> = Vec.with_capacity<u64>(arms)
-    for _ in 0u64..arms {
-        arm_rows.push(0u64)
-    }
-    let label_index: u64 = 3u64
-    let pk_index: u64 = 4u64
-    let expected_len: u64 = if pk_some { 5u64 } else { 4u64 }
+    let expected_len: u64 = if pk_some { 5u64 } else { 3u64 }
     for ri in 0u64..rows.len() {
         let row = rows[ri].clone()
         if row.vals.len() < expected_len {
             continue
         }
-        let raw_label = row.vals[label_index].clone()
+        let index_i64: i64 = match row.vals[0] {
+            .Int(n) => n,
+            _ => continue,
+        }
+        if index_i64 < 0i64 {
+            continue
+        }
+        let idx: u64 = index_i64.to_u64()
+        if idx >= keys.len() {
+            continue
+        }
+        let dup_key: bool = match row.vals[expected_len - if pk_some { 2u64 } else { 1u64 }] {
+            .Null => false,
+            .Int(n) => n != 0i64,
+            _ => true,
+        }
+        if dup_key {
+            counts[idx] = 2u64
+            labels[idx] = Option<str>.None
+            pks[idx] = Option<matron.internal.base.DbValue>.None
+            continue
+        }
+        let raw_label = row.vals[1].clone()
         let raw_pk: Option<matron.internal.base.DbValue> = if pk_some {
-            match row.vals[pk_index].clone() {
-                .Null => Option<matron.internal.base.DbValue>.None,
-                other => .Some(other),
+            let dup_pk: bool = match row.vals[4] {
+                .Null => false,
+                .Int(n) => n != 0i64,
+                _ => true,
+            }
+            if dup_pk {
+                Option<matron.internal.base.DbValue>.None
+            } else {
+                match row.vals[2].clone() {
+                    .Null => Option<matron.internal.base.DbValue>.None,
+                    other => .Some(other),
+                }
             }
         } else {
             Option<matron.internal.base.DbValue>.None
         }
-        let row_arm: Option<u64> = .None
-        for fi in 0u64..2u64 {
-            let index_i64: i64 = match row.vals[fi] {
-                .Int(n) => n,
-                _ => -1i64,
-            }
-            if index_i64 < 0i64 {
-                continue
-            }
-            let idx: u64 = index_i64.to_u64()
-            if idx >= keys.len() {
-                continue
-            }
-            if row_arm is .None {
-                row_arm = .Some(idx / 2u64)
-            }
-            if counts[idx] == 0u64 {
-                counts[idx] = 1u64
-                labels[idx] = fk_usable_label(raw_label.clone())
-                pks[idx] = raw_pk.clone()
-            } else {
-                counts[idx] = 2u64
-                labels[idx] = Option<str>.None
-                pks[idx] = Option<matron.internal.base.DbValue>.None
-            }
+        if raw_label is .Null && raw_pk is .None {
+            counts[idx] = 2u64
+            labels[idx] = Option<str>.None
+            pks[idx] = Option<matron.internal.base.DbValue>.None
+            continue
         }
-        match row_arm {
-            .Some(arm) => arm_rows[arm] = arm_rows[arm] + 1u64,
-            .None => {},
-        }
-    }
-    for arm in 0u64..arms {
-        let i0: u64 = arm * 2u64
-        let i1: u64 = i0 + 1u64
-        let has_i1: bool = i1 < keys.len()
-        let cap: u64 = if has_i1 { 4u64 } else { 2u64 }
-        if arm_rows[arm] == cap {
-            counts[i0] = 2u64
-            labels[i0] = Option<str>.None
-            pks[i0] = Option<matron.internal.base.DbValue>.None
-            if has_i1 {
-                counts[i1] = 2u64
-                labels[i1] = Option<str>.None
-                pks[i1] = Option<matron.internal.base.DbValue>.None
-            }
-        }
+        counts[idx] = 1u64
+        labels[idx] = fk_usable_label(raw_label)
+        pks[idx] = raw_pk
     }
     let out: Vec<FkLabelEntry> = Vec.with_capacity<FkLabelEntry>(keys.len())
     for ki in 0u64..keys.len() {
@@ -169,8 +189,12 @@ pub fn target_rows(
     spec: matron.internal.base.ForeignKeySpec,
     term: Option<str>,
     limit: u64,
-) -> TargetRowsOutcome needs { matron.Policy, sql.Db } {
-    let access: matron.internal.access.Access = match matron.internal.access.authorize(who, matron.Action.Read, spec.target_table) {
+) -> TargetRowsOutcome needs { matron.Site, matron.Policy, sql.Db } {
+    let table: str = match resolve_target_table(matron.Site.models(), spec.target_table) {
+        .Name(name) => name,
+        .Ambiguous => return .Denied,
+    }
+    let access: matron.internal.access.Access = match matron.internal.access.authorize(who, matron.Action.Read, table) {
         .Allowed(a) => a,
         .Denied => return .Denied,
         .Failed => return .PolicyFailed,
@@ -186,8 +210,12 @@ pub fn target_lookup_value(
     who: matron.Principal,
     spec: matron.internal.base.ForeignKeySpec,
     move key_val: matron.internal.base.DbValue,
-) -> TargetLookupOutcome needs { matron.Policy, sql.Db } {
-    let access: matron.internal.access.Access = match matron.internal.access.authorize(who, matron.Action.Read, spec.target_table) {
+) -> TargetLookupOutcome needs { matron.Site, matron.Policy, sql.Db } {
+    let table: str = match resolve_target_table(matron.Site.models(), spec.target_table) {
+        .Name(name) => name,
+        .Ambiguous => return .Denied,
+    }
+    let access: matron.internal.access.Access = match matron.internal.access.authorize(who, matron.Action.Read, table) {
         .Allowed(a) => a,
         .Denied => return .Denied,
         .Failed => return .PolicyFailed,
@@ -204,8 +232,12 @@ pub fn target_lookup_text(
     who: matron.Principal,
     spec: matron.internal.base.ForeignKeySpec,
     raw_key: str,
-) -> TargetLookupOutcome needs { matron.Policy, sql.Db } {
-    let access: matron.internal.access.Access = match matron.internal.access.authorize(who, matron.Action.Read, spec.target_table) {
+) -> TargetLookupOutcome needs { matron.Site, matron.Policy, sql.Db } {
+    let table: str = match resolve_target_table(matron.Site.models(), spec.target_table) {
+        .Name(name) => name,
+        .Ambiguous => return .Denied,
+    }
+    let access: matron.internal.access.Access = match matron.internal.access.authorize(who, matron.Action.Read, table) {
         .Allowed(a) => a,
         .Denied => return .Denied,
         .Failed => return .PolicyFailed,

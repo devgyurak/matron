@@ -1010,10 +1010,10 @@ test "given several rows with a foreign key, when the list renders, then the tar
             ],
         })
         sql.RecorderCtrl.push_rows(sql.Rows {
-            columns: ["f0", "f1", "id", "name", "id"],
+            columns: ["idx", "label", "pk", "dup_key", "dup_pk"],
             items: [
-                sql.Record { vals: [sql.Val.Int(0i64), sql.Val.Int(-1i64), sql.Val.Int(1i64), sql.Val.Text("Alice"), sql.Val.Int(1i64)] },
-                sql.Record { vals: [sql.Val.Int(-1i64), sql.Val.Int(1i64), sql.Val.Int(2i64), sql.Val.Text("Bob"), sql.Val.Int(2i64)] },
+                sql.Record { vals: [sql.Val.Int(0i64), sql.Val.Text("Alice"), sql.Val.Int(1i64), sql.Val.Null, sql.Val.Null] },
+                sql.Record { vals: [sql.Val.Int(1i64), sql.Val.Text("Bob"), sql.Val.Int(2i64), sql.Val.Null, sql.Val.Null] },
             ],
         })
         // When
@@ -1436,5 +1436,255 @@ test "given an upper-case SQLite target spelling, when the registered table scop
         assert detail.status == 200u16
         assert detail_body.contains("<dd>1</dd>")
         assert !detail_body.contains("Case Label")
+    }
+}
+
+priv layer FklAmbiguousCaseSite: Site {
+    fn models() -> Vec<Model> {
+        let t = FklCaseTargetLower.c()
+        let u = FklCaseTargetUpper.c()
+        let r = FklCaseRef.c()
+        [
+            matron.model<FklCaseTargetLower>(.{
+                list: [matron.col(t.id), matron.col(t.name)],
+            }),
+            matron.model<FklCaseTargetUpper>(.{
+                list: [matron.col(u.id), matron.col(u.name)],
+            }),
+            matron.model<FklCaseRef>(.{
+                list: [matron.col(r.target_id), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.target_id, u.id, u.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(Copy)
+priv struct FklCompTarget {}
+
+impl sql.Table for FklCompTarget {
+    fn table_name() -> str { "fkl_comp_targets" }
+    fn pk_column() -> str { "id" }
+    fn table() -> sql.Query { sql.frag("fkl_comp_targets") }
+    fn cols() -> sql.Query { sql.frag("id, branch, code, name") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("id, branch, code, name") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "id", sql_type: "BIGINT", nullable: false, primary_key: true, unique: false, default_expr: .None },
+            sql.ColumnDef { name: "branch", sql_type: "TEXT", nullable: false, primary_key: false, unique: false, default_expr: .None },
+            sql.ColumnDef { name: "code", sql_type: "TEXT", nullable: false, primary_key: false, unique: true, default_expr: .None },
+            sql.ColumnDef { name: "name", sql_type: "TEXT", nullable: false, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_comp_refs")
+priv struct FklCompRef {
+    priv id: i64,
+    priv code: str,
+}
+
+priv layer FklCompSite: Site {
+    fn models() -> Vec<Model> {
+        let code = sql.internal.derive_col<str>("fkl_comp_targets", "code")
+        let name = sql.internal.derive_col<str>("fkl_comp_targets", "name")
+        let r = FklCompRef.c()
+        [
+            matron.model<FklCompTarget>(.{
+                list: [matron.col(code), matron.col(name)],
+            }),
+            matron.model<FklCompRef>(.{
+                list: [matron.col(r.code), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.code, code, name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklLargeScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table != "fkl_depts" {
+            return Option<sql.Query>.None
+        }
+        let ids: Vec<i64> = Vec.with_capacity<i64>(5001u64)
+        let i: i64 = 1i64
+        while i <= 5001i64 {
+            ids.push(i)
+            i += 1i64
+        }
+        .Some(sql.in_list(FklDept.c().id, ids.view_of()))
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+test "given both case variants registered in SQLite, when the relation uses the allowed spelling, then the raw key stays" {
+    // Given
+    provide { FklAmbiguousCaseSite, FklIdentity, FklCaseDenyLowerPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_case_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_case_refs (id BIGINT PRIMARY KEY, target_id BIGINT NOT NULL REFERENCES fkl_case_targets(id))")?
+        sql.exec_script("INSERT INTO fkl_case_targets (id, name) VALUES (1, 'Case Label'); INSERT INTO fkl_case_refs (id, target_id) VALUES (1, 1)")?
+        // When
+        let list = fkl_get("/fkl_case_refs")
+        let detail = fkl_get("/fkl_case_refs/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>1</td>")
+        assert !list_body.contains("Case Label")
+        assert !list_body.contains("href=\"/fkl_case_targets/1\"")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>1</dd>")
+        assert !detail_body.contains("Case Label")
+    }
+}
+
+test "given an overflowing duplicate key beside a unique key, when the list renders, then the unique label still links" {
+    // Given
+    provide { FklDupSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_dups (id BIGINT PRIMARY KEY, code TEXT NOT NULL, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_dup_refs (id BIGINT PRIMARY KEY, code TEXT NOT NULL)")?
+        sql.exec_script("INSERT INTO fkl_dups (id, code, name) VALUES (1, 'MANY', 'A'), (2, 'MANY', 'B'), (3, 'MANY', 'C'), (4, 'MANY', 'D'), (5, 'ONE', 'Unique')")?
+        sql.exec_script("INSERT INTO fkl_dup_refs (id, code) VALUES (1, 'MANY'), (2, 'ONE')")?
+        // When
+        let list = fkl_get("/fkl_dup_refs")
+        let many = fkl_get("/fkl_dup_refs/1")
+        let one = fkl_get("/fkl_dup_refs/2")
+        let list_body = fkl_body(list)
+        let many_body = fkl_body(many)
+        let one_body = fkl_body(one)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>MANY</td>")
+        assert list_body.contains("<td><a href=\"/fkl_dups/5\">Unique</a></td>")
+        assert many.status == 200u16
+        assert many_body.contains("<dd>MANY</dd>")
+        assert !many_body.contains("href=\"/fkl_dups/")
+        assert one.status == 200u16
+        assert one_body.contains("<dd><a href=\"/fkl_dups/5\">Unique</a></dd>")
+    }
+}
+
+test "given a target model key that is not unique in the table, when list and detail render, then the label has no link" {
+    // Given
+    provide { FklCompSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_comp_targets (id BIGINT NOT NULL, branch TEXT NOT NULL, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, PRIMARY KEY (id, branch))")?
+        sql.exec_script("CREATE TABLE fkl_comp_refs (id BIGINT PRIMARY KEY, code TEXT NOT NULL REFERENCES fkl_comp_targets(code))")?
+        sql.exec_script("INSERT INTO fkl_comp_targets (id, branch, code, name) VALUES (4, 'a', 'C', 'Comp Label'), (4, 'b', 'D', 'Other')")?
+        sql.exec_script("INSERT INTO fkl_comp_refs (id, code) VALUES (1, 'C')")?
+        // When
+        let list = fkl_get("/fkl_comp_refs")
+        let detail = fkl_get("/fkl_comp_refs/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>Comp Label</td>")
+        assert !list_body.contains("href=\"/fkl_comp_targets/4\"")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>Comp Label</dd>")
+        assert !detail_body.contains("href=\"/fkl_comp_targets/4\"")
+    }
+}
+
+test "given a large parameterized target scope and a hundred keys, when the list renders, then labels appear" {
+    // Given
+    provide { FklFullPageSite, FklIdentity, FklLargeScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_full_page_setup()?
+        // When
+        let list = fkl_get("/fkl_staff")
+        let detail = fkl_get("/fkl_staff/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert fkl_contains_page_labels(list_body)
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_depts/1\">Department 1</a></dd>")
+    }
+}
+
+priv layer FklCaseFormSite: Site {
+    fn models() -> Vec<Model> {
+        let t = FklCaseTargetLower.c()
+        let u = FklCaseTargetUpper.c()
+        let r = FklCaseRef.c()
+        [
+            matron.model<FklCaseTargetLower>(.{
+                list: [matron.col(t.id), matron.col(t.name)],
+            }),
+            matron.model<FklCaseRef>(.{
+                list: [matron.col(r.target_id), matron.col(r.id)],
+                form: [
+                    matron.input(r.id),
+                    matron.foreign_key(r.target_id, u.id, u.name),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { FKL_WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+test "given an upper-case form foreign key, when the registered table is denied, then choices hide and writes stay blocked" {
+    // Given
+    provide { FklCaseFormSite, FklIdentity, FklCaseDenyLowerPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_case_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_case_refs (id BIGINT PRIMARY KEY, target_id BIGINT NOT NULL REFERENCES fkl_case_targets(id))")?
+        sql.exec_script("INSERT INTO fkl_case_targets (id, name) VALUES (1, 'Case Label'); INSERT INTO fkl_case_refs (id, target_id) VALUES (1, 1)")?
+        let _ = sql.migrate(migrations(1i64))?
+        // When
+        let edit = fkl_get("/~matron/fkl_case_refs/edit?id=1")
+        let edit_body = fkl_body(edit)
+        let new_page = fkl_get("/~matron/fkl_case_refs/new")
+        let new_body = fkl_body(new_page)
+        let csrf: str = extract_hidden(new_body, "csrf_token")
+        let created = write_post_form("/~matron/fkl_case_refs/new", "csrf_token=${csrf}&id=2&target_id=1")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM fkl_case_refs", [])?
+        // Then
+        assert edit.status == 200u16
+        assert !edit_body.contains("Case Label")
+        assert new_page.status == 200u16
+        assert created.status == 403u16
+        assert count == 1i64
+    }
+}
+
+test "given an upper-case form foreign key, when the registered table is allowed, then choices show its labels" {
+    // Given
+    provide { FklCaseFormSite, FklIdentity, FklCaseAllowLowerPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_case_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_case_refs (id BIGINT PRIMARY KEY, target_id BIGINT NOT NULL REFERENCES fkl_case_targets(id))")?
+        sql.exec_script("INSERT INTO fkl_case_targets (id, name) VALUES (1, 'Case Label'); INSERT INTO fkl_case_refs (id, target_id) VALUES (1, 1)")?
+        let _ = sql.migrate(migrations(1i64))?
+        // When
+        let edit = fkl_get("/~matron/fkl_case_refs/edit?id=1")
+        let edit_body = fkl_body(edit)
+        // Then
+        assert edit.status == 200u16
+        assert edit_body.contains("Case Label")
     }
 }

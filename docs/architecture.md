@@ -433,25 +433,33 @@ raw key, so links never nest. List sorting and search keep using the raw column 
 previews and action confirmation screens keep their previous raw rendering.
 
 Before any application row is read, the screen authorizes `Policy.Read` on every visible target
-table and opens its `Read` row scope through `matron.internal.access`. On SQLite a target spelling
-that differs only by case from a registered model is resolved to the registered model's table name
-before asking `Policy`, and multiple different registered spellings are ambiguous and skip the
-lookup; PostgreSQL keeps exact table names. A policy decision or scope failure answers `503`; a
-denied target is never queried and stays as a raw key with no link. A database failure while
-reading target labels or rows answers `500`. For each visible foreign-key column and page (or
-detail row), labels are read in one query: pairs of distinct stored keys share one `UNION ALL` arm
-whose scoped lookup is capped at four rows (a single key at two), using the database's own equality
-and column collation. Each arm returns match flags computed by the database, the target key, label
-and (when the target is a registered model with a key) the target primary key; duplicate target
-rows for one key show the raw key without a link. An arm that reaches its cap keeps all its keys
-raw, so truncation cannot show a label for a duplicated key; this bounds rows read per key even
-when many target rows share a key, and a 100-key page stays within 50 arms. The target key need not be its
-primary key; links use `detail_url` with the target primary key text only when the target table is
-a registered model and its detail screen can parse that primary key (including its supported
-type), otherwise the label has no link. Source cells map back to displays by their input key
-ordinal, so exact SQLite `f32` doubles, PostgreSQL `REAL` (including `NaN`) and collated text such
-as SQLite `NOCASE` keep the rows the database matched. A key with no matched row or a value that
-cannot be paired stays as the raw key.
+table and opens its `Read` row scope through `matron.internal.access`. On SQLite all registered
+models whose table name matches case-insensitively are considered first, even when the requested
+spelling matches one exactly: one registered spelling is used as the canonical table name before
+asking `Policy`, and multiple different registered spellings are ambiguous and skip the lookup.
+PostgreSQL keeps exact table names. A policy decision or scope failure answers `503`; a denied
+target is never queried and stays as a raw key with no link. A database failure while reading
+target labels or rows answers `500`. For each visible foreign-key column and page (or detail row),
+labels are read in one query: a `VALUES` CTE carries the page's distinct stored keys and their
+ordinals, and correlated scalar subqueries fetch, with the database's own equality and column
+collation, the label, the target primary key (when the target is a registered model with a key), a
+second-visible-row duplicate probe and a duplicate probe for the target primary key. Thus unique
+and duplicate matches are decided independently per key, duplicate target rows for one key show
+the raw key without a link, and a key with no matched row stays raw. The scope condition appears in
+the scalar subqueries for normal scopes; when its query binds more than 2000 parameters, a scoped
+CTE restricted to the page keys binds it once instead so a large policy scope cannot exceed the
+database parameter budget. Each probe reads at most two visible rows per key; the database may still
+walk many index entries when the scope condition filters out most target rows sharing a key,
+because Matron adds no index on an app's scope predicate. The target key need not be its primary
+key; links use `detail_url` with the target primary key text only when the target table is a
+registered model, its detail screen can parse that primary key (including its supported type),
+and that model key matches exactly one target row inside the target `Read` scope; otherwise the
+label has no link. Source cells map back to displays by their input key ordinal, so exact SQLite
+`f32` doubles, PostgreSQL `REAL` (including `NaN`) and collated text such as SQLite `NOCASE` keep
+the rows the database matched. A key with no matched row or a value that cannot be paired stays as
+the raw key. The same SQLite target-table resolution is used before `Policy` and queries for
+foreign-key choices and write validation, not only for label reads, so every path asks `Policy`
+about the registered spelling.
 
 A target label that is `NULL`, an empty string or binary keeps the visible row but falls back to
 the raw key text, and keeps the link when one is available. Denied targets, targets outside the
@@ -582,7 +590,7 @@ Every query that reads or writes an application table is listed here. Each takes
 | Foreign-key choices (direct list) | `target_rows` | Target key and label rows with optional search | `fk_target_rows` |
 | Foreign-key choices (current label) | `target_lookup_value` / `target_lookup_text` | One target row by typed key (and `f32` widened retry) | `fk_target_lookup_value` |
 | Foreign-key validation | `validate_fk_value` via `target_lookup_value` / `target_lookup_text` | One target row by typed key | `fk_target_lookup_value` |
-| Foreign-key labels | `screen_list`, `screen_detail` | Target key, label, primary key and visible row count for one page's distinct keys inside the target `Read` scope | `fk_label_rows` |
+| Foreign-key labels | `screen_list`, `screen_detail` | Page key ordinals with correlated label, primary key, key-duplicate and primary-key-duplicate probes for the target `Read` scope | `fk_label_rows` |
 | Delete impact (root) | `impact_load_root` | Root row by primary key inside the transaction | `tx_select_where` |
 | Delete impact (related rows) | `fk_children` | Child rows joined to the parent row for cascade, update and blocking edges | `tx_select_fk_children` |
 | Delete impact (SET DEFAULT check) | `check_default` | Remaining parent row matching the default tuple | `tx_select_where` |
