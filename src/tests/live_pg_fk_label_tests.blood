@@ -371,3 +371,74 @@ test "given a PostgreSQL NaN foreign key, when list and detail render, then the 
         assert detail_body.contains("<dd><a href=\"/lp_fk_nan_targets/1\">Nan Target</a></dd>")
     }
 }
+
+priv layer LpFkLargeScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table != "lp_fk_products" {
+            return Option<sql.Query>.None
+        }
+        let ids: Vec<i64> = Vec.with_capacity<i64>(2001u64)
+        let i: i64 = 1i64
+        while i <= 2001i64 {
+            ids.push(i)
+            i += 1i64
+        }
+        .Some(sql.in_list(LpFkProduct.c().id, ids.view_of()))
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+@tag("live_pg")
+test "given a PostgreSQL large target scope whose key is the primary key, when list and detail render, then the label links" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lpfkl_reset_schema(url.clone(), "matron_lp_fk_labels_e")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_fk_labels_e"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpFkSite,
+        LpFkIdentity,
+        LpFkLargeScopePolicy,
+        App,
+    } {
+        lpfkl_setup()?
+        let list = lpfkl_get("/lp_fk_orders")
+        let detail = lpfkl_get("/lp_fk_orders/1")
+        let list_body = lpfkl_body(list)
+        let detail_body = lpfkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/lp_fk_products/1\">Widget</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/lp_fk_products/1\">Widget</a></dd>")
+    }
+}

@@ -440,15 +440,17 @@ asking `Policy`, and multiple different registered spellings are ambiguous and s
 PostgreSQL keeps exact table names. A policy decision or scope failure answers `503`; a denied
 target is never queried and stays as a raw key with no link. A database failure while reading
 target labels or rows answers `500`. For each visible foreign-key column and page (or detail row),
-labels are read in one query: a `VALUES` CTE carries the page's distinct stored keys and their
-ordinals, and correlated scalar subqueries fetch, with the database's own equality and column
-collation, the label, the target primary key (when the target is a registered model with a key), a
-second-visible-row duplicate probe and a duplicate probe for the target primary key. Thus unique
-and duplicate matches are decided independently per key, duplicate target rows for one key show
-the raw key without a link, and a key with no matched row stays raw. The scope condition appears in
-the scalar subqueries for normal scopes; when its query binds more than 2000 parameters, a scoped
-CTE restricted to the page keys binds it once instead so a large policy scope cannot exceed the
-database parameter budget. Each probe reads at most two visible rows per key; the database may still
+labels are read in one query, split into further key chunks only when the target scope's bindings
+leave no room for all page keys in one statement: a `VALUES` CTE carries the page's distinct stored
+keys and their ordinals, and correlated scalar subqueries fetch, with the database's own equality
+and column collation, the label, the target primary key (when the target is a registered model
+with a key), a second-visible-row duplicate probe and a duplicate probe for the target primary
+key. Thus unique and duplicate matches are decided independently per key, duplicate target rows
+for one key show the raw key without a link, and a key with no matched row stays raw. The scope
+condition appears in the scalar subqueries for normal scopes (twice without a target primary key,
+five times with one because of the primary-key duplicate probe); when its query binds more than
+2000 parameters, a scoped CTE restricted to the page keys binds it once instead, and page keys are
+chunked so each statement stays within the dialect bind limit. Each probe reads at most two visible rows per key; the database may still
 walk many index entries when the scope condition filters out most target rows sharing a key,
 because Matron adds no index on an app's scope predicate. The target key need not be its primary
 key; links use `detail_url` with the target primary key text only when the target table is a
