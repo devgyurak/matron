@@ -168,17 +168,20 @@ pub fn fk_label_rows(
         .Some(_) => true,
         .None => false,
     }
-    let b = sql.begin(32u64 + keys.len() * 4u64, 512u64)
-    b.lit("SELECT CASE")
+    let b = sql.begin(32u64 + keys.len() * 6u64, 512u64)
+    b.lit("SELECT ")
     for i in 0u64..keys.len() {
-        b.lit(" WHEN ")
+        if i > 0u64 {
+            b.lit(" || ")
+        }
+        b.lit("CASE WHEN ")
         b.push_ident(key_col)
         b.lit(" = ")
         b.push_val(matron.internal.db.param_of(keys[i].clone()))
         b.lit(" THEN ")
-        b.push_val(sql.Val.Int(i.to_i64()))
+        b.push_val(sql.Val.Text("${i},"))
+        b.lit(" ELSE '' END")
     }
-    b.lit(" ELSE -1 END")
     b.lit(", ")
     b.push_ident(key_col)
     b.lit(", ")

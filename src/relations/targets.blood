@@ -8,9 +8,9 @@ pub enum TargetReadOutcome {
     Failed,
 }
 
-/// One resolved target label and its target primary key value for an input key value.
+/// One resolved target label and its target primary key value for an input key index.
 pub struct FkLabelEntry {
-    pub key: matron.internal.base.DbValue,
+    pub index: u64,
     pub label: Option<str>,
     pub pk: Option<matron.internal.base.DbValue>,
 }
@@ -19,6 +19,18 @@ pub struct FkLabelEntry {
 pub enum FkLabelsOutcome {
     Labels(Vec<FkLabelEntry>),
     DbFailed,
+}
+
+priv fn fk_parse_index(part: str) -> Option<u64> {
+    if part.len() == 0u64 {
+        return .None
+    }
+    let n: u64 = try {
+        std.num.parse_u64(part)?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    .Some(n)
 }
 
 /// Authorize Read on a foreign-key target table.
@@ -71,38 +83,40 @@ pub fn target_labels(
         if row.vals.len() < expected_len {
             continue
         }
-        let index_i64: i64 = match row.vals[0] {
-            .Int(n) => n,
+        let mask: str = match row.vals[0].clone() {
+            .Text(text) => text,
             _ => continue,
-        }
-        if index_i64 < 0i64 {
-            continue
-        }
-        let idx: u64 = index_i64.to_u64()
-        if idx >= keys.len() {
-            continue
         }
         let visible_count: i64 = match row.vals[expected_len - 1u64] {
             .Int(n) => n,
             _ => 0i64,
         }
-        if visible_count == 1i64 && counts[idx] == 0u64 {
-            counts[idx] = 1u64
-            labels[idx] = matron.internal.relations.fk_usable_label(row.vals[2].clone())
-            if pk_some {
-                pks[idx] = .Some(row.vals[3].clone())
+        for part in mask.split(",") {
+            let idx: u64 = match fk_parse_index(part) {
+                .Some(n) => n,
+                .None => continue,
             }
-        } else {
-            counts[idx] = 2u64
-            labels[idx] = Option<str>.None
-            pks[idx] = Option<matron.internal.base.DbValue>.None
+            if idx >= keys.len() {
+                continue
+            }
+            if visible_count == 1i64 && counts[idx] == 0u64 {
+                counts[idx] = 1u64
+                labels[idx] = fk_usable_label(row.vals[2].clone())
+                if pk_some {
+                    pks[idx] = .Some(row.vals[3].clone())
+                }
+            } else {
+                counts[idx] = 2u64
+                labels[idx] = Option<str>.None
+                pks[idx] = Option<matron.internal.base.DbValue>.None
+            }
         }
     }
     let out: Vec<FkLabelEntry> = Vec.with_capacity<FkLabelEntry>(keys.len())
     for ki in 0u64..keys.len() {
         if counts[ki] == 1u64 {
             out.push(FkLabelEntry {
-                key: keys[ki].clone(),
+                index: ki,
                 label: labels[ki].clone(),
                 pk: pks[ki].clone(),
             })
