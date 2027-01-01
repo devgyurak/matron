@@ -1732,3 +1732,153 @@ test "given a table-qualified target scope, when list and detail render, then th
         assert detail_body.contains("<dd><a href=\"/fkl_depts/1\">Engineering</a></dd>")
     }
 }
+
+test "given a primary key that is also a foreign key, when the detail renders, then the target label links" {
+    // Given
+    provide { FklAliasSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_aliases (id BIGINT PRIMARY KEY REFERENCES fkl_targets(id))")?
+        sql.exec_script("INSERT INTO fkl_targets (id, name) VALUES (1, 'TargetName'); INSERT INTO fkl_aliases (id) VALUES (1)")?
+        // When
+        let res = fkl_get("/fkl_aliases/1")
+        let body = fkl_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("<dd><a href=\"/fkl_targets/1\">TargetName</a></dd>")
+    }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "matron_keys")
+priv struct FklNamedKeys {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_named_keys_refs")
+priv struct FklNamedKeysRef {
+    priv id: i64,
+    priv target_id: i64,
+}
+
+priv layer FklNamedKeysSite: Site {
+    fn models() -> Vec<Model> {
+        let t = FklNamedKeys.c()
+        let r = FklNamedKeysRef.c()
+        [
+            matron.model<FklNamedKeys>(.{
+                list: [matron.col(t.id), matron.col(t.name)],
+            }),
+            matron.model<FklNamedKeysRef>(.{
+                list: [matron.col(r.target_id), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.target_id, t.id, t.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "matron_visible")
+priv struct FklNamedVisible {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_named_visible_refs")
+priv struct FklNamedVisibleRef {
+    priv id: i64,
+    priv target_id: i64,
+}
+
+priv layer FklNamedVisibleSite: Site {
+    fn models() -> Vec<Model> {
+        let t = FklNamedVisible.c()
+        let r = FklNamedVisibleRef.c()
+        [
+            matron.model<FklNamedVisible>(.{
+                list: [matron.col(t.id), matron.col(t.name)],
+            }),
+            matron.model<FklNamedVisibleRef>(.{
+                list: [matron.col(r.target_id), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.target_id, t.id, t.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklNamedVisibleScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table != "matron_visible" {
+            return Option<sql.Query>.None
+        }
+        let ids: Vec<i64> = Vec.with_capacity<i64>(2001u64)
+        let i: i64 = 1i64
+        while i <= 2001i64 {
+            ids.push(i)
+            i += 1i64
+        }
+        .Some(sql.in_list(FklNamedVisible.c().id, ids.view_of()))
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+test "given a target table named matron_keys, when list and detail render, then the label links" {
+    // Given
+    provide { FklNamedKeysSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE matron_keys (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_named_keys_refs (id BIGINT PRIMARY KEY, target_id BIGINT NOT NULL REFERENCES matron_keys(id))")?
+        sql.exec_script("INSERT INTO matron_keys (id, name) VALUES (1, 'Named Label'); INSERT INTO fkl_named_keys_refs (id, target_id) VALUES (1, 1)")?
+        // When
+        let list = fkl_get("/fkl_named_keys_refs")
+        let detail = fkl_get("/fkl_named_keys_refs/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/matron_keys/1\">Named Label</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/matron_keys/1\">Named Label</a></dd>")
+    }
+}
+
+test "given a large-scope target table named matron_visible, when list and detail render, then the label links" {
+    // Given
+    provide { FklNamedVisibleSite, FklIdentity, FklNamedVisibleScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE matron_visible (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_named_visible_refs (id BIGINT PRIMARY KEY, target_id BIGINT NOT NULL REFERENCES matron_visible(id))")?
+        sql.exec_script("INSERT INTO matron_visible (id, name) VALUES (1, 'Visible Label'); INSERT INTO fkl_named_visible_refs (id, target_id) VALUES (1, 1)")?
+        // When
+        let list = fkl_get("/fkl_named_visible_refs")
+        let detail = fkl_get("/fkl_named_visible_refs/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/matron_visible/1\">Visible Label</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/matron_visible/1\">Visible Label</a></dd>")
+    }
+}
