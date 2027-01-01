@@ -160,6 +160,8 @@ priv fn route_key_matches(
         (.Int(a), .Int(b)) => a == b,
         (.Real(a), .Real(b)) => a == b,
         (.Bool(a), .Bool(b)) => a == b,
+        (.Int(a), .Bool(b)) => (a != 0i64) == b,
+        (.Bool(a), .Int(b)) => (b != 0i64) == a,
         (.Text(a), .Text(b)) => a == b,
         (.Text(a), other) => match matron.internal.base.db_value_text(other.clone()) {
             .Some(text) => text == a,

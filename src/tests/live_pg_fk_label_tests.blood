@@ -442,3 +442,155 @@ test "given a PostgreSQL large target scope whose key is the primary key, when l
         assert detail_body.contains("<dd><a href=\"/lp_fk_products/1\">Widget</a></dd>")
     }
 }
+
+@derive(sql.Table)
+@sql.Table(name: "lp_fk_type_targets")
+priv struct LpFkTypeTarget {
+    priv id: i64,
+    priv code: str,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "lp_fk_type_refs")
+priv struct LpFkTypeRef {
+    priv id: i64,
+    priv code: str,
+}
+
+priv layer LpFkTypeSite: Site {
+    fn models() -> Vec<Model> {
+        let t = LpFkTypeTarget.c()
+        let r = LpFkTypeRef.c()
+        [
+            matron.model<LpFkTypeTarget>(.{
+                list: [matron.col(t.id), matron.col(t.code), matron.col(t.name)],
+            }),
+            matron.model<LpFkTypeRef>(.{
+                list: [matron.col(r.code), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.code, t.code, t.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer LpFkTypeScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table != "lp_fk_type_targets" {
+            return Option<sql.Query>.None
+        }
+        let code = sql.internal.derive_col<str>("lp_fk_type_targets", "code")
+        .Some(sql.eq(code, "1.5"))
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+@tag("live_pg")
+test "given a PostgreSQL NUMERIC string key, when list and detail render, then the label links" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lpfkl_reset_schema(url.clone(), "matron_lp_fk_labels_f")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_fk_labels_f"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpFkTypeSite,
+        LpFkIdentity,
+        Policy.ReadOnly,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_fk_type_targets (id BIGINT PRIMARY KEY, code NUMERIC NOT NULL UNIQUE, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE lp_fk_type_refs (id BIGINT PRIMARY KEY, code NUMERIC NOT NULL REFERENCES lp_fk_type_targets(code))")?
+        sql.exec_script("INSERT INTO lp_fk_type_targets (id, code, name) VALUES (1, 1.5, 'Numeric Label')")?
+        sql.exec_script("INSERT INTO lp_fk_type_refs (id, code) VALUES (1, 1.5)")?
+        let list = lpfkl_get("/lp_fk_type_refs")
+        let detail = lpfkl_get("/lp_fk_type_refs/1")
+        let list_body = lpfkl_body(list)
+        let detail_body = lpfkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/lp_fk_type_targets/1\">Numeric Label</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/lp_fk_type_targets/1\">Numeric Label</a></dd>")
+    }
+}
+
+@tag("live_pg")
+test "given a scoped PostgreSQL NUMERIC string key, when list and detail render, then the label links" {
+    // Given
+    let url: str = provide { std.sys.SystemEnv } {
+        std.sys.Env.var("MATRON_TEST_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/matron_test?sslmode=disable"
+    }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, tls.Unaudited, crypto.Unaudited } {
+        lpfkl_reset_schema(url.clone(), "matron_lp_fk_labels_g")?
+    }
+    let cfg: pg.Config = pg.Config.from_url(url)?
+    cfg.options = "-c search_path=matron_lp_fk_labels_g"
+    // When
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        tls.Unaudited,
+        crypto.Unaudited,
+        sql.pg.Open(sql.pg.PoolConfig.from_pg(cfg)),
+        LpFkTypeSite,
+        LpFkIdentity,
+        LpFkTypeScopePolicy,
+        App,
+    } {
+        sql.exec_script("CREATE TABLE lp_fk_type_targets (id BIGINT PRIMARY KEY, code NUMERIC NOT NULL UNIQUE, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE lp_fk_type_refs (id BIGINT PRIMARY KEY, code NUMERIC NOT NULL REFERENCES lp_fk_type_targets(code))")?
+        sql.exec_script("INSERT INTO lp_fk_type_targets (id, code, name) VALUES (1, 1.5, 'Numeric Label'), (2, 2.5, 'Hidden')")?
+        sql.exec_script("INSERT INTO lp_fk_type_refs (id, code) VALUES (1, 1.5), (2, 2.5)")?
+        let list = lpfkl_get("/lp_fk_type_refs")
+        let detail = lpfkl_get("/lp_fk_type_refs/1")
+        let hidden = lpfkl_get("/lp_fk_type_refs/2")
+        let list_body = lpfkl_body(list)
+        let detail_body = lpfkl_body(detail)
+        let hidden_body = lpfkl_body(hidden)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/lp_fk_type_targets/1\">Numeric Label</a></td>")
+        assert list_body.contains("<td>2.5</td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/lp_fk_type_targets/1\">Numeric Label</a></dd>")
+        assert hidden.status == 200u16
+        assert hidden_body.contains("<dd>2.5</dd>")
+        assert !hidden_body.contains("Hidden")
+    }
+}

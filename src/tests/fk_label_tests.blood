@@ -2374,3 +2374,147 @@ test "given a scope referencing a generated quoted column name, when list and de
         assert detail.status == 500u16
     }
 }
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_bool_targets")
+priv struct FklBoolTarget {
+    priv id: bool,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_bool_refs")
+priv struct FklBoolRef {
+    priv id: i64,
+    priv target_id: bool,
+}
+
+priv layer FklBoolSite: Site {
+    fn models() -> Vec<Model> {
+        let t = FklBoolTarget.c()
+        let r = FklBoolRef.c()
+        [
+            matron.model<FklBoolTarget>(.{
+                list: [matron.col(t.id), matron.col(t.name)],
+            }),
+            matron.model<FklBoolRef>(.{
+                list: [matron.col(r.target_id), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.target_id, t.id, t.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+test "given a SQLite BOOLEAN primary key stored as an integer, when the relation renders, then the label links" {
+    // Given
+    provide { FklBoolSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_bool_targets (id BOOLEAN PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_bool_refs (id BIGINT PRIMARY KEY, target_id BOOLEAN NOT NULL REFERENCES fkl_bool_targets(id))")?
+        sql.exec_script("INSERT INTO fkl_bool_targets (id, name) VALUES (1, 'Enabled'); INSERT INTO fkl_bool_refs (id, target_id) VALUES (1, 1)")?
+        // When
+        let list = fkl_get("/fkl_bool_refs")
+        let detail = fkl_get("/fkl_bool_refs/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_bool_targets/1\">Enabled</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_bool_targets/1\">Enabled</a></dd>")
+    }
+}
+
+test "given a SQLite NUMERIC primary key beyond i64, when the detail is requested, then the row still opens" {
+    // Given
+    provide { FklNumericSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_numeric_targets (id NUMERIC PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_numeric_refs (id BIGINT PRIMARY KEY, target_id NUMERIC NOT NULL REFERENCES fkl_numeric_targets(id))")?
+        sql.exec_script("INSERT INTO fkl_numeric_targets (id, code, name) VALUES (100000000000000000000, 'HUGE', 'Huge Label')")?
+        // When
+        let target = fkl_get("/fkl_numeric_targets/100000000000000000000")
+        let target_body = fkl_body(target)
+        // Then
+        assert target.status == 200u16
+        assert target_body.contains("Huge Label")
+    }
+}
+
+priv layer FklUpperScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table == "FKL_CASE_TARGETS" {
+            return .Some(sql.frag("\"FKL_CASE_TARGETS\".\"id\" = 999"))
+        }
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+test "given an unregistered upper-case SQLite target with a declared-spelling scope, when list and detail render, then the scope still hides the label" {
+    // Given
+    provide { FklUnregUpperSite, FklIdentity, FklUpperScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_case_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_notes (id BIGINT PRIMARY KEY, body TEXT NOT NULL, person_id BIGINT)")?
+        sql.exec_script("INSERT INTO fkl_case_targets (id, name) VALUES (1, 'Case Label'); INSERT INTO fkl_notes (id, body, person_id) VALUES (1, 'Note', 1)")?
+        // When
+        let list = fkl_get("/fkl_notes")
+        let detail = fkl_get("/fkl_notes/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>1</td>")
+        assert !list_body.contains("Case Label")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>1</dd>")
+        assert !detail_body.contains("Case Label")
+    }
+}
+
+priv layer FklUpperRoleIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "role-user", label: "Role User", roles: ["reader"] })
+    }
+}
+
+test "given an unregistered upper-case SQLite target rule in Policy.ByRole, when list and detail render, then the label links" {
+    // Given
+    let u = FklCaseTargetUpper.c()
+    let n = FklNote.c()
+    let rules: Vec<RoleRule> = [
+        matron.role_rule("reader", u.id, [Action.Read]),
+        matron.role_rule("reader", n.person_id, [Action.Read]),
+    ]
+    // When
+    provide { FklUnregUpperSite, FklUpperRoleIdentity, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_case_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_notes (id BIGINT PRIMARY KEY, body TEXT NOT NULL, person_id BIGINT)")?
+        sql.exec_script("INSERT INTO fkl_case_targets (id, name) VALUES (1, 'Case Label'); INSERT INTO fkl_notes (id, body, person_id) VALUES (1, 'Note', 1)")?
+        let list = fkl_get("/fkl_notes")
+        let detail = fkl_get("/fkl_notes/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>Case Label</td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>Case Label</dd>")
+    }
+}

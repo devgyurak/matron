@@ -93,7 +93,10 @@ pub fn authorize_target_table(
         return .Allowed(first, resolved)
     }
     match matron.internal.access.authorize(who, matron.Action.Read, canonical.clone()) {
-        .Allowed(a) => .Allowed(a, canonical),
+        .Allowed(a) => match matron.internal.access.combine_read_access(a, first) {
+            .Some(combined) => .Allowed(combined, canonical),
+            .None => .PolicyFailed,
+        },
         .Denied => .Denied,
         .Failed => .PolicyFailed,
     }

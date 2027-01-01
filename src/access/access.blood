@@ -79,6 +79,23 @@ pub fn authorize(who: matron.Principal, action: matron.Action, table: str) -> Au
     }
 }
 
+/// Combine the canonical target permission with the permission opened for the declared spelling.
+/// Both actions must be Read; the result keeps the canonical table and ANDs both row conditions.
+pub fn combine_read_access(primary: Access, extra: Access) -> Option<Access> {
+    match (primary.action, extra.action) {
+        (.Read, .Read) => {},
+        _ => return .None,
+    }
+    if !std.text.eq_ignore_ascii_case(primary.table, extra.table) {
+        return .None
+    }
+    let condition: Option<sql.Query> = combine_scope_queries(primary.condition.clone(), extra.condition.clone())
+    if !matron.internal.db.query_option_valid(condition.clone()) {
+        return .None
+    }
+    .Some(Access { action: .Read, table: primary.table.clone(), condition })
+}
+
 /// Whether Policy can decide the rows of an action, also when the action itself is denied. The
 /// delete preflight asks this so that a failing scope answers `503` before a denial answers `403`.
 pub fn rows_decidable(who: matron.Principal, action: matron.Action, table: str) -> bool needs { matron.Policy } {

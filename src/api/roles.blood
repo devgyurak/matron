@@ -126,18 +126,22 @@ priv fn role_name_valid(role: str) -> bool {
     true
 }
 
+priv fn role_table_matches(a: str, b: str) -> bool needs { sql.Db } {
+    a == b || (!matron.internal.db.is_postgres() && std.text.eq_ignore_ascii_case(a, b))
+}
+
 priv fn role_scope_for_action(
     rules: Vec<RoleRule>,
     who: Principal,
     table: str,
     action: Option<Action>,
-) -> Option<sql.Query> {
+) -> Option<sql.Query> needs { sql.Db } {
     let matched: bool = false
     let all_rows: bool = false
     let parts: Vec<sql.Query> = []
     for i in 0u64..rules.len() {
         let r = rules[i]
-        if r.table != table || !who.roles.contains(r.role.clone()) {
+        if !role_table_matches(r.table, table) || !who.roles.contains(r.role.clone()) {
             continue
         }
         let action_matches: bool = match action {
@@ -166,11 +170,11 @@ priv fn role_scope_for_action(
 /// nothing. Multiple roles union their actions and row scopes; one unrestricted matching rule
 /// removes the row restriction. `Identity.Session` reads roles from `matron_admin_roles` on every
 /// request, and a wrapping `Policy` layer can add another scope condition with `and_all`.
-pub layer Policy.ByRole(move rules: Vec<RoleRule>): Policy {
+pub layer Policy.ByRole(move rules: Vec<RoleRule>): Policy needs { sql.Db } {
     fn allows(who: Principal, action: Action, table: str) -> bool {
         for i in 0u64..rules.len() {
             let r = rules[i]
-            if r.table == table && who.roles.contains(r.role.clone()) && r.actions.contains(action) {
+            if role_table_matches(r.table, table) && who.roles.contains(r.role.clone()) && r.actions.contains(action) {
                 return true
             }
         }
@@ -200,7 +204,7 @@ pub layer Policy.ByRole(move rules: Vec<RoleRule>): Policy {
                 return .Some("role rule for `${r.table}` must allow at least one action")
             }
             match r.scope_table.clone() {
-                .Some(scope_table) => if scope_table != r.table {
+                .Some(scope_table) => if !role_table_matches(scope_table, r.table.clone()) {
                     return .Some("role rule for `${r.table}` has a scope column from table `${scope_table}`")
                 },
                 .None => if r.scope is .Some {

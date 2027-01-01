@@ -25,7 +25,7 @@ pub fn parse_pk_value(sql_type: str, raw: str) -> Option<matron.internal.base.Db
             .Some(n)
         } catch {
             std.Malformed { .. } => Option<i64>.None,
-            std.Overflow { .. } => return .None,
+            std.Overflow { .. } => Option<i64>.None,
         }
         match exact {
             .Some(n) => return .Some(.Int(n)),

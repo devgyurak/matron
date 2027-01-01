@@ -439,37 +439,43 @@ spelling matches one exactly: one registered spelling is used as the canonical t
 asking `Policy`, and multiple different registered spellings are ambiguous and skip the lookup. For
 an unregistered SQLite target, the declared spelling is authorized first; only after that succeeds
 does Matron read `sqlite_master` for the canonical table or view name, and if the name differs it
-asks `Policy` again for the canonical name before querying rows. A canonical denial stays raw, a
-policy failure answers `503`, and a catalog or query failure answers `500`; nothing is read before
-the first policy decision, and a declared-spelling denial stays raw without reading the catalog even
-if the canonical spelling would be allowed. PostgreSQL keeps exact table names. A denied target is never queried and
+asks `Policy` again for the canonical name before querying rows, keeping the declared-spelling row
+scope when both decisions allow. A canonical denial stays raw, a policy failure answers `503`, and a
+catalog or query failure answers `500`; nothing is read before the first policy decision, and a
+declared-spelling denial stays raw without reading the catalog even if the canonical spelling would
+be allowed. PostgreSQL keeps exact table names. A denied target is never queried and
 stays as a raw key with no link. Foreign-key choices and write validation use the same target
 authorization helper, so they also ask `Policy` about the canonical spelling.
 
 Each visible foreign-key column and page (or detail row) is read in one query, split into further
 key chunks only when the target scope's bindings plus the repeated page-key values leave no room
-for all page keys in one statement. A `VALUES` list carries the page's distinct stored keys and
-their ordinals. Without a target row scope, indexed scalar lookups on the target table fetch the
-label, the registered model primary key when one exists, a second-row duplicate probe and a
-duplicate probe for that primary key, each capped with `LIMIT 1`/`LIMIT 1 OFFSET 1`. With a target
-row scope, one CTE reads the target rows that satisfy the scope and match a page key or share a
-primary key with a page-key row (the nested key-only lookup that finds those primary keys does not
-repeat the scope; page keys reach that inner query through inline `VALUES` lists rather than a
-generated CTE, so the policy predicate cannot bind their column names). Window counts over that CTE
-give the number of rows per page key and per matched primary key, and a `LEFT JOIN` against a
-derived key table returns one row per key with its label, primary key and duplicate flags. The
-scope predicate is therefore evaluated once per statement, regardless of how many parameters,
-tokens or subqueries it contains (subject to the engine's own query budget), and it never sees
-generated query aliases or a table shadowed by a CTE: SQLite CTE names start with the reserved
-`sqlite_` prefix, PostgreSQL CTE names carry a fresh 128-bit random suffix, and the derived key
-aliases use quoted names that are not common app column names.
+for all page keys in one statement. Without a target row scope, SQLite puts the page's distinct
+stored keys and ordinals in a `VALUES` CTE and uses indexed scalar lookups on the target table for
+the label, the registered model primary key when one exists, a second-row duplicate probe and a
+duplicate probe for that primary key, each capped with `LIMIT 1`/`LIMIT 1 OFFSET 1`. PostgreSQL
+instead compares every key parameter directly with the target key column in a single `UNION ALL`
+statement of the same capped lookups, because a PostgreSQL `VALUES` or CTE parameter column has a
+fixed text type while direct comparison lets the live key column type infer the parameter type for
+`NUMERIC`, UUID, enum and temporal keys. With a target row scope, one CTE reads the target rows
+that satisfy the scope and match a page key with direct parameter comparisons or share a primary
+key with a page-key row (the nested key-only lookup that finds those primary keys repeats only the
+direct key comparisons, not the scope). Window counts over that CTE give the number of rows per
+page key and per matched primary key; the outer query filters to the page keys and maps each row to
+its input key ordinal with direct equality comparisons, returning its label, primary key and
+duplicate flags. The scope predicate is therefore evaluated once per statement, regardless of how
+many parameters, tokens or subqueries it contains (subject to the engine's own query budget), and
+it never sees generated query aliases or a table shadowed by a CTE: SQLite CTE names start with the
+reserved `sqlite_` prefix and PostgreSQL CTE names carry a fresh 128-bit random suffix. The scoped
+query has no key CTE column that a policy predicate could bind.
 
 Duplicate target rows for one key show the raw key without a link, and a key with no matched row
 stays raw. The target key need not be its primary key; links use `detail_url` with the target
 primary key text only when the target table is a registered model, its detail screen can parse that
 primary key, the parsed route key matches the stored key without precision loss (integer-shaped
-`NUMERIC` keys parse as exact `i64`; other values must round-trip), and that model key matches
-exactly one target row inside the target `Read` scope; otherwise the label has no link. Source cells
+`NUMERIC` keys inside `i64` parse as exact integers, out-of-range values keep the existing float
+parse for detail routes, and links require a round-trip match), and that model key matches
+exactly one target row inside the target `Read` scope (SQLite integer storage for a `BOOLEAN`
+primary key matches the parsed boolean route key); otherwise the label has no link. Source cells
 map back to displays by their input key ordinal, so exact SQLite `f32` doubles, PostgreSQL `REAL`
 (including `NaN`) and collated text such as SQLite `NOCASE` keep the rows the database matched. A
 key with no matched row or a value that cannot be paired stays as the raw key.
@@ -611,7 +617,7 @@ Every query that reads or writes an application table is listed here. Each takes
 | Foreign-key choices (direct list) | `target_rows` | Target key and label rows with optional search | `fk_target_rows` |
 | Foreign-key choices (current label) | `target_lookup_value` / `target_lookup_text` | One target row by typed key (and `f32` widened retry) | `fk_target_lookup_value` |
 | Foreign-key validation | `validate_fk_value` via `target_lookup_value` / `target_lookup_text` | One target row by typed key | `fk_target_lookup_value` |
-| Foreign-key labels | `screen_list`, `screen_detail` | Page key ordinals with correlated label, primary key, key-duplicate and primary-key-duplicate probes for the target `Read` scope | `fk_label_rows` |
+| Foreign-key labels | `screen_list`, `screen_detail` | One statement with capped correlated probes per page key, or one scoped CTE with window duplicate counts, under the target `Read` scope | `fk_label_rows` |
 | Delete impact (root) | `impact_load_root` | Root row by primary key inside the transaction | `tx_select_where` |
 | Delete impact (related rows) | `fk_children` | Child rows joined to the parent row for cascade, update and blocking edges | `tx_select_fk_children` |
 | Delete impact (SET DEFAULT check) | `check_default` | Remaining parent row matching the default tuple | `tx_select_where` |
@@ -834,7 +840,8 @@ key.
   required hooks delegate, and omitting a hook without forwarding fails compilation instead of
   silently allowing all rows. A wrapper around `Policy.Full` that narrows permissions must also
   override `allows_log`, because forwarding `..` otherwise keeps `Full`'s log allow.
-  `Policy.ByRole(rules)` takes typed rules built with
+  `Policy.ByRole(rules)` needs `sql.Db` and matches role-rule table names case-insensitively on
+  SQLite and exactly on PostgreSQL; it takes typed rules built with
   `role_rule(role, column, actions)` or `role_rule_scoped(role, column, actions, condition)` where
   the condition comes from `role_eq`, `role_ne`, `role_lt`, `role_le`, `role_gt`, `role_ge`,
   `role_is_null`, `role_is_not_null`, `role_all` and `role_any`; a condition whose
