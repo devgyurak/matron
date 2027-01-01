@@ -449,8 +449,10 @@ key. Thus unique and duplicate matches are decided independently per key, duplic
 for one key show the raw key without a link, and a key with no matched row stays raw. The scope
 condition appears in the scalar subqueries for normal scopes (twice without a target primary key,
 five times with one because of the primary-key duplicate probe); when its query binds more than
-2000 parameters, a scoped CTE restricted to the page keys binds it once instead, and page keys are
-chunked so each statement stays within the dialect bind limit. Each probe reads at most two visible rows per key; the database may still
+2000 parameters, a scoped CTE over the target rows binds it once instead (so the primary-key
+duplicate probe still sees every scoped row), and page keys are chunked so each statement stays
+within the dialect bind limit. Generated CTE names use quoted identifiers with spaces that
+registered table names cannot contain, so a scope subquery cannot be shadowed by a CTE. Each probe reads at most two visible rows per key; the database may still
 walk many index entries when the scope condition filters out most target rows sharing a key,
 because Matron adds no index on an app's scope predicate. The target key need not be its primary
 key; links use `detail_url` with the target primary key text only when the target table is a

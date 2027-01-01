@@ -147,17 +147,6 @@ pub fn fk_target_lookup_value(
     }
 }
 
-priv fn fresh_label_cte_name(access: matron.internal.access.Access, base: str, other: str) -> str {
-    let candidate: str = base.clone()
-    let suffix: u64 = 0u64
-    while std.text.eq_ignore_ascii_case(candidate, access.table)
-        || (other.len() > 0u64 && std.text.eq_ignore_ascii_case(candidate, other)) {
-        suffix += 1u64
-        candidate = "${base}_${suffix}"
-    }
-    candidate
-}
-
 /// Read target labels and optionally primary keys for one page's distinct foreign-key values in
 /// one query, restricted by the target Read scope. Each input key uses indexed scalar lookups
 /// capped at two rows, so unique, missing and duplicate matches stay bounded even when a key
@@ -188,8 +177,8 @@ pub fn fk_label_rows(
     if chunk_size == 0u64 {
         return .Err(matron.internal.base.DbFailure {})
     }
-    let keys_cte: str = fresh_label_cte_name(access, "matron_keys", "")
-    let visible_cte: str = fresh_label_cte_name(access, "matron_visible", keys_cte.clone())
+    let keys_cte: str = "\"matron fk keys\""
+    let visible_cte: str = "\"matron fk visible\""
     let out: Vec<matron.internal.base.DbRow> = []
     let start: u64 = 0u64
     while start < keys.len() {
@@ -220,10 +209,7 @@ pub fn fk_label_rows(
             }
             b.lit(" FROM ")
             b.push_ident(access.table)
-            b.lit(" WHERE ")
-            b.push_ident(key_col)
-            b.lit(" IN (SELECT keyval FROM ${keys_cte})")
-            push_scope_and(mut b, access)
+            push_scope_where(mut b, access)
             b.lit(") SELECT ${keys_cte}.idx, (SELECT matron_l FROM ${visible_cte} WHERE matron_k = ${keys_cte}.keyval LIMIT 1)")
             if pk_col is .Some(_) {
                 b.lit(", (SELECT matron_p FROM ${visible_cte} WHERE matron_k = ${keys_cte}.keyval LIMIT 1)")

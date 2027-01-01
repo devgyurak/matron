@@ -1882,3 +1882,102 @@ test "given a large-scope target table named matron_visible, when list and detai
         assert detail_body.contains("<dd><a href=\"/matron_visible/1\">Visible Label</a></dd>")
     }
 }
+
+priv layer FklScopeTablePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table == "fkl_authors" {
+            return .Some(sql.frag("id IN (SELECT id FROM matron_keys WHERE allowed = 1)"))
+        }
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer FklCompScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table != "fkl_comp_targets" {
+            return Option<sql.Query>.None
+        }
+        let id = sql.internal.derive_col<i64>("fkl_comp_targets", "id")
+        let ids: Vec<i64> = Vec.with_capacity<i64>(2001u64)
+        let i: i64 = 1i64
+        while i <= 2001i64 {
+            ids.push(i)
+            i += 1i64
+        }
+        .Some(sql.in_list(id, ids.view_of()))
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+test "given a target scope using a table named matron_keys, when list and detail render, then the label links" {
+    // Given
+    provide { FklRelationSite, FklIdentity, FklScopeTablePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_relation_setup()?
+        fkl_seed_author_book()?
+        sql.exec_script("CREATE TABLE matron_keys (id BIGINT NOT NULL, allowed BIGINT NOT NULL)")?
+        sql.exec_script("INSERT INTO matron_keys (id, allowed) VALUES (1, 1)")?
+        // When
+        let list = fkl_get("/fkl_books")
+        let detail = fkl_get("/fkl_books/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_authors/1\">Alice</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_authors/1\">Alice</a></dd>")
+    }
+}
+
+test "given a large target scope and a duplicate model key, when list and detail render, then the label has no link" {
+    // Given
+    provide { FklCompSite, FklIdentity, FklCompScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_comp_targets (id BIGINT NOT NULL, branch TEXT NOT NULL, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, PRIMARY KEY (id, branch))")?
+        sql.exec_script("CREATE TABLE fkl_comp_refs (id BIGINT PRIMARY KEY, code TEXT NOT NULL REFERENCES fkl_comp_targets(code))")?
+        sql.exec_script("INSERT INTO fkl_comp_targets (id, branch, code, name) VALUES (4, 'a', 'C', 'Comp Label'), (4, 'b', 'D', 'Other')")?
+        sql.exec_script("INSERT INTO fkl_comp_refs (id, code) VALUES (1, 'C')")?
+        // When
+        let list = fkl_get("/fkl_comp_refs")
+        let detail = fkl_get("/fkl_comp_refs/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>Comp Label</td>")
+        assert !list_body.contains("href=\"/fkl_comp_targets/4\"")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>Comp Label</dd>")
+        assert !detail_body.contains("href=\"/fkl_comp_targets/4\"")
+    }
+}
