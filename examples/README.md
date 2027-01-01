@@ -7,6 +7,8 @@ registers `products` (with a custom cell and custom price input widget), `wareho
 `stock_alerts` and `tickets`. `orders` registers an app enum `ProductStatus` with `matron.choices`, a
 required direct product foreign key with `matron.foreign_key` and a nullable warehouse foreign key
 with `matron.optional_foreign_key`. Sixty seeded warehouses make the warehouse choice searchable.
+The order list and order detail show the product and warehouse labels as links to their registered
+models, because the form foreign keys also apply to the list columns.
 `stock_alerts` also has a nullable product choice. `order_notes` and `product_reviews` are
 intentionally unregistered: deleting a product previews cascading orders, updated stock alerts and
 blocking reviews. `tickets` demonstrates phase 4: `matron.Identity.Session` loads roles for
@@ -56,9 +58,10 @@ admin sees all three tickets, the Branch summary page and the Escalate action; t
 for hidden rows, the page and the action.
 
 The same flow is checked by a script that logs in, searches, creates, edits, hits a stale `409`,
-searches a foreign key while keeping other entered values, rejects an invalid enum, previews and
-deletes a product with cascade and update effects, checks a blocked preview, exercises the admin
-action/page and the clerk's scoped rows and buttons, and signs out:
+searches a foreign key while keeping other entered values, rejects an invalid enum, checks the
+order list and detail foreign-key labels and links, previews and deletes a product with cascade and
+update effects, checks a blocked preview, exercises the admin action/page and the clerk's scoped
+rows and buttons, and signs out:
 
 ```bash
 BASE_URL=http://127.0.0.1:8080 ADMIN_USER=admin ADMIN_PASSWORD=smoke-test-pass \

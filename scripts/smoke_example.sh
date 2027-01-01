@@ -42,6 +42,15 @@ code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/list.html" -w '%{http_code}' "$BAS
 grep -q 'Green Teapot' "$TMP/list.html" || fail "list is missing the seeded product"
 grep -q 'Sign out' "$TMP/list.html" || fail "list has no sign-out form"
 
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/orders.html" -w '%{http_code}' "$BASE_URL/orders")"
+[ "$code" = "200" ] || fail "orders list returned $code"
+grep -q '<a href="/products/1">Green Teapot</a>' "$TMP/orders.html" || fail "orders list is missing the product label link"
+grep -q '<a href="/warehouses/1">Warehouse 01</a>' "$TMP/orders.html" || fail "orders list is missing the warehouse label link"
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/order.html" -w '%{http_code}' "$BASE_URL/orders/1")"
+[ "$code" = "200" ] || fail "order detail returned $code"
+grep -q '<a href="/products/1">Green Teapot</a>' "$TMP/order.html" || fail "order detail is missing the product label link"
+grep -q '<a href="/warehouses/1">Warehouse 01</a>' "$TMP/order.html" || fail "order detail is missing the warehouse label link"
+
 code="$(curl -sS -b "$JAR" -c "$JAR" -o "$TMP/search.html" -w '%{http_code}' "$BASE_URL/products?q=Tea&page=1")"
 [ "$code" = "200" ] || fail "search returned $code"
 grep -q 'Tea Infuser' "$TMP/search.html" || fail "search did not find Tea Infuser"

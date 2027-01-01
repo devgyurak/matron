@@ -2,7 +2,7 @@
 
 Matron is a library package and the workspace member `"."`. Phase 1 read screens, phase 2 write
 screens, CSRF protection, change log and built-in session accounts, phase 3 relations (enum
-choices, foreign-key selection, delete impact preview and execution), and phase 4 extensions
+choices, foreign-key selection, labels and links, delete impact preview and execution), and phase 4 extensions
 (custom actions, custom pages, role policies with row scope, and signed proxy-header identity)
 are implemented in `src/`; the shop app in `examples/shop` is a separate workspace member. See [spec.md](spec.md) for the
 product scope and [decisions.md](decisions.md) for choices made along the way.
@@ -127,7 +127,9 @@ change-log row are written in one transaction; a failed log insert rolls the cha
 - List values are rendered through `html"..."`; a custom cell is called with the decoded typed
   value and its returned `html.Html` is inserted. `NULL` is visible as `NULL`. A default
   primary-key cell links to detail; if the key is not listed or uses a custom cell, a final
-  `Open` link column is added so links never nest inside custom markup.
+  `Open` link column is added so links never nest inside custom markup. Registered foreign-key
+  columns show their target label and detail link on list and detail screens; see
+  [Foreign-key labels](#foreign-key-labels).
 - Detail shows only the columns registered in `list`, in that order, so unreferenced table
   columns are never exposed. A model with an empty `list` is refused at startup. A detail query
   that matches more than one row is an error (`500`), never a silent first row. `sql.Table`
@@ -413,6 +415,43 @@ are escaped through the official `html` package (`html.Buffer`, because interpol
 fragment inside `<select>` is refused). All related-row reads for both choices and delete impact
 live in `src/relations/`, and each reads through an `Access` that holds the row scope.
 
+### Foreign-key labels
+
+A foreign key registered in `form` with `matron.foreign_key` or
+`matron.optional_foreign_key` automatically applies to the same column when it is shown in `list`.
+A model without a form can register the same `FormField` values in
+`ModelOptions.relations: Vec<FormField> = []`; the existing typed registration reuses its
+compile-time column and key type checks, and `relations` alone does not make a model writable
+(empty `form` still keeps create/edit/delete routes at `403`). Startup refuses a relation that is
+not a foreign key, belongs to another table, names a missing column, repeats a column, or
+duplicates a `form` column, naming the column.
+
+Only visible list columns and detail columns with the default renderer and a registered foreign
+key are processed. A custom `matron.cell` keeps precedence. `NULL` stays `NULL` without a link. On
+the list, a primary-key column that is also a foreign key keeps its existing self-detail link and
+raw key, so links never nest. List sorting and search keep using the raw column values, and delete
+previews and action confirmation screens keep their previous raw rendering.
+
+Before any application row is read, the screen authorizes `Policy.Read` on every visible target
+table and opens its `Read` row scope through `matron.internal.access`. A policy decision or scope
+failure answers `503`; a denied target is never queried and stays as a raw key with no link. A
+database failure while reading target labels or rows answers `500`. For each visible foreign-key
+column and page (or detail row), labels are read in one query: the page's distinct keys are bound
+as typed parameters in `IN (...)`, the target `Read` scope is added, and `LIMIT` is the key count
+plus one. The query reads the target key, label and (when the target is a registered model with a
+key) the target primary key; a window count of visible rows per key detects duplicate targets even
+when the limit truncates. A key whose target rows are duplicated shows the raw key without a link.
+The target key need not be its primary key; links use `detail_url` with the target primary key text
+only when the target table is a registered model and its detail screen can parse that primary key
+(including its supported type), otherwise the label has no link. Keys and target keys are
+normalized by their registered scalar type (integer, text, boolean, float and `f32` canonical
+text) before pairing; a value that cannot be paired stays as the raw key.
+
+A target label that is `NULL`, an empty string or binary keeps the visible row but falls back to
+the raw key text, and keeps the link when one is available. Denied targets, targets outside the
+scope and missing targets all render exactly the same raw key without a link. Labels are escaped
+through `html"..."`.
+
 ### Delete impact and execution
 
 The delete preview reads the actual catalog, not registration metadata. SQLite loads
@@ -537,6 +576,7 @@ Every query that reads or writes an application table is listed here. Each takes
 | Foreign-key choices (direct list) | `target_rows` | Target key and label rows with optional search | `fk_target_rows` |
 | Foreign-key choices (current label) | `target_lookup_value` / `target_lookup_text` | One target row by typed key (and `f32` widened retry) | `fk_target_lookup_value` |
 | Foreign-key validation | `validate_fk_value` via `target_lookup_value` / `target_lookup_text` | One target row by typed key | `fk_target_lookup_value` |
+| Foreign-key labels | `screen_list`, `screen_detail` | Target key, label, primary key and visible row count for one page's distinct keys inside the target `Read` scope | `fk_label_rows` |
 | Delete impact (root) | `impact_load_root` | Root row by primary key inside the transaction | `tx_select_where` |
 | Delete impact (related rows) | `fk_children` | Child rows joined to the parent row for cascade, update and blocking edges | `tx_select_fk_children` |
 | Delete impact (SET DEFAULT check) | `check_default` | Remaining parent row matching the default tuple | `tx_select_where` |
@@ -741,7 +781,7 @@ key.
   `Policy.allows_page(who, page)` defaults to deny and `Policy.Full` allows it.
   `ReadOnlyTx` with `query_as`, `query_one`, `query_opt`, `scalar`, `scalar_opt` are the page
   query surface.
-- `Model`, `ModelOptions` (`list`, `search`, `form`, `actions`, `page_size`, `order`), `Column`,
+- `Model`, `ModelOptions` (`list`, `search`, `form`, `relations`, `actions`, `page_size`, `order`), `Column`,
   `Column.sortable(allow)`, `Order`, `asc(c)`, `desc(c)`, `Align`, `col(c)`, `cell(c, f)`, `input(c)`,
   `widget(c, f)`, `FormField`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`.
 - `Choice<T>`, `choice(value, label)`, `choices(c, items)`, `optional_choices(c, items)`,

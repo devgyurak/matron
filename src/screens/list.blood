@@ -39,6 +39,19 @@ priv fn render_list_table(
     is_pg: bool,
     blocked: [str],
 ) -> html.Html {
+    render_list_table_with(m, rows, term, effective_sort, sort_links, is_pg, blocked, FkCellDisplays { columns: [] })
+}
+
+priv fn render_list_table_with(
+    m: matron.Model,
+    rows: Vec<matron.internal.base.DbRow>,
+    term: Option<str>,
+    effective_sort: Option<matron.internal.base.SortTerm>,
+    sort_links: bool,
+    is_pg: bool,
+    blocked: [str],
+    displays: FkCellDisplays,
+) -> html.Html {
     let count: u64 = m.list.len()
     let open_col: bool = needs_open_column(m)
     let heads: Vec<html.Html> = []
@@ -53,7 +66,7 @@ priv fn render_list_table(
         let row = rows[ri]
         let cells: Vec<html.Html> = []
         for ci in 0u64..count {
-            let content = list_cell(m, ci, row)
+            let content = list_cell(m, ci, row, displays)
             let cls: str = list_align_class(m, ci)
             if cls.len() > 0u64 {
                 cells.push(html"<td class=\"$cls\">$content</td>")
@@ -83,6 +96,11 @@ pub fn screen_list(
     }
     let .Some(access) = matron.internal.access.open(permit) else {
         return gate_error_page(503u16, "Service unavailable", "Policy could not decide.")
+    }
+    let models: Vec<matron.Model> = matron.Site.models()
+    let fk_plans: Vec<FkColumnPlan> = match plan_fk_columns(m.clone(), models.clone(), who.clone(), true) {
+        .Ready(p) => p,
+        .PolicyFailed => return gate_error_page(503u16, "Service unavailable", "Policy could not decide."),
     }
     let models_for_dialect: Vec<matron.Model> = [m.clone()]
     let is_pg: bool = if matron.internal.model.models_need_dialect_validation(models_for_dialect) {
@@ -187,10 +205,14 @@ pub fn screen_list(
         },
         .Err(_) => return gate_error_page(500u16, "Database error", "The list could not be read."),
     }
+    let displays: FkCellDisplays = match resolve_fk_columns(fk_plans, rows.clone(), m.clone(), models) {
+        .Ready(d) => d,
+        .DbFailed => return gate_error_page(500u16, "Database error", "The list could not be read."),
+    }
     let theme: matron.Theme = matron.Site.theme()
     let banner: html.Html = matron.Views.top_banner()
     let above: html.Html = matron.Views.above_list(m.meta.table)
-    let table_html = render_list_table(m, rows, query.term.clone(), effective_sort, true, is_pg, blocked.view_of())
+    let table_html = render_list_table_with(m, rows, query.term.clone(), effective_sort, true, is_pg, blocked.view_of(), displays)
     let search = search_form(m, query.term.clone(), query.sort.clone())
     let title: str = table_label(m.meta.table)
     let pager: html.Html = if total == 0u64 {

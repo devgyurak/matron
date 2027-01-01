@@ -196,6 +196,7 @@ missing_provider: layer `matron.AppLayer` needs `matron.Policy`, which nothing p
 | 컬럼 이름, 정렬, 셀 모양 | `matron.col`, `matron.cell` |
 | 목록 정렬, 기본 정렬 순서, 정렬 가능한 셀 | `matron.col(...).sortable(...)`, `matron.asc`, `matron.desc`, `matron.model`의 `order` |
 | 입력 필드 | `matron.input`, `matron.widget`, `matron.choices`, `matron.foreign_key` |
+| 외래 키 라벨과 링크 | `matron.foreign_key`, `matron.optional_foreign_key`, `matron.model`의 `relations` |
 | 화면 주변의 추가 영역 | `matron.Views` |
 | 행에 대해 내 코드를 실행하는 버튼 | `matron.action`, `matron.Actions` |
 | 직접 만든 페이지 | `matron.page`, `matron.Pages` |

@@ -1,6 +1,118 @@
 /// Reads the rows a foreign-key field may point at.
 namespace matron.internal.relations
 
+/// Result of authorizing Read on a target table before any app rows are read.
+pub enum TargetReadOutcome {
+    Allowed(matron.internal.access.Access),
+    Denied,
+    Failed,
+}
+
+/// One resolved target label and its target primary key value.
+pub struct FkLabelEntry {
+    pub key: str,
+    pub label: Option<str>,
+    pub pk: Option<matron.internal.base.DbValue>,
+}
+
+/// Result of reading target labels for a page's foreign-key values.
+pub enum FkLabelsOutcome {
+    Labels(Vec<FkLabelEntry>),
+    DbFailed,
+}
+
+/// Authorize Read on a foreign-key target table.
+pub fn target_read_access(who: matron.Principal, table: str) -> TargetReadOutcome needs { matron.Policy } {
+    match matron.internal.access.authorize(who, matron.Action.Read, table) {
+        .Allowed(access) => .Allowed(access),
+        .Denied => .Denied,
+        .Failed => .Failed,
+    }
+}
+
+/// Read labels and optional primary keys for one batch of target keys. Duplicate target rows for
+/// the same key are dropped so the caller keeps the raw key.
+pub fn target_labels(
+    access: matron.internal.access.Access,
+    spec: matron.internal.base.ForeignKeySpec,
+    keys: Vec<FkKeyValue>,
+    pk_col: Option<str>,
+) -> FkLabelsOutcome needs { sql.Db } {
+    if keys.len() == 0u64 {
+        return .Labels([])
+    }
+    let params: Vec<matron.internal.base.DbValue> = Vec.with_capacity<matron.internal.base.DbValue>(keys.len())
+    for i in 0u64..keys.len() {
+        params.push(keys[i].param.clone())
+    }
+    let rows = match matron.internal.rows.fk_label_rows(
+        access,
+        spec.key_col.clone(),
+        spec.label_col.clone(),
+        pk_col.clone(),
+        params,
+        keys.len() + 1u64,
+    ) {
+        .Ok(rows) => rows,
+        .Err(_) => return .DbFailed,
+    }
+    let counts: Vec<u64> = Vec.with_capacity<u64>(keys.len())
+    let labels: Vec<Option<str>> = Vec.with_capacity<Option<str>>(keys.len())
+    let pks: Vec<Option<matron.internal.base.DbValue>> = Vec.with_capacity<Option<matron.internal.base.DbValue>>(keys.len())
+    for i in 0u64..keys.len() {
+        counts.push(0u64)
+        labels.push(Option<str>.None)
+        pks.push(Option<matron.internal.base.DbValue>.None)
+    }
+    let pk_some: bool = match pk_col {
+        .Some(_) => true,
+        .None => false,
+    }
+    for ri in 0u64..rows.len() {
+        let row = rows[ri].clone()
+        let expected_len: u64 = if pk_some { 4u64 } else { 3u64 }
+        if row.vals.len() < expected_len {
+            continue
+        }
+        let parsed = match matron.internal.relations.fk_key_value(spec.key_type, row.vals[0].clone()) {
+            .Some(k) => k,
+            .None => continue,
+        }
+        let visible_count: i64 = match row.vals[expected_len - 1u64] {
+            .Int(n) => n,
+            _ => 0i64,
+        }
+        for ki in 0u64..keys.len() {
+            if keys[ki].canonical != parsed.canonical {
+                continue
+            }
+            if visible_count == 1i64 && counts[ki] == 0u64 {
+                counts[ki] = 1u64
+                labels[ki] = matron.internal.relations.fk_usable_label(row.vals[1].clone())
+                if pk_some {
+                    pks[ki] = .Some(row.vals[2].clone())
+                }
+            } else {
+                counts[ki] = 2u64
+                labels[ki] = Option<str>.None
+                pks[ki] = Option<matron.internal.base.DbValue>.None
+            }
+            break
+        }
+    }
+    let out: Vec<FkLabelEntry> = Vec.with_capacity<FkLabelEntry>(keys.len())
+    for ki in 0u64..keys.len() {
+        if counts[ki] == 1u64 {
+            out.push(FkLabelEntry {
+                key: keys[ki].canonical.clone(),
+                label: labels[ki].clone(),
+                pk: pks[ki].clone(),
+            })
+        }
+    }
+    .Labels(out)
+}
+
 /// Result of reading candidate target rows for a foreign-key choice.
 priv enum TargetRowsOutcome {
     Rows(Vec<matron.internal.base.DbRow>),

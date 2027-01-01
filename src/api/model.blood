@@ -240,6 +240,96 @@ pub fn first_form_error(meta: matron.internal.base.TableMeta, fields: Vec<matron
     found
 }
 
+priv fn relation_field_error(
+    meta: matron.internal.base.TableMeta,
+    f: matron.FormField,
+    form: Vec<matron.FormField>,
+) -> Option<str> {
+    if f.table != meta.table {
+        return .Some("relation column `${f.name}` belongs to table `${f.table}`, not `${meta.table}`")
+    }
+    let seen: bool = false
+    for i in 0u64..meta.columns.len() {
+        if meta.columns[i].name == f.name {
+            seen = true
+        }
+    }
+    if !seen {
+        return .Some("relation column `${f.name}` is not a column of table `${meta.table}`")
+    }
+    match f.choice.clone() {
+        .ForeignKey(_) => {},
+        _ => return .Some("relation column `${f.name}` must be registered as a foreign key"),
+    }
+    let choice_error: Option<str> = choice_field_error(f.clone())
+    if choice_error is .Some { .. } {
+        return choice_error
+    }
+    for i in 0u64..form.len() {
+        if form[i].name == f.name {
+            return .Some("relation column `${f.name}` is already registered in form")
+        }
+    }
+    .None
+}
+
+pub fn first_relation_error(
+    meta: matron.internal.base.TableMeta,
+    relations: Vec<matron.FormField>,
+    form: Vec<matron.FormField>,
+    start: Option<str>,
+) -> Option<str> {
+    let found: Option<str> = start.clone()
+    if found is .Some { .. } {
+        return found
+    }
+    for i in 0u64..relations.len() {
+        if found is .None {
+            let err = relation_field_error(meta, relations[i].clone(), form)
+            if err is .Some { .. } {
+                found = err
+            }
+            for j in 0u64..i {
+                if relations[j].name == relations[i].name && found is .None {
+                    found = .Some("relation column `${relations[i].name}` is registered twice")
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The registered foreign-key spec for a column, from `form` or `relations`.
+pub fn fk_spec_for_column(m: matron.Model, name: str) -> Option<matron.internal.base.ForeignKeySpec> {
+    for i in 0u64..m.form.len() {
+        if m.form[i].name == name {
+            match m.form[i].choice.clone() {
+                .ForeignKey(spec) => return .Some(spec),
+                _ => {},
+            }
+        }
+    }
+    for i in 0u64..m.relations.len() {
+        if m.relations[i].name == name {
+            match m.relations[i].choice.clone() {
+                .ForeignKey(spec) => return .Some(spec),
+                _ => {},
+            }
+        }
+    }
+    .None
+}
+
+/// The registered model of a table, if any.
+pub fn find_model(models: Vec<matron.Model>, table: str) -> Option<matron.Model> {
+    for i in 0u64..models.len() {
+        if models[i].meta.table == table {
+            return .Some(models[i].clone())
+        }
+    }
+    .None
+}
+
 pub fn form_pk_error(meta: matron.internal.base.TableMeta, start: Option<str>) -> Option<str> {
     if start is .Some { .. } {
         return start.clone()

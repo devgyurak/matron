@@ -62,6 +62,7 @@ pub struct ModelOptions {
     pub list: Vec<Column>,
     pub search: Vec<Column> = [],
     pub form: Vec<FormField> = [],
+    pub relations: Vec<FormField> = [],
     pub actions: Vec<ModelAction> = [],
     pub page_size: u64 = DEFAULT_PAGE_SIZE,
     pub order: Vec<Order> = [],
@@ -73,6 +74,7 @@ pub struct Model {
     priv list: Vec<Column>,
     priv search: Vec<Column>,
     priv form: Vec<FormField>,
+    priv relations: Vec<FormField>,
     priv actions: Vec<ModelAction>,
     priv page_size: u64,
     priv order: Vec<Order>,
@@ -157,16 +159,18 @@ pub fn model<T: sql.Table>(move options: ModelOptions) -> Model {
     } else {
         invalid3
     }
-    let invalid5: Option<str> = matron.internal.model.first_action_error(meta, options.actions.clone(), invalid4)
-    let invalid6: Option<str> = matron.internal.model.first_order_error(meta, options.list.clone(), options.order.clone(), invalid5)
+    let invalid5: Option<str> = matron.internal.model.first_relation_error(meta, options.relations.clone(), options.form.clone(), invalid4)
+    let invalid6: Option<str> = matron.internal.model.first_action_error(meta, options.actions.clone(), invalid5)
+    let invalid7: Option<str> = matron.internal.model.first_order_error(meta, options.list.clone(), options.order.clone(), invalid6)
     Model {
         meta,
         list: options.list,
         search: options.search,
         form: options.form,
+        relations: options.relations,
         actions: options.actions,
         page_size: options.page_size,
         order: options.order,
-        invalid: invalid6,
+        invalid: invalid7,
     }
 }

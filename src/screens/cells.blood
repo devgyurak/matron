@@ -50,6 +50,240 @@ priv fn render_column_value(col: matron.Column, v: matron.internal.base.DbValue)
     }
 }
 
+/// Rendering data for one foreign-key cell: usable label text (or raw key when None) and an
+/// optional detail link.
+pub struct CellDisplay {
+    pub text: Option<str>,
+    pub href: Option<str>,
+}
+
+pub struct FkKeyDisplay {
+    pub key: str,
+    pub display: CellDisplay,
+}
+
+pub struct FkColumnDisplays {
+    pub ci: u64,
+    pub key_type: matron.internal.base.InputType,
+    pub entries: Vec<FkKeyDisplay>,
+}
+
+pub struct FkCellDisplays {
+    pub columns: Vec<FkColumnDisplays>,
+}
+
+pub struct FkColumnPlan {
+    pub ci: u64,
+    pub spec: matron.internal.base.ForeignKeySpec,
+    pub access: matron.internal.access.Access,
+}
+
+pub enum FkPlanOutcome {
+    Ready(Vec<FkColumnPlan>),
+    PolicyFailed,
+}
+
+pub enum FkResolveOutcome {
+    Ready(FkCellDisplays),
+    DbFailed,
+}
+
+/// Authorize the visible foreign-key target tables before any application row is read.
+/// `skip_pk` keeps a list's own primary-key detail link and raw key.
+pub fn plan_fk_columns(
+    m: matron.Model,
+    models: Vec<matron.Model>,
+    who: matron.Principal,
+    skip_pk: bool,
+) -> FkPlanOutcome needs { matron.Policy } {
+    let plans: Vec<FkColumnPlan> = []
+    let cache_tables: Vec<str> = []
+    let cache_access: Vec<Option<matron.internal.access.Access>> = []
+    for ci in 0u64..m.list.len() {
+        let c = m.list[ci].clone()
+        if c.renderer is .Some { .. } {
+            continue
+        }
+        if skip_pk && is_pk_column(m, c.name) {
+            continue
+        }
+        let spec: matron.internal.base.ForeignKeySpec = match matron.internal.model.fk_spec_for_column(m, c.name) {
+            .Some(s) => s,
+            .None => continue,
+        }
+        let found_idx: Option<u64> = .None
+        for ti in 0u64..cache_tables.len() {
+            if cache_tables[ti] == spec.target_table {
+                found_idx = .Some(ti)
+            }
+        }
+        let access_opt: Option<matron.internal.access.Access> = .None
+        match found_idx {
+            .Some(ti) => match cache_access[ti].clone() {
+                .Some(a) => access_opt = .Some(a),
+                .None => {},
+            },
+            .None => match matron.internal.relations.target_read_access(who, spec.target_table) {
+                .Allowed(a) => {
+                    cache_tables.push(spec.target_table.clone())
+                    cache_access.push(.Some(a.clone()))
+                    access_opt = .Some(a)
+                },
+                .Denied => {
+                    cache_tables.push(spec.target_table.clone())
+                    cache_access.push(Option<matron.internal.access.Access>.None)
+                },
+                .Failed => return .PolicyFailed,
+            },
+        }
+        match access_opt {
+            .Some(access) => plans.push(FkColumnPlan { ci, spec, access }),
+            .None => {},
+        }
+    }
+    .Ready(plans)
+}
+
+priv fn fk_link_href(
+    pk: Option<matron.internal.base.DbValue>,
+    target_model: Option<matron.Model>,
+) -> Option<str> {
+    let .Some(pk_val) = pk else { return .None }
+    let .Some(tm) = target_model else { return .None }
+    let .Some(pk_name) = tm.meta.pk else { return .None }
+    let .Some(pk_idx) = matron.internal.model.column_index(tm.clone(), pk_name) else { return .None }
+    let .Some(pk_text) = matron.internal.base.db_value_text(pk_val.clone()) else { return .None }
+    let sql_type: str = tm.meta.columns[pk_idx].sql_type.clone()
+    match matron.internal.records.parse_pk_value(sql_type, pk_text.clone()) {
+        .Some(_) => {},
+        .None => return .None,
+    }
+    .Some(detail_url(tm.meta.table, pk_text))
+}
+
+/// Read target labels and target primary keys for every planned column on one page or detail
+/// row, one query per column. A target key that normalizes to the same value as a row key is
+/// paired with it; unpaired rows stay raw keys.
+pub fn resolve_fk_columns(
+    plans: Vec<FkColumnPlan>,
+    rows: Vec<matron.internal.base.DbRow>,
+    m: matron.Model,
+    models: Vec<matron.Model>,
+) -> FkResolveOutcome needs { sql.Db } {
+    let columns: Vec<FkColumnDisplays> = []
+    for pi in 0u64..plans.len() {
+        let plan = plans[pi].clone()
+        let column_name: str = m.list[plan.ci].name.clone()
+        let .Some(mi) = matron.internal.model.column_index(m, column_name) else { continue }
+        let target_model: Option<matron.Model> = matron.internal.model.find_model(models, plan.spec.target_table)
+        let pk_col: Option<str> = match target_model.clone() {
+            .Some(tm) => match tm.meta.pk.clone() {
+                .Some(pk_name) => match matron.internal.model.column_index(tm.clone(), pk_name.clone()) {
+                    .Some(_) => .Some(pk_name.clone()),
+                    .None => Option<str>.None,
+                },
+                .None => Option<str>.None,
+            },
+            .None => Option<str>.None,
+        }
+        let keys: Vec<matron.internal.relations.FkKeyValue> = []
+        for ri in 0u64..rows.len() {
+            let v = rows[ri].vals[mi].clone()
+            if v is .Null {
+                continue
+            }
+            match matron.internal.relations.fk_key_value(plan.spec.key_type, v) {
+                .Some(kv) => {
+                    let seen: bool = false
+                    for ki in 0u64..keys.len() {
+                        if keys[ki].canonical == kv.canonical {
+                            seen = true
+                        }
+                    }
+                    if !seen {
+                        keys.push(kv)
+                    }
+                },
+                .None => {},
+            }
+        }
+        if keys.len() == 0u64 {
+            continue
+        }
+        let entries: Vec<matron.internal.relations.FkLabelEntry> = match matron.internal.relations.target_labels(
+            plan.access.clone(),
+            plan.spec.clone(),
+            keys,
+            pk_col,
+        ) {
+            .Labels(entries) => entries,
+            .DbFailed => return .DbFailed,
+        }
+        let displayed: Vec<FkKeyDisplay> = []
+        for ei in 0u64..entries.len() {
+            let entry = entries[ei].clone()
+            let href = fk_link_href(entry.pk, target_model)
+            displayed.push(FkKeyDisplay {
+                key: entry.key.clone(),
+                display: CellDisplay { text: entry.label.clone(), href },
+            })
+        }
+        if displayed.len() > 0u64 {
+            columns.push(FkColumnDisplays { ci: plan.ci, key_type: plan.spec.key_type, entries: displayed })
+        }
+    }
+    .Ready(FkCellDisplays { columns })
+}
+
+priv fn display_at(
+    displays: FkCellDisplays,
+    ci: u64,
+    move v: matron.internal.base.DbValue,
+) -> Option<CellDisplay> {
+    for i in 0u64..displays.columns.len() {
+        let column = displays.columns[i].clone()
+        if column.ci == ci {
+            let .Some(kv) = matron.internal.relations.fk_key_value(column.key_type, v) else {
+                return Option<CellDisplay>.None
+            }
+            for j in 0u64..column.entries.len() {
+                if column.entries[j].key == kv.canonical {
+                    return .Some(column.entries[j].display.clone())
+                }
+            }
+            return Option<CellDisplay>.None
+        }
+    }
+    Option<CellDisplay>.None
+}
+
+priv fn render_fk_display(key_val: matron.internal.base.DbValue, display: CellDisplay) -> html.Html {
+    let CellDisplay { text, href } = display
+    let inner: html.Html = match text {
+        .Some(label) => html"$label",
+        .None => render_default(key_val),
+    }
+    match href {
+        .Some(href) => html"<a href=\"$href\">$inner</a>",
+        .None => inner,
+    }
+}
+
+/// Render one detail or list column value with an optional resolved foreign-key display.
+pub fn render_column_with_display(
+    col: matron.Column,
+    v: matron.internal.base.DbValue,
+    display: Option<CellDisplay>,
+) -> html.Html {
+    if col.renderer is .None {
+        match display {
+            .Some(d) => return render_fk_display(v, d),
+            .None => {},
+        }
+    }
+    render_column_value(col, v)
+}
+
 priv fn pk_link_wrap(m: matron.Model, row: matron.internal.base.DbRow, move inner: html.Html) -> html.Html {
     let .Some(pk_name) = m.meta.pk else { return inner }
     let .Some(pk_idx) = matron.internal.model.column_index(m, pk_name) else { return inner }
@@ -66,15 +300,25 @@ priv fn is_pk_column(m: matron.Model, name: str) -> bool {
     }
 }
 
-priv fn list_cell(m: matron.Model, ci: u64, row: matron.internal.base.DbRow) -> html.Html {
+priv fn list_cell(
+    m: matron.Model,
+    ci: u64,
+    row: matron.internal.base.DbRow,
+    displays: FkCellDisplays,
+) -> html.Html {
     let c = m.list[ci]
     let .Some(mi) = matron.internal.model.column_index(m, c.name) else { return html"" }
     let v = row.vals[mi].clone()
-    let inner = render_column_value(c, v)
-    if is_pk_column(m, c.name) && c.renderer is .None {
+    if is_pk_column(m, c.name.clone()) && c.renderer is .None {
+        let inner = render_column_value(c, v)
         return pk_link_wrap(m, row, inner)
     }
-    inner
+    let display: Option<CellDisplay> = if c.renderer is .None {
+        display_at(displays, ci, v.clone())
+    } else {
+        Option<CellDisplay>.None
+    }
+    render_column_with_display(c, v, display)
 }
 
 priv fn list_header(

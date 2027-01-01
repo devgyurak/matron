@@ -58,3 +58,91 @@ pub fn fk_label_text(move v: matron.internal.base.DbValue) -> str {
         .None => "NULL",
     }
 }
+
+/// One typed foreign-key value normalized for matching and querying.
+pub struct FkKeyValue {
+    pub canonical: str,
+    pub param: matron.internal.base.DbValue,
+}
+
+/// Normalize a stored foreign-key value through its registered type. Values that cannot be
+/// normalized return `None` and stay as raw keys on the screen.
+pub fn fk_key_value(
+    kind: matron.internal.base.InputType,
+    move v: matron.internal.base.DbValue,
+) -> Option<FkKeyValue> {
+    match kind {
+        .Bool => match matron.internal.base.FromDb.from_db<bool>(v) {
+            .Some(x) => fk_key_from_db(move matron.internal.base.DbValue.Bool(x)),
+            .None => .None,
+        },
+        .I8 => match matron.internal.base.FromDb.from_db<i8>(v) {
+            .Some(x) => fk_key_from_db(move matron.internal.base.DbValue.Int(x.to_i64())),
+            .None => .None,
+        },
+        .I16 => match matron.internal.base.FromDb.from_db<i16>(v) {
+            .Some(x) => fk_key_from_db(move matron.internal.base.DbValue.Int(x.to_i64())),
+            .None => .None,
+        },
+        .I32 => match matron.internal.base.FromDb.from_db<i32>(v) {
+            .Some(x) => fk_key_from_db(move matron.internal.base.DbValue.Int(x.to_i64())),
+            .None => .None,
+        },
+        .I64 => match matron.internal.base.FromDb.from_db<i64>(v) {
+            .Some(x) => fk_key_from_db(move matron.internal.base.DbValue.Int(x)),
+            .None => .None,
+        },
+        .U8 => match matron.internal.base.FromDb.from_db<u8>(v) {
+            .Some(x) => fk_key_from_db(move matron.internal.base.DbValue.Int(x.to_i64())),
+            .None => .None,
+        },
+        .U16 => match matron.internal.base.FromDb.from_db<u16>(v) {
+            .Some(x) => fk_key_from_db(move matron.internal.base.DbValue.Int(x.to_i64())),
+            .None => .None,
+        },
+        .U32 => match matron.internal.base.FromDb.from_db<u32>(v) {
+            .Some(x) => fk_key_from_db(move matron.internal.base.DbValue.Int(x.to_i64())),
+            .None => .None,
+        },
+        .U64 => match matron.internal.base.FromDb.from_db<u64>(v) {
+            .Some(x) => fk_key_from_db(move matron.internal.base.DbValue.Int(x.to_i64())),
+            .None => .None,
+        },
+        .F32 => match matron.internal.base.FromDb.from_db<f32>(v) {
+            .Some(x) => .Some(FkKeyValue {
+                canonical: matron.internal.base.f32_text(x),
+                param: matron.internal.base.DbValue.Real(x.to_f64()),
+            }),
+            .None => .None,
+        },
+        .F64 => match matron.internal.base.FromDb.from_db<f64>(v) {
+            .Some(x) => fk_key_from_db(move matron.internal.base.DbValue.Real(x)),
+            .None => .None,
+        },
+        .Str => match matron.internal.base.FromDb.from_db<str>(v) {
+            .Some(x) => .Some(FkKeyValue {
+                canonical: x.clone(),
+                param: matron.internal.base.DbValue.Text(x),
+            }),
+            .None => .None,
+        },
+        _ => Option<FkKeyValue>.None,
+    }
+}
+
+priv fn fk_key_from_db(move v: matron.internal.base.DbValue) -> Option<FkKeyValue> {
+    match matron.internal.base.db_value_text(v.clone()) {
+        .Some(canonical) => .Some(FkKeyValue { canonical, param: move v }),
+        .None => .None,
+    }
+}
+
+/// Shown label text for a target label value. `None` means the raw key must be shown instead
+/// (NULL, empty string or binary labels).
+pub fn fk_usable_label(move v: matron.internal.base.DbValue) -> Option<str> {
+    match move v {
+        .Null | .Bytes(_) => Option<str>.None,
+        .Text(s) => if s.len() == 0u64 { Option<str>.None } else { .Some(s) },
+        other => matron.internal.base.db_value_text(other),
+    }
+}

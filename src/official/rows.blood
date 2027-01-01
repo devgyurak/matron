@@ -147,6 +147,57 @@ pub fn fk_target_lookup_value(
     }
 }
 
+/// Read target key, label and optionally primary key for one page's distinct foreign-key values
+/// in one query, restricted by the target Read scope. `LIMIT` is the caller's key count plus one
+/// so duplicate keys for one value are visible.
+pub fn fk_label_rows(
+    access: matron.internal.access.Access,
+    key_col: str,
+    label_col: str,
+    pk_col: Option<str>,
+    keys: Vec<matron.internal.base.DbValue>,
+    limit: u64,
+) -> Result<Vec<matron.internal.base.DbRow>, matron.internal.base.DbFailure> needs { sql.Db } {
+    if !(access.action is .Read) {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    if key_col.len() == 0u64 || label_col.len() == 0u64 || keys.len() == 0u64 || limit == 0u64 {
+        return .Err(matron.internal.base.DbFailure {})
+    }
+    let b = sql.begin(24u64 + keys.len() * 2u64, 384u64)
+    b.lit("SELECT ")
+    b.push_ident(key_col)
+    b.lit(", ")
+    b.push_ident(label_col)
+    if pk_col is .Some(col) {
+        if col.len() == 0u64 {
+            return .Err(matron.internal.base.DbFailure {})
+        }
+        b.lit(", ")
+        b.push_ident(col)
+    }
+    b.lit(", COUNT(*) OVER (PARTITION BY ")
+    b.push_ident(key_col)
+    b.lit(") AS matron_fk_count")
+    b.lit(" FROM ")
+    b.push_ident(access.table)
+    b.lit(" WHERE ")
+    b.push_ident(key_col)
+    b.lit(" IN (")
+    for i in 0u64..keys.len() {
+        if i > 0u64 {
+            b.lit(", ")
+        }
+        b.push_val(matron.internal.db.param_of(keys[i].clone()))
+    }
+    b.lit(")")
+    push_scope_and(mut b, access)
+    b.lit(" ORDER BY matron_fk_count ASC")
+    b.lit(" LIMIT ")
+    b.push_val(sql.Val.Int(limit.to_i64()))
+    matron.internal.db.run_rows(b.finish())
+}
+
 /// Acquire ACCESS SHARE on one readable relation so PostgreSQL cannot change its column types
 /// between the catalog check and the page query. A zero-row read works for views, materialized
 /// views, foreign tables and column-level grants where `LOCK TABLE` does not.

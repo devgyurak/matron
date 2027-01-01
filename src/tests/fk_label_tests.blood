@@ -1,0 +1,1046 @@
+/// Foreign-key labels and links in list and detail screens.
+namespace matron
+
+priv const FKL_WRITE_KEY: str = "0123456789abcdef0123456789abcdef"
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_authors")
+priv struct FklAuthor {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_books")
+priv struct FklBook {
+    priv id: i64,
+    priv title: str,
+    priv author_id: Option<i64>,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_people")
+priv struct FklUnregPerson {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_notes")
+priv struct FklNote {
+    priv id: i64,
+    priv body: str,
+    priv person_id: Option<i64>,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_depts")
+priv struct FklDept {
+    priv id: i64,
+    priv code: str,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_staff")
+priv struct FklStaff {
+    priv id: i64,
+    priv dept_code: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_dups")
+priv struct FklDup {
+    priv id: i64,
+    priv code: str,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_dup_refs")
+priv struct FklDupRef {
+    priv id: i64,
+    priv code: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_codes")
+priv struct FklCodeTarget {
+    priv id: i64,
+    priv code: str,
+    priv label: Option<str>,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_code_refs")
+priv struct FklCodeRef {
+    priv id: i64,
+    priv code: Option<str>,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_cats")
+priv struct FklCat {
+    priv id: i64,
+    priv name: str,
+    priv parent_id: Option<i64>,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_targets")
+priv struct FklTarget {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_aliases")
+priv struct FklAlias {
+    priv id: i64,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_places")
+priv struct FklPlace {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_routes")
+priv struct FklRoute {
+    priv id: i64,
+    priv from_id: i64,
+    priv to_id: i64,
+}
+
+priv layer FklFormSite: Site {
+    fn models() -> Vec<Model> {
+        let a = FklAuthor.c()
+        let b = FklBook.c()
+        [
+            matron.model<FklAuthor>(.{
+                list: [matron.col(a.id), matron.col(a.name)],
+            }),
+            matron.model<FklBook>(.{
+                list: [matron.col(b.author_id), matron.col(b.title)],
+                form: [
+                    matron.input(b.id),
+                    matron.input(b.title),
+                    matron.optional_foreign_key(b.author_id, a.id, a.name),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { FKL_WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklRelationSite: Site {
+    fn models() -> Vec<Model> {
+        let a = FklAuthor.c()
+        let b = FklBook.c()
+        [
+            matron.model<FklAuthor>(.{
+                list: [matron.col(a.id), matron.col(a.name)],
+            }),
+            matron.model<FklBook>(.{
+                list: [matron.col(b.author_id), matron.col(b.title)],
+                relations: [
+                    matron.optional_foreign_key(b.author_id, a.id, a.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklCellFormSite: Site {
+    fn models() -> Vec<Model> {
+        let a = FklAuthor.c()
+        let b = FklBook.c()
+        [
+            matron.model<FklAuthor>(.{
+                list: [matron.col(a.id), matron.col(a.name)],
+            }),
+            matron.model<FklBook>(.{
+                list: [
+                    matron.cell(b.author_id, { v: Option<i64> => if v is .Some(n) { html"<em>custom:$n</em>" } else { html"<em>none</em>" } }),
+                    matron.col(b.title),
+                ],
+                form: [
+                    matron.input(b.id),
+                    matron.input(b.title),
+                    matron.optional_foreign_key(b.author_id, a.id, a.name),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { FKL_WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklUnregListSite: Site {
+    fn models() -> Vec<Model> {
+        let p = FklUnregPerson.c()
+        let n = FklNote.c()
+        [
+            matron.model<FklNote>(.{
+                list: [matron.col(n.person_id), matron.col(n.id), matron.col(n.body)],
+                relations: [
+                    matron.optional_foreign_key(n.person_id, p.id, p.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklDeptSite: Site {
+    fn models() -> Vec<Model> {
+        let d = FklDept.c()
+        let s = FklStaff.c()
+        [
+            matron.model<FklDept>(.{
+                list: [matron.col(d.id), matron.col(d.code), matron.col(d.name)],
+            }),
+            matron.model<FklStaff>(.{
+                list: [matron.col(s.dept_code), matron.col(s.id)],
+                relations: [
+                    matron.foreign_key(s.dept_code, d.code, d.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklDupSite: Site {
+    fn models() -> Vec<Model> {
+        let d = FklDup.c()
+        let r = FklDupRef.c()
+        [
+            matron.model<FklDup>(.{
+                list: [matron.col(d.id), matron.col(d.code), matron.col(d.name)],
+            }),
+            matron.model<FklDupRef>(.{
+                list: [matron.col(r.code), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.code, d.code, d.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklCodeSite: Site {
+    fn models() -> Vec<Model> {
+        let c = FklCodeTarget.c()
+        let r = FklCodeRef.c()
+        [
+            matron.model<FklCodeTarget>(.{
+                list: [matron.col(c.id), matron.col(c.code), matron.col(c.label)],
+            }),
+            matron.model<FklCodeRef>(.{
+                list: [matron.col(r.code), matron.col(r.id)],
+                relations: [
+                    matron.optional_foreign_key(r.code, c.code, c.label),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklCatSite: Site {
+    fn models() -> Vec<Model> {
+        let c = FklCat.c()
+        [
+            matron.model<FklCat>(.{
+                list: [matron.col(c.id), matron.col(c.name), matron.col(c.parent_id)],
+                relations: [
+                    matron.optional_foreign_key(c.parent_id, c.id, c.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklAliasSite: Site {
+    fn models() -> Vec<Model> {
+        let t = FklTarget.c()
+        let a = FklAlias.c()
+        [
+            matron.model<FklTarget>(.{
+                list: [matron.col(t.id), matron.col(t.name)],
+            }),
+            matron.model<FklAlias>(.{
+                list: [matron.col(a.id)],
+                relations: [
+                    matron.foreign_key(a.id, t.id, t.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklRouteSite: Site {
+    fn models() -> Vec<Model> {
+        let p = FklPlace.c()
+        let r = FklRoute.c()
+        [
+            matron.model<FklPlace>(.{
+                list: [matron.col(p.id), matron.col(p.name)],
+            }),
+            matron.model<FklRoute>(.{
+                list: [matron.col(r.from_id), matron.col(r.to_id), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.from_id, p.id, p.name),
+                    matron.foreign_key(r.to_id, p.id, p.name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklDeleteSite: Site {
+    fn models() -> Vec<Model> {
+        let a = FklAuthor.c()
+        let b = FklBook.c()
+        [
+            matron.model<FklAuthor>(.{
+                list: [matron.col(a.id), matron.col(a.name)],
+                form: [matron.input(a.id), matron.input(a.name)],
+            }),
+            matron.model<FklBook>(.{
+                list: [matron.col(b.author_id), matron.col(b.title)],
+                form: [
+                    matron.input(b.id),
+                    matron.input(b.title),
+                    matron.optional_foreign_key(b.author_id, a.id, a.name),
+                ],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { FKL_WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklActionSite: Site {
+    fn models() -> Vec<Model> {
+        let a = FklAuthor.c()
+        let b = FklBook.c()
+        [
+            matron.model<FklAuthor>(.{
+                list: [matron.col(a.id), matron.col(a.name)],
+            }),
+            matron.model<FklBook>(.{
+                list: [matron.col(b.author_id), matron.col(b.title)],
+                relations: [
+                    matron.optional_foreign_key(b.author_id, a.id, a.name),
+                ],
+                actions: [matron.action(b.id, "inspect", "Inspect")],
+            }),
+        ]
+    }
+    fn csrf_key() -> str { FKL_WRITE_KEY }
+    fn login_url() -> str { "/login" }
+}
+
+priv layer FklIdentity: Identity {
+    fn identify(_req: http.Request) -> Option<Principal> {
+        .Some(Principal { id: "fkl", label: "FKL User" })
+    }
+}
+
+priv layer FklDenyAuthorPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, table: str) -> bool {
+        table != "fkl_authors"
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer FklDenyPeoplePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, table: str) -> bool {
+        table != "fkl_people"
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer FklScopePeoplePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table == "fkl_people" {
+            return .Some(sql.eq(FklUnregPerson.c().id, 1i64))
+        }
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer FklFailPeopleAllowsPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, table: str) -> bool fails { AuthError } {
+        if table == "fkl_people" {
+            fail AuthError { message: "target allows down" }
+        }
+        true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv layer FklFailPeopleScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> fails { AuthError } {
+        if table == "fkl_people" {
+            fail AuthError { message: "target scope down" }
+        }
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+priv fn fkl_get(path: str) -> http.TestRes needs { App } {
+    http.call_req(http.TestReq.get(path))
+}
+
+priv fn fkl_body(res: http.TestRes) -> str {
+    res.body_text() ?? ""
+}
+
+priv fn fkl_write_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE fkl_authors (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE fkl_books (id BIGINT PRIMARY KEY, title TEXT NOT NULL, author_id BIGINT REFERENCES fkl_authors(id))")?
+    let _ = sql.migrate(migrations(1i64))?
+}
+
+priv fn fkl_relation_setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE fkl_authors (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE fkl_books (id BIGINT PRIMARY KEY, title TEXT NOT NULL, author_id BIGINT REFERENCES fkl_authors(id))")?
+}
+
+priv fn fkl_seed_author_book() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("INSERT INTO fkl_authors (id, name) VALUES (1, 'Alice')")?
+    sql.exec_script("INSERT INTO fkl_books (id, title, author_id) VALUES (1, 'Book', 1)")?
+}
+
+priv fn fkl_unreg_setup(with_second_person: bool) needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE fkl_people (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+    sql.exec_script("CREATE TABLE fkl_notes (id BIGINT PRIMARY KEY, body TEXT NOT NULL, person_id BIGINT)")?
+    sql.exec_script("INSERT INTO fkl_people (id, name) VALUES (1, 'Person One')")?
+    if with_second_person {
+        sql.exec_script("INSERT INTO fkl_people (id, name) VALUES (2, 'Person Two')")?
+    }
+    sql.exec_script("INSERT INTO fkl_notes (id, body, person_id) VALUES (1, 'Note', 2)")?
+}
+
+test "given a form foreign key with a readable target, when the list renders, then the label and link appear" {
+    // Given
+    provide { FklFormSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_write_setup()?
+        fkl_seed_author_book()?
+        // When
+        let res = fkl_get("/fkl_books")
+        let body = fkl_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("<td><a href=\"/fkl_authors/1\">Alice</a></td>")
+        assert !body.contains("<td>1</td>")
+    }
+}
+
+test "given a form foreign key with a readable target, when the detail renders, then the label and link appear" {
+    // Given
+    provide { FklFormSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_write_setup()?
+        fkl_seed_author_book()?
+        // When
+        let res = fkl_get("/fkl_books/1")
+        let body = fkl_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("<dd><a href=\"/fkl_authors/1\">Alice</a></dd>")
+    }
+}
+
+test "given a NULL foreign key, when list and detail render, then NULL stays without a link" {
+    // Given
+    provide { FklFormSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_write_setup()?
+        sql.exec_script("INSERT INTO fkl_authors (id, name) VALUES (1, 'Alice'); INSERT INTO fkl_books (id, title, author_id) VALUES (1, 'Book', NULL)")?
+        // When
+        let list = fkl_get("/fkl_books")
+        let detail = fkl_get("/fkl_books/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<span class=\"matron-null\">NULL</span>")
+        assert !list_body.contains("href=\"/fkl_authors/1\"")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><span class=\"matron-null\">NULL</span></dd>")
+        assert !detail_body.contains("href=\"/fkl_authors/1\"")
+    }
+}
+
+test "given a relation-only model, when list and detail render, then labels and links appear" {
+    // Given
+    provide { FklRelationSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_relation_setup()?
+        fkl_seed_author_book()?
+        // When
+        let list = fkl_get("/fkl_books")
+        let detail = fkl_get("/fkl_books/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_authors/1\">Alice</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_authors/1\">Alice</a></dd>")
+    }
+}
+
+test "given a relation-only model, when write routes are requested, then they answer 403" {
+    // Given
+    provide { FklRelationSite, FklIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_relation_setup()?
+        fkl_seed_author_book()?
+        // When
+        let new_page = fkl_get("/~matron/fkl_books/new")
+        let edit = http.call_req(http.TestReq.post("/~matron/fkl_books/edit?id=1"))
+        // Then
+        assert new_page.status == 403u16
+        assert edit.status == 403u16
+    }
+}
+
+test "given a target the principal may not read, when list and detail render, then the raw key has no link" {
+    // Given
+    provide { FklFormSite, FklIdentity, FklDenyAuthorPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_write_setup()?
+        fkl_seed_author_book()?
+        // When
+        let list = fkl_get("/fkl_books")
+        let detail = fkl_get("/fkl_books/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>1</td>")
+        assert !list_body.contains("Alice")
+        assert !list_body.contains("href=\"/fkl_authors/1\"")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>1</dd>")
+        assert !detail_body.contains("Alice")
+        assert !detail_body.contains("href=\"/fkl_authors/1\"")
+    }
+}
+
+test "given denial, an out-of-scope target and a missing target, when the list renders, then the row is identical" {
+    // Given
+    let denied = provide { FklUnregListSite, FklIdentity, FklDenyPeoplePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_unreg_setup(true)?
+        fkl_body(fkl_get("/fkl_notes"))
+    }
+    let hidden = provide { FklUnregListSite, FklIdentity, FklScopePeoplePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_unreg_setup(true)?
+        fkl_body(fkl_get("/fkl_notes"))
+    }
+    let missing = provide { FklUnregListSite, FklIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_unreg_setup(false)?
+        fkl_body(fkl_get("/fkl_notes"))
+    }
+    // When
+    // Then
+    assert denied == hidden
+    assert hidden == missing
+    assert denied.contains("<td>2</td>")
+    assert !denied.contains("Person One")
+    assert !denied.contains("Person Two")
+    assert !denied.contains("href=\"/fkl_people")
+}
+
+test "given denial, an out-of-scope target and a missing target, when the detail renders, then the row is identical" {
+    // Given
+    let denied = provide { FklUnregListSite, FklIdentity, FklDenyPeoplePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_unreg_setup(true)?
+        fkl_body(fkl_get("/fkl_notes/1"))
+    }
+    let hidden = provide { FklUnregListSite, FklIdentity, FklScopePeoplePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_unreg_setup(true)?
+        fkl_body(fkl_get("/fkl_notes/1"))
+    }
+    let missing = provide { FklUnregListSite, FklIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_unreg_setup(false)?
+        fkl_body(fkl_get("/fkl_notes/1"))
+    }
+    // When
+    // Then
+    assert denied == hidden
+    assert hidden == missing
+    assert denied.contains("<dd>2</dd>")
+    assert !denied.contains("Person One")
+    assert !denied.contains("Person Two")
+    assert !denied.contains("<dd><a")
+}
+
+test "given a target allows failure, when list and detail are requested, then it is 503 before database queries" {
+    // Given
+    provide { FklUnregListSite, FklIdentity, FklFailPeopleAllowsPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        // When
+        let list = fkl_get("/fkl_notes")
+        let detail = fkl_get("/fkl_notes/1")
+        // Then
+        assert list.status == 503u16
+        assert detail.status == 503u16
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given a target scope failure, when list and detail are requested, then it is 503 before database queries" {
+    // Given
+    provide { FklUnregListSite, FklIdentity, FklFailPeopleScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        // When
+        let list = fkl_get("/fkl_notes")
+        let detail = fkl_get("/fkl_notes/1")
+        // Then
+        assert list.status == 503u16
+        assert detail.status == 503u16
+        assert sql.RecorderCtrl.call_count() == 0u64
+    }
+}
+
+test "given a script in a target label, when list and detail render, then the label is escaped" {
+    // Given
+    provide { FklRelationSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_relation_setup()?
+        sql.exec_script("INSERT INTO fkl_authors (id, name) VALUES (1, '<script>alert(1)</script>'); INSERT INTO fkl_books (id, title, author_id) VALUES (1, 'Book', 1)")?
+        // When
+        let list = fkl_get("/fkl_books")
+        let detail = fkl_get("/fkl_books/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+        assert !list_body.contains("<script>alert(1)</script>")
+        assert detail.status == 200u16
+        assert detail_body.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+        assert !detail_body.contains("<script>alert(1)</script>")
+    }
+}
+
+test "given a custom cell on a foreign key column, when list and detail render, then the cell wins" {
+    // Given
+    provide { FklCellFormSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_write_setup()?
+        fkl_seed_author_book()?
+        // When
+        let list = fkl_get("/fkl_books")
+        let detail = fkl_get("/fkl_books/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<em>custom:1</em>")
+        assert !list_body.contains("Alice")
+        assert !list_body.contains("href=\"/fkl_authors/1\"")
+        assert detail.status == 200u16
+        assert detail_body.contains("<em>custom:1</em>")
+        assert !detail_body.contains("Alice")
+        assert !detail_body.contains("href=\"/fkl_authors/1\"")
+    }
+}
+
+test "given an unregistered target model, when list and detail render, then the label has no link" {
+    // Given
+    provide { FklUnregListSite, FklIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_unreg_setup(true)?
+        // When
+        let list = fkl_get("/fkl_notes")
+        let detail = fkl_get("/fkl_notes/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>Person Two</td>")
+        assert !list_body.contains("href=\"/fkl_people")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>Person Two</dd>")
+        assert !detail_body.contains("href=\"/fkl_people")
+    }
+}
+
+test "given a foreign key to a non-primary target key, when list and detail render, then the link uses the target primary key" {
+    // Given
+    provide { FklDeptSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_depts (id BIGINT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_staff (id BIGINT PRIMARY KEY, dept_code TEXT NOT NULL REFERENCES fkl_depts(code))")?
+        sql.exec_script("INSERT INTO fkl_depts (id, code, name) VALUES (7, 'ENG', 'Engineering'); INSERT INTO fkl_staff (id, dept_code) VALUES (3, 'ENG')")?
+        // When
+        let list = fkl_get("/fkl_staff")
+        let detail = fkl_get("/fkl_staff/3")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_depts/7\">Engineering</a></td>")
+        assert !list_body.contains("/fkl_depts/ENG")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_depts/7\">Engineering</a></dd>")
+    }
+}
+
+test "given duplicate target rows for one key, when list and detail render, then the raw key has no link" {
+    // Given
+    provide { FklDupSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_dups (id BIGINT PRIMARY KEY, code TEXT NOT NULL, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_dup_refs (id BIGINT PRIMARY KEY, code TEXT NOT NULL)")?
+        sql.exec_script("INSERT INTO fkl_dups (id, code, name) VALUES (1, 'DUP', 'One'), (2, 'DUP', 'Two'), (3, 'UNI', 'Unique Target'); INSERT INTO fkl_dup_refs (id, code) VALUES (5, 'DUP'), (6, 'UNI')")?
+        // When
+        let list = fkl_get("/fkl_dup_refs")
+        let detail = fkl_get("/fkl_dup_refs/5")
+        let unique_detail = fkl_get("/fkl_dup_refs/6")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        let unique_body = fkl_body(unique_detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>DUP</td>")
+        assert list_body.contains("<td><a href=\"/fkl_dups/3\">Unique Target</a></td>")
+        assert !list_body.contains("href=\"/fkl_dups/1\"")
+        assert !list_body.contains("href=\"/fkl_dups/2\"")
+        assert !list_body.contains("One")
+        assert !list_body.contains("Two")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>DUP</dd>")
+        assert !detail_body.contains("href=\"/fkl_dups/")
+        assert unique_detail.status == 200u16
+        assert unique_body.contains("<dd><a href=\"/fkl_dups/3\">Unique Target</a></dd>")
+    }
+}
+
+test "given null, empty and binary labels, when list and detail render, then raw keys link to each target" {
+    // Given
+    provide { FklCodeSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_codes (id BIGINT PRIMARY KEY, code TEXT NOT NULL, label TEXT)")?
+        sql.exec_script("CREATE TABLE fkl_code_refs (id BIGINT PRIMARY KEY, code TEXT)")?
+        sql.exec_script("INSERT INTO fkl_codes (id, code, label) VALUES (100, 'A', NULL), (101, 'B', ''), (102, 'C', X'0102')")?
+        sql.exec_script("INSERT INTO fkl_code_refs (id, code) VALUES (1, 'A'), (2, 'B'), (3, 'C')")?
+        // When
+        let list = fkl_get("/fkl_code_refs")
+        let detail_a = fkl_get("/fkl_code_refs/1")
+        let detail_b = fkl_get("/fkl_code_refs/2")
+        let detail_c = fkl_get("/fkl_code_refs/3")
+        let list_body = fkl_body(list)
+        let detail_a_body = fkl_body(detail_a)
+        let detail_b_body = fkl_body(detail_b)
+        let detail_c_body = fkl_body(detail_c)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_codes/100\">A</a></td>")
+        assert list_body.contains("<td><a href=\"/fkl_codes/101\">B</a></td>")
+        assert list_body.contains("<td><a href=\"/fkl_codes/102\">C</a></td>")
+        assert !list_body.contains(" bytes")
+        assert detail_a.status == 200u16
+        assert detail_a_body.contains("<dd><a href=\"/fkl_codes/100\">A</a></dd>")
+        assert detail_b.status == 200u16
+        assert detail_b_body.contains("<dd><a href=\"/fkl_codes/101\">B</a></dd>")
+        assert detail_c.status == 200u16
+        assert detail_c_body.contains("<dd><a href=\"/fkl_codes/102\">C</a></dd>")
+    }
+}
+
+test "given a self-referencing foreign key, when list and detail render, then the parent label links to its detail" {
+    // Given
+    provide { FklCatSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_cats (id BIGINT PRIMARY KEY, name TEXT NOT NULL, parent_id BIGINT REFERENCES fkl_cats(id))")?
+        sql.exec_script("INSERT INTO fkl_cats (id, name, parent_id) VALUES (1, 'Root', NULL), (2, 'Child', 1)")?
+        // When
+        let list = fkl_get("/fkl_cats")
+        let detail = fkl_get("/fkl_cats/2")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_cats/1\">Root</a></td>")
+        assert list_body.contains("<a href=\"/fkl_cats/2\">2</a>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_cats/1\">Root</a></dd>")
+    }
+}
+
+test "given a primary key that is also a foreign key, when the list renders, then the existing detail link and key stay" {
+    // Given
+    provide { FklAliasSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_aliases (id BIGINT PRIMARY KEY REFERENCES fkl_targets(id))")?
+        sql.exec_script("INSERT INTO fkl_targets (id, name) VALUES (1, 'TargetName'); INSERT INTO fkl_aliases (id) VALUES (1)")?
+        // When
+        let res = fkl_get("/fkl_aliases")
+        let body = fkl_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("<td><a href=\"/fkl_aliases/1\">1</a></td>")
+        assert !body.contains("TargetName")
+        assert !body.contains("href=\"/fkl_targets/1\"")
+    }
+}
+
+test "given two foreign keys to the same table, when list and detail render, then each column shows its own label" {
+    // Given
+    provide { FklRouteSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_places (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_routes (id BIGINT PRIMARY KEY, from_id BIGINT NOT NULL REFERENCES fkl_places(id), to_id BIGINT NOT NULL REFERENCES fkl_places(id))")?
+        sql.exec_script("INSERT INTO fkl_places (id, name) VALUES (1, 'Alpha'), (2, 'Beta'); INSERT INTO fkl_routes (id, from_id, to_id) VALUES (5, 1, 2)")?
+        // When
+        let list = fkl_get("/fkl_routes")
+        let detail = fkl_get("/fkl_routes/5")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_places/1\">Alpha</a></td><td><a href=\"/fkl_places/2\">Beta</a></td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_places/1\">Alpha</a></dd>")
+        assert detail_body.contains("<dd><a href=\"/fkl_places/2\">Beta</a></dd>")
+    }
+}
+
+test "given a delete preview of a referenced row, when it renders, then related rows keep raw keys" {
+    // Given
+    provide { FklDeleteSite, FklIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_write_setup()?
+        fkl_seed_author_book()?
+        // When
+        let res = fkl_get("/~matron/fkl_authors/delete?id=1")
+        let body = fkl_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("fkl_books")
+        assert body.contains("<td>1</td>")
+        assert !body.contains("Alice")
+        assert !body.contains("href=\"/fkl_authors/1\">Alice</a>")
+    }
+}
+
+test "given an action confirmation, when it renders, then related columns keep raw keys" {
+    // Given
+    provide { FklActionSite, FklIdentity, Policy.Full, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        fkl_relation_setup()?
+        fkl_seed_author_book()?
+        let _ = sql.migrate(migrations(1i64))?
+        // When
+        let res = fkl_get("/~matron/action/fkl_books/inspect?id=1")
+        let body = fkl_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("<dd>1</dd>")
+        assert !body.contains("Alice")
+        assert !body.contains("<dd><a")
+    }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "fkl_blob_refs")
+priv struct FklBlobRef {
+    priv id: i64,
+    priv code: str,
+}
+
+@derive(Copy)
+priv struct FklBlobTarget {}
+
+impl sql.Table for FklBlobTarget {
+    fn table_name() -> str { "fkl_blob_targets" }
+    fn pk_column() -> str { "key" }
+    fn table() -> sql.Query { sql.frag("fkl_blob_targets") }
+    fn cols() -> sql.Query { sql.frag("key, code, name") }
+    fn cols_as(_alias: str) -> sql.Query { sql.frag("key, code, name") }
+    fn column_defs() -> Vec<sql.ColumnDef> {
+        [
+            sql.ColumnDef { name: "key", sql_type: "BLOB", nullable: false, primary_key: true, unique: true, default_expr: .None },
+            sql.ColumnDef { name: "code", sql_type: "TEXT", nullable: false, primary_key: false, unique: true, default_expr: .None },
+            sql.ColumnDef { name: "name", sql_type: "TEXT", nullable: false, primary_key: false, unique: false, default_expr: .None },
+        ]
+    }
+    fn create_table_sql(_dialect: sql.Dialect) -> str { "" }
+}
+
+priv layer FklBlobSite: Site {
+    fn models() -> Vec<Model> {
+        let code = sql.internal.derive_col<str>("fkl_blob_targets", "code")
+        let name = sql.internal.derive_col<str>("fkl_blob_targets", "name")
+        let r = FklBlobRef.c()
+        [
+            matron.model<FklBlobTarget>(.{
+                list: [matron.col(code), matron.col(name)],
+            }),
+            matron.model<FklBlobRef>(.{
+                list: [matron.col(r.code), matron.col(r.id)],
+                relations: [
+                    matron.foreign_key(r.code, code, name),
+                ],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+priv fn fkl_count_calls_containing(needle: str) -> u64 needs { sql.RecorderCtrl } {
+    let count: u64 = 0u64
+    let calls = sql.RecorderCtrl.calls()
+    for i in 0u64..calls.len() {
+        match calls[i] {
+            .Query { sql: q, .. } => if q.contains(needle) { count += 1u64 },
+            .TxQuery { sql: q, .. } => if q.contains(needle) { count += 1u64 },
+            _ => {},
+        }
+    }
+    count
+}
+
+test "given a target with a binary primary key, when list and detail render, then the label has no link" {
+    // Given
+    provide { FklBlobSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_blob_targets (key BLOB PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_blob_refs (id BIGINT PRIMARY KEY, code TEXT NOT NULL REFERENCES fkl_blob_targets(code))")?
+        sql.exec_script("INSERT INTO fkl_blob_targets (key, code, name) VALUES (X'01', 'X', 'Binary Label'); INSERT INTO fkl_blob_refs (id, code) VALUES (1, 'X')")?
+        // When
+        let list = fkl_get("/fkl_blob_refs")
+        let detail = fkl_get("/fkl_blob_refs/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>Binary Label</td>")
+        assert !list_body.contains("href=\"/fkl_blob_targets/")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>Binary Label</dd>")
+        assert !detail_body.contains("href=\"/fkl_blob_targets/")
+    }
+}
+
+test "given several rows with a foreign key, when the list renders, then the target labels are read once" {
+    // Given
+    provide { FklRelationSite, FklIdentity, Policy.ReadOnly, std.sys.Clock.Test, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: ["count"], items: [sql.Record { vals: [sql.Val.Int(2i64)] }] })
+        sql.RecorderCtrl.push_rows(sql.Rows {
+            columns: ["id", "title", "author_id"],
+            items: [
+                sql.Record { vals: [sql.Val.Int(1i64), sql.Val.Text("A"), sql.Val.Int(1i64)] },
+                sql.Record { vals: [sql.Val.Int(2i64), sql.Val.Text("B"), sql.Val.Int(2i64)] },
+            ],
+        })
+        sql.RecorderCtrl.push_rows(sql.Rows {
+            columns: ["id", "name", "id", "count"],
+            items: [
+                sql.Record { vals: [sql.Val.Int(1i64), sql.Val.Text("Alice"), sql.Val.Int(1i64), sql.Val.Int(1i64)] },
+                sql.Record { vals: [sql.Val.Int(2i64), sql.Val.Text("Bob"), sql.Val.Int(2i64), sql.Val.Int(1i64)] },
+            ],
+        })
+        // When
+        let res = fkl_get("/fkl_books")
+        let body = fkl_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("Alice")
+        assert body.contains("Bob")
+        assert fkl_count_calls_containing("fkl_authors") == 1u64
+    }
+}
+
+test "given a denied target table, when the list renders, then the target table is never queried" {
+    // Given
+    provide { FklUnregListSite, FklIdentity, FklDenyPeoplePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.Recorder(.Sqlite), App } {
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: ["count"], items: [sql.Record { vals: [sql.Val.Int(1i64)] }] })
+        sql.RecorderCtrl.push_rows(sql.Rows {
+            columns: ["id", "body", "person_id"],
+            items: [sql.Record { vals: [sql.Val.Int(1i64), sql.Val.Text("Note"), sql.Val.Int(2i64)] }],
+        })
+        // When
+        let res = fkl_get("/fkl_notes")
+        let body = fkl_body(res)
+        // Then
+        assert res.status == 200u16
+        assert body.contains("<td>2</td>")
+        assert fkl_count_calls_containing("fkl_people") == 0u64
+    }
+}
