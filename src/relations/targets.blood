@@ -21,18 +21,6 @@ pub enum FkLabelsOutcome {
     DbFailed,
 }
 
-priv fn fk_parse_index(part: str) -> Option<u64> {
-    if part.len() == 0u64 {
-        return .None
-    }
-    let n: u64 = try {
-        std.num.parse_u64(part)?
-    } catch {
-        std.Malformed { .. } | std.Overflow { .. } => return .None,
-    }
-    .Some(n)
-}
-
 /// Authorize Read on a foreign-key target table.
 pub fn target_read_access(who: matron.Principal, table: str) -> TargetReadOutcome needs { matron.Policy } {
     match matron.internal.access.authorize(who, matron.Action.Read, table) {
@@ -77,34 +65,35 @@ pub fn target_labels(
         .Some(_) => true,
         .None => false,
     }
-    let expected_len: u64 = if pk_some { 5u64 } else { 4u64 }
+    let offset: u64 = keys.len()
+    let expected_len: u64 = offset + 3u64 + if pk_some { 1u64 } else { 0u64 }
     for ri in 0u64..rows.len() {
         let row = rows[ri].clone()
         if row.vals.len() < expected_len {
             continue
         }
-        let mask: str = match row.vals[0].clone() {
-            .Text(text) => text,
-            _ => continue,
-        }
         let visible_count: i64 = match row.vals[expected_len - 1u64] {
             .Int(n) => n,
             _ => 0i64,
         }
-        for part in mask.split(",") {
-            let idx: u64 = match fk_parse_index(part) {
-                .Some(n) => n,
-                .None => continue,
+        let label_val: Option<str> = fk_usable_label(row.vals[offset + 1u64].clone())
+        let pk_val: Option<matron.internal.base.DbValue> = if pk_some {
+            .Some(row.vals[offset + 2u64].clone())
+        } else {
+            Option<matron.internal.base.DbValue>.None
+        }
+        for idx in 0u64..keys.len() {
+            let matched: bool = match row.vals[idx] {
+                .Int(n) => n != 0i64,
+                _ => false,
             }
-            if idx >= keys.len() {
+            if !matched {
                 continue
             }
             if visible_count == 1i64 && counts[idx] == 0u64 {
                 counts[idx] = 1u64
-                labels[idx] = fk_usable_label(row.vals[2].clone())
-                if pk_some {
-                    pks[idx] = .Some(row.vals[3].clone())
-                }
+                labels[idx] = label_val.clone()
+                pks[idx] = pk_val.clone()
             } else {
                 counts[idx] = 2u64
                 labels[idx] = Option<str>.None

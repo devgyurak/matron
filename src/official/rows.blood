@@ -168,19 +168,17 @@ pub fn fk_label_rows(
         .Some(_) => true,
         .None => false,
     }
-    let b = sql.begin(32u64 + keys.len() * 6u64, 512u64)
+    let b = sql.begin(32u64 + keys.len() * 4u64, 512u64)
     b.lit("SELECT ")
     for i in 0u64..keys.len() {
         if i > 0u64 {
-            b.lit(" || ")
+            b.lit(", ")
         }
         b.lit("CASE WHEN ")
         b.push_ident(key_col)
         b.lit(" = ")
         b.push_val(matron.internal.db.param_of(keys[i].clone()))
-        b.lit(" THEN ")
-        b.push_val(sql.Val.Text("${i},"))
-        b.lit(" ELSE '' END")
+        b.lit(" THEN 1 ELSE 0 END")
     }
     b.lit(", ")
     b.push_ident(key_col)
@@ -209,11 +207,9 @@ pub fn fk_label_rows(
     }
     b.lit(")")
     push_scope_and(mut b, access)
-    if with_pk {
-        b.lit(" ORDER BY 5 ASC")
-    } else {
-        b.lit(" ORDER BY 4 ASC")
-    }
+    let count_pos: u64 = keys.len() + 3u64 + if with_pk { 1u64 } else { 0u64 }
+    let order: str = " ORDER BY ${count_pos} ASC"
+    b.lit(order)
     b.lit(" LIMIT ")
     b.push_val(sql.Val.Int(limit.to_i64()))
     matron.internal.db.run_rows(b.finish())
