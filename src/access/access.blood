@@ -16,6 +16,7 @@ pub struct Access {
     priv action: matron.Action,
     priv table: str,
     priv condition: Option<sql.Query>,
+    priv schema: str,
 }
 
 /// Answer to "may this principal perform this action on this table".
@@ -62,7 +63,7 @@ pub fn decide(who: matron.Principal, action: matron.Action, table: str) -> Decis
 /// Resolve the rows of a permitted action. `None` means Policy could not decide.
 pub fn open(permit: Permit) -> Option<Access> needs { matron.Policy } {
     match row_condition(permit.who, permit.action, permit.table) {
-        .Matching(condition) => .Some(Access { action: permit.action, table: permit.table.clone(), condition }),
+        .Matching(condition) => .Some(Access { action: permit.action, table: permit.table.clone(), condition, schema: "" }),
         .Failed => .None,
     }
 }
@@ -93,7 +94,22 @@ pub fn combine_read_access(primary: Access, extra: Access) -> Option<Access> {
     if !matron.internal.db.query_option_valid(condition.clone()) {
         return .None
     }
-    .Some(Access { action: .Read, table: primary.table.clone(), condition })
+    .Some(Access { action: .Read, table: primary.table.clone(), condition, schema: primary.schema.clone() })
+}
+
+/// SQLite schema for an Access resolved through the catalog, or empty for an unqualified table.
+pub fn query_schema(access: Access) -> str {
+    access.schema.clone()
+}
+
+/// Attach the resolved SQLite schema without changing the policy table name or row condition.
+pub fn with_query_schema(access: Access, schema: str) -> Access {
+    Access {
+        action: access.action,
+        table: access.table.clone(),
+        condition: access.condition.clone(),
+        schema: schema.clone(),
+    }
 }
 
 /// Whether Policy can decide the rows of an action, also when the action itself is denied. The

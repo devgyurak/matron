@@ -260,11 +260,14 @@ pub fn table_exists_checked(table: str) -> Result<bool, matron.internal.base.DbF
     }
 }
 
-/// Canonical SQLite table or view spelling for a case-insensitive table name. PostgreSQL returns
-/// the given name unchanged. A missing relation stays missing so the later query decides.
-pub fn canonical_sqlite_table(table: str) -> Result<Option<str>, matron.internal.base.DbFailure> needs { sql.Db } {
+/// Canonical SQLite main-schema table or view spelling for a case-insensitive table name.
+/// Matron resolves unregistered targets against the main catalog and queries them with the
+/// explicit main schema qualifier, so a same-named temporary relation cannot shadow the checked
+/// table. PostgreSQL returns the given name with an empty schema. A missing relation stays missing
+/// so the caller decides whether the later query should fail.
+pub fn canonical_sqlite_table(table: str) -> Result<Option<(str, str)>, matron.internal.base.DbFailure> needs { sql.Db } {
     if is_postgres() {
-        return .Ok(.Some(table.clone()))
+        return .Ok(.Some(("", table.clone())))
     }
     let b = sql.begin(4u64, 220u64)
     b.lit("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name = ")
@@ -278,7 +281,7 @@ pub fn canonical_sqlite_table(table: str) -> Result<Option<str>, matron.internal
         return .Err(matron.internal.base.DbFailure {})
     }
     match rows[0].vals[0].clone() {
-        .Text(name) => .Ok(.Some(name)),
+        .Text(name) => .Ok(.Some(("main", name))),
         _ => .Err(matron.internal.base.DbFailure {}),
     }
 }

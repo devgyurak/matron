@@ -108,10 +108,6 @@ priv fn plan_fk_columns(
             .Some(s) => s,
             .None => continue,
         }
-        match matron.internal.relations.resolve_target_table(models, spec.target_table) {
-            .Name(resolved) => spec.target_table = resolved,
-            .Ambiguous => continue,
-        }
         let found_idx: Option<u64> = .None
         for ti in 0u64..cache_req.len() {
             if cache_req[ti] == spec.target_table {

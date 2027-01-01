@@ -55,50 +55,70 @@ pub enum TargetAuthOutcome {
     DbFailed,
 }
 
-/// Authorize Read on a foreign-key target table. On SQLite an unregistered target's spelling is
-/// resolved to the catalog's canonical relation name and re-authorized before any target row is
-/// read, so Policy and the query never address different tables.
+/// Authorize Read on a foreign-key target table. When SQLite resolves another spelling, both the
+/// declared and resolved spellings must allow Read and their row scopes are intersected. An
+/// unregistered SQLite target is then resolved to the catalog schema and relation and those are
+/// re-authorized before any target row is read.
 pub fn authorize_target_table(
     who: matron.Principal,
     models: Vec<matron.Model>,
     table: str,
 ) -> TargetAuthOutcome needs { matron.Policy, sql.Db } {
-    let resolved: str = match resolve_target_table(models.clone(), table) {
+    let declared: str = table.clone()
+    let resolved: str = match resolve_target_table(models.clone(), declared.clone()) {
         .Name(name) => name,
         .Ambiguous => return .Denied,
     };
-    let first: matron.internal.access.Access = match matron.internal.access.authorize(who.clone(), matron.Action.Read, resolved.clone()) {
-        .Allowed(a) => a,
-        .Denied => return .Denied,
-        .Failed => return .PolicyFailed,
-    };
-    if matron.internal.db.is_postgres() {
-        return .Allowed(first, resolved)
-    }
     let registered: bool = false
     for i in 0u64..models.len() {
         if models[i].meta.table == resolved {
             registered = true
         }
     }
-    if registered {
-        return .Allowed(first, resolved)
+    let resolved_access: matron.internal.access.Access = if resolved == declared {
+        match matron.internal.access.authorize(who.clone(), matron.Action.Read, resolved.clone()) {
+            .Allowed(a) => a,
+            .Denied => return .Denied,
+            .Failed => return .PolicyFailed,
+        }
+    } else {
+        let canonical_access: matron.internal.access.Access = match matron.internal.access.authorize(who.clone(), matron.Action.Read, resolved.clone()) {
+            .Allowed(a) => a,
+            .Denied => return .Denied,
+            .Failed => return .PolicyFailed,
+        };
+        let declared_access: matron.internal.access.Access = match matron.internal.access.authorize(who, matron.Action.Read, declared.clone()) {
+            .Allowed(a) => a,
+            .Denied => return .Denied,
+            .Failed => return .PolicyFailed,
+        };
+        match matron.internal.access.combine_read_access(canonical_access, declared_access) {
+            .Some(combined) => combined,
+            .None => return .PolicyFailed,
+        }
+    };
+    if matron.internal.db.is_postgres() || registered {
+        return .Allowed(resolved_access, resolved)
     }
-    let canonical: str = match matron.internal.db.canonical_sqlite_table(resolved.clone()) {
-        .Ok(.Some(name)) => name,
-        .Ok(.None) => resolved.clone(),
-        .Err(_) => return .DbFailed,
-    }
-    if canonical == resolved {
-        return .Allowed(first, resolved)
-    }
-    match matron.internal.access.authorize(who, matron.Action.Read, canonical.clone()) {
-        .Allowed(a) => match matron.internal.access.combine_read_access(a, first) {
-            .Some(combined) => .Allowed(combined, canonical),
-            .None => .PolicyFailed,
+    match matron.internal.db.canonical_sqlite_table(resolved.clone()) {
+        .Ok(.Some((schema, canonical))) => {
+            let final_access: matron.internal.access.Access = if canonical == resolved {
+                resolved_access
+            } else {
+                let canonical_access: matron.internal.access.Access = match matron.internal.access.authorize(who, matron.Action.Read, canonical.clone()) {
+                    .Allowed(a) => a,
+                    .Denied => return .Denied,
+                    .Failed => return .PolicyFailed,
+                };
+                match matron.internal.access.combine_read_access(canonical_access, resolved_access) {
+                    .Some(combined) => combined,
+                    .None => return .PolicyFailed,
+                }
+            };
+            .Allowed(matron.internal.access.with_query_schema(final_access, schema), canonical)
         },
-        .Denied => .Denied,
-        .Failed => .PolicyFailed,
+        .Ok(.None) => .Allowed(matron.internal.access.with_query_schema(resolved_access, "main"), resolved),
+        .Err(_) => .DbFailed,
     }
 }
 

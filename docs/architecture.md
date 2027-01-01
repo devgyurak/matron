@@ -435,17 +435,19 @@ previews and action confirmation screens keep their previous raw rendering.
 Before any application row is read, the screen authorizes `Policy.Read` on every visible target
 table and opens its `Read` row scope through `matron.internal.access`. On SQLite all registered
 models whose table name matches case-insensitively are considered first, even when the requested
-spelling matches one exactly: one registered spelling is used as the canonical table name before
-asking `Policy`, and multiple different registered spellings are ambiguous and skip the lookup. For
-an unregistered SQLite target, the declared spelling is authorized first; only after that succeeds
-does Matron read `sqlite_master` for the canonical table or view name, and if the name differs it
-asks `Policy` again for the canonical name before querying rows, keeping the declared-spelling row
-scope when both decisions allow. A canonical denial stays raw, a policy failure answers `503`, and a
-catalog or query failure answers `500`; nothing is read before the first policy decision, and a
-declared-spelling denial stays raw without reading the catalog even if the canonical spelling would
-be allowed. PostgreSQL keeps exact table names. A denied target is never queried and
-stays as a raw key with no link. Foreign-key choices and write validation use the same target
-authorization helper, so they also ask `Policy` about the canonical spelling.
+spelling matches one exactly; multiple different registered spellings are ambiguous and skip the
+lookup. When the resolved registered spelling differs from the declared spelling, `Policy` is asked
+about both spellings; both decisions must allow `Read` and their row scopes are intersected. For an
+unregistered SQLite target, the declared spelling is authorized first; only after that succeeds
+does Matron read `sqlite_master` for the canonical main-schema table or view name, and if the name
+differs it asks `Policy` again for the canonical name, again requiring both decisions and
+intersecting the scopes. The target query uses the explicit `main` schema qualifier, so a temporary
+relation with the same name cannot shadow the checked table; a missing main relation still queries
+the missing main name and fails instead of reading a temporary relation. A canonical or declared
+denial stays raw, a policy failure answers `503`, and a catalog or query failure answers `500`;
+nothing is read before the first policy decision. PostgreSQL keeps exact table names. A denied target
+is never queried and stays as a raw key with no link. Foreign-key choices and write validation use
+the same target authorization helper, so they also ask `Policy` about both spellings.
 
 Each visible foreign-key column and page (or detail row) is read in one query, split into further
 key chunks only when the target scope's bindings plus the repeated page-key values leave no room
@@ -462,7 +464,10 @@ key with a page-key row (the nested key-only lookup that finds those primary key
 direct key comparisons, not the scope). Window counts over that CTE give the number of rows per
 page key and per matched primary key; the outer query filters to the page keys and maps each row to
 its input key ordinal with direct equality comparisons, returning its label, primary key and
-duplicate flags. The scope predicate is therefore evaluated once per statement, regardless of how
+duplicate flags. SQLite joins the scoped CTE to a derived page-key table by key equality so every
+input ordinal gets a result even when stored keys compare equal under a collation such as `NOCASE`;
+PostgreSQL unions one direct key comparison per input key so every ordinal also gets a result for
+collated equality and `NaN`. The scope predicate is therefore evaluated once per statement, regardless of how
 many parameters, tokens or subqueries it contains (subject to the engine's own query budget), and
 it never sees generated query aliases or a table shadowed by a CTE: SQLite CTE names start with the
 reserved `sqlite_` prefix and PostgreSQL CTE names carry a fresh 128-bit random suffix. The scoped
@@ -840,8 +845,9 @@ key.
   required hooks delegate, and omitting a hook without forwarding fails compilation instead of
   silently allowing all rows. A wrapper around `Policy.Full` that narrows permissions must also
   override `allows_log`, because forwarding `..` otherwise keeps `Full`'s log allow.
-  `Policy.ByRole(rules)` needs `sql.Db` and matches role-rule table names case-insensitively on
-  SQLite and exactly on PostgreSQL; it takes typed rules built with
+  `Policy.ByRole(rules)` needs `sql.Db` and `Site`; it matches role-rule table names
+  case-insensitively on SQLite only when the two spellings are not both registered model table
+  names, and exactly on PostgreSQL; it takes typed rules built with
   `role_rule(role, column, actions)` or `role_rule_scoped(role, column, actions, condition)` where
   the condition comes from `role_eq`, `role_ne`, `role_lt`, `role_le`, `role_gt`, `role_ge`,
   `role_is_null`, `role_is_not_null`, `role_all` and `role_any`; a condition whose

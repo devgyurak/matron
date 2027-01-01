@@ -1317,6 +1317,28 @@ priv layer FklCaseAllowLowerPolicy: Policy {
     }
 }
 
+priv layer FklCaseAllowBothPolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
 priv fn fkl_contains_page_labels(body: str) -> bool {
     let i: u64 = 1u64
     while i <= 100u64 {
@@ -1351,9 +1373,9 @@ test "given an upper-case SQLite target spelling, when Read on the registered ta
     }
 }
 
-test "given an upper-case SQLite target spelling, when the registered table is readable, then the label links to it" {
+test "given an upper-case SQLite target spelling, when both spellings are readable, then the label links to it" {
     // Given
-    provide { FklCaseSite, FklIdentity, FklCaseAllowLowerPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+    provide { FklCaseSite, FklIdentity, FklCaseAllowBothPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         sql.exec_script("CREATE TABLE fkl_case_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
         sql.exec_script("CREATE TABLE fkl_case_refs (id BIGINT PRIMARY KEY, target_id BIGINT NOT NULL REFERENCES fkl_case_targets(id))")?
         sql.exec_script("INSERT INTO fkl_case_targets (id, name) VALUES (1, 'Case Label'); INSERT INTO fkl_case_refs (id, target_id) VALUES (1, 1)")?
@@ -1673,9 +1695,9 @@ test "given an upper-case form foreign key, when the registered table is denied,
     }
 }
 
-test "given an upper-case form foreign key, when the registered table is allowed, then choices show its labels" {
+test "given an upper-case form foreign key, when both spellings are allowed, then choices show its labels" {
     // Given
-    provide { FklCaseFormSite, FklIdentity, FklCaseAllowLowerPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+    provide { FklCaseFormSite, FklIdentity, FklCaseAllowBothPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
         sql.exec_script("CREATE TABLE fkl_case_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
         sql.exec_script("CREATE TABLE fkl_case_refs (id BIGINT PRIMARY KEY, target_id BIGINT NOT NULL REFERENCES fkl_case_targets(id))")?
         sql.exec_script("INSERT INTO fkl_case_targets (id, name) VALUES (1, 'Case Label'); INSERT INTO fkl_case_refs (id, target_id) VALUES (1, 1)")?
@@ -2516,5 +2538,167 @@ test "given an unregistered upper-case SQLite target rule in Policy.ByRole, when
         assert list_body.contains("<td>Case Label</td>")
         assert detail.status == 200u16
         assert detail_body.contains("<dd>Case Label</dd>")
+    }
+}
+
+
+test "given an upper-case SQLite target spelling, when the declared spelling is denied, then the raw key stays" {
+    // Given
+    provide { FklCaseSite, FklIdentity, FklCaseAllowLowerPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_case_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_case_refs (id BIGINT PRIMARY KEY, target_id BIGINT NOT NULL REFERENCES fkl_case_targets(id))")?
+        sql.exec_script("INSERT INTO fkl_case_targets (id, name) VALUES (1, 'Case Label'); INSERT INTO fkl_case_refs (id, target_id) VALUES (1, 1)")?
+        // When
+        let list = fkl_get("/fkl_case_refs")
+        let detail = fkl_get("/fkl_case_refs/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td>1</td>")
+        assert !list_body.contains("Case Label")
+        assert !list_body.contains("href=\"/fkl_case_targets/1\"")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd>1</dd>")
+        assert !detail_body.contains("Case Label")
+    }
+}
+
+test "given an upper-case form foreign key, when the declared spelling is denied, then choices hide and writes stay blocked" {
+    // Given
+    provide { FklCaseFormSite, FklIdentity, FklCaseAllowLowerPolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_case_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_case_refs (id BIGINT PRIMARY KEY, target_id BIGINT NOT NULL REFERENCES fkl_case_targets(id))")?
+        sql.exec_script("INSERT INTO fkl_case_targets (id, name) VALUES (1, 'Case Label'); INSERT INTO fkl_case_refs (id, target_id) VALUES (1, 1)")?
+        let _ = sql.migrate(migrations(1i64))?
+        // When
+        let edit = fkl_get("/~matron/fkl_case_refs/edit?id=1")
+        let new_page = fkl_get("/~matron/fkl_case_refs/new")
+        let new_body = fkl_body(new_page)
+        let csrf: str = extract_hidden(new_body, "csrf_token")
+        let created = write_post_form("/~matron/fkl_case_refs/new", "csrf_token=${csrf}&id=2&target_id=1")
+        let count: i64 = sql.scalar("SELECT COUNT(*) FROM fkl_case_refs", [])?
+        // Then
+        assert edit.status == 200u16
+        assert !fkl_body(edit).contains("Case Label")
+        assert new_page.status == 200u16
+        assert created.status == 403u16
+        assert count == 1i64
+    }
+}
+
+test "given an upper-case registered SQLite target with a declared-spelling scope, when list and detail render, then the scope still hides the label" {
+    // Given
+    provide { FklCaseSite, FklIdentity, FklUpperScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_case_targets (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_case_refs (id BIGINT PRIMARY KEY, target_id BIGINT NOT NULL REFERENCES fkl_case_targets(id))")?
+        sql.exec_script("INSERT INTO fkl_case_targets (id, name) VALUES (1, 'Case Label'); INSERT INTO fkl_case_refs (id, target_id) VALUES (1, 1)")?
+        // When
+        let list = fkl_get("/fkl_case_refs")
+        let detail = fkl_get("/fkl_case_refs/1")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        // Then
+        assert list.status == 200u16
+        assert !list_body.contains("Case Label")
+        assert !list_body.contains("href=\"/fkl_case_targets/1\"")
+        assert detail.status == 200u16
+        assert !detail_body.contains("Case Label")
+    }
+}
+
+priv layer FklCasedScopePolicy: Policy {
+    fn allows(_who: Principal, _action: Action, _table: str) -> bool {
+        true
+    }
+
+    fn scope(_who: Principal, table: str) -> Option<sql.Query> {
+        if table == "fkl_cased" {
+            return .Some(sql.gt(FklCasedTarget.c().id, 0i64))
+        }
+        Option<sql.Query>.None
+    }
+
+    fn scope_for(_who: Principal, _action: Action, _table: str) -> Option<sql.Query> {
+        Option<sql.Query>.None
+    }
+
+    fn validate() -> Option<str> {
+        Option<str>.None
+    }
+
+    fn roles_required() -> bool {
+        false
+    }
+}
+
+test "given a scoped NOCASE target key with two spellings on one page, when list and detail render, then both labels link" {
+    // Given
+    provide { FklCasedSite, FklIdentity, FklCasedScopePolicy, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory, App } {
+        sql.exec_script("CREATE TABLE fkl_cased (id BIGINT PRIMARY KEY, code TEXT COLLATE NOCASE UNIQUE NOT NULL, name TEXT NOT NULL)")?
+        sql.exec_script("CREATE TABLE fkl_cased_refs (id BIGINT PRIMARY KEY, code TEXT COLLATE NOCASE NOT NULL REFERENCES fkl_cased(code))")?
+        sql.exec_script("INSERT INTO fkl_cased (id, code, name) VALUES (1, 'East', 'East Region')")?
+        sql.exec_script("INSERT INTO fkl_cased_refs (id, code) VALUES (1, 'EAST'), (2, 'east')")?
+        // When
+        let list = fkl_get("/fkl_cased_refs")
+        let detail = fkl_get("/fkl_cased_refs/1")
+        let detail2 = fkl_get("/fkl_cased_refs/2")
+        let list_body = fkl_body(list)
+        let detail_body = fkl_body(detail)
+        let detail2_body = fkl_body(detail2)
+        // Then
+        assert list.status == 200u16
+        assert list_body.contains("<td><a href=\"/fkl_cased/1\">East Region</a></td>")
+        assert !list_body.contains("<td>EAST</td>")
+        assert !list_body.contains("<td>east</td>")
+        assert detail.status == 200u16
+        assert detail_body.contains("<dd><a href=\"/fkl_cased/1\">East Region</a></dd>")
+        assert detail2.status == 200u16
+        assert detail2_body.contains("<dd><a href=\"/fkl_cased/1\">East Region</a></dd>")
+    }
+}
+
+@derive(sql.Table)
+@sql.Table(name: "rvt_orders")
+priv struct RvtRoleLower {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Table)
+@sql.Table(name: "RVT_ORDERS")
+priv struct RvtRoleUpper {
+    priv id: i64,
+    priv name: str,
+}
+
+priv layer RvtRoleSite: Site {
+    fn models() -> Vec<Model> {
+        let l = RvtRoleLower.c()
+        let u = RvtRoleUpper.c()
+        [
+            matron.model<RvtRoleLower>(.{
+                list: [matron.col(l.id), matron.col(l.name)],
+            }),
+            matron.model<RvtRoleUpper>(.{
+                list: [matron.col(u.id), matron.col(u.name)],
+            }),
+        ]
+    }
+    fn login_url() -> str { "/login" }
+}
+
+test "given two registered models differing only by case, when Policy.ByRole checks the upper spelling, then it does not grant the lower rule" {
+    // Given
+    let l = RvtRoleLower.c()
+    let rules: Vec<RoleRule> = [matron.role_rule("reader", l.id, [Action.Read])]
+    let who = Principal { id: "role-user", label: "Role User", roles: ["reader"] }
+    // When
+    provide { RvtRoleSite, Policy.ByRole(rules), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        let lower: bool = Policy.allows(who.clone(), Action.Read, "rvt_orders")?
+        let upper: bool = Policy.allows(who.clone(), Action.Read, "RVT_ORDERS")?
+        // Then
+        assert lower
+        assert !upper
     }
 }

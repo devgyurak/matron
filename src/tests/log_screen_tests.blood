@@ -1875,7 +1875,7 @@ test "given built-in policies, when log permission is asked, then only Policy.Fu
         assert !Policy.allows_log(who.clone(), "log_items")?
     }
     let rule = matron.role_rule("admin", LogItem.c().id, [.Read])
-    provide { Policy.ByRole([rule]), std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+    provide { Policy.ByRole([rule]), LogTestSite, std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
         assert !Policy.allows_log(who.clone(), "log_items")?
     }
 }
